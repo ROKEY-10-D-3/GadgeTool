@@ -17,6 +17,15 @@ setup(
     description='로봇과 그리퍼 제어',
     license='TODO: License declaration',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'auto_calib = gt_control.auto_calib:cli',
+            'ruler_hover = gt_control.ruler_hover:cli',
+            'ruler_touch = gt_control.ruler_touch:cli',
+            'ruler_hold = gt_control.ruler_hold:cli',
+            'ruler_shake = gt_control.ruler_shake:cli',
+            'ruler_views = gt_control.ruler_views:cli',
+            'tool_shoot = gt_control.tool_shoot:cli',
+            'shake_report = gt_control.shake_report:cli',
+        ],
     },
 )

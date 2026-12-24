@@ -1,0 +1,73 @@
+# 자 고정
+
+"하이 가제툴, 자 좀 잡아줘"라고 하면 로봇이 책상 위의 쇠자를 찾아 벌린 두 손끝으로 약 10N으로 누르고, "놔줘"라고 하면 놓고 돌아온다. 집어 올리는 것이 아니라 눌러서 움직이지 않게 한다.
+
+> 정리하기 전의 원본은 2026-12-24에 실제 로봇에서 동작을 확인했다. **이 저장소에 맞게 옮긴 코드는 가짜 로봇으로만 시험했고, 실제 로봇에서는 아직 돌리지 않았다.** 처음에는 `check`부터 한다.
+
+## 구성
+
+| 패키지 | 파일 | 하는 일 |
+|---|---|---|
+| `gt_vision` | `ruler_detect.py` | [공구 모델](tool_model.md)로 후보를 찾고 실제 크기(328×26mm)로 자를 고른다. 모델 파일이 없으면 YOLOE를 쓴다 |
+| | `ruler_pub.py` | 결과를 토픽으로 보낸다. `yolo-detection` 컨테이너 안에서 자동으로 켜진다 |
+| `gt_voice` | `ruler_voice.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단 |
+| `gt_task` | `ruler_task.py` | 말을 듣고 고정과 놓기를 시킨다 |
+| `gt_control` | `ruler_hover.py` → `ruler_touch.py` → `ruler_hold.py` | 자 위로 이동 → 닿기 → 누르고 유지. 뒤의 것이 앞의 것을 이어 쓴다 |
+| | `ruler_shake.py`, `shake_report.py`, `ruler_views.py` | 흔들기 시험과 결과, 각도별 인식 시험 |
+| | `auto_calib.py` | 체커보드 자동 촬영과 카메라 위치 계산 |
+| | `robot.py`, `settings.py` | 로봇·그리퍼·카메라 공통 부분, 설정 읽기 |
+| `gt_bringup` | `config/ruler_hold.yaml` | 캘리브레이션 파일, 책상 높이, 그리퍼 주소 |
+
+아직 `gt_interfaces`는 쓰지 않고, `gt_task`가 `gt_control`과 `gt_voice`를 바로 불러 쓴다. action으로 바꾸는 것은 팀과 정한다.
+
+### 토픽
+
+`번호`는 실행할 때마다 달라진다. 앞서 켠 인식 프로그램과 섞이지 않게 하기 위해서다.
+
+| 토픽 | 형식 | 방향 | 내용 |
+|---|---|---|---|
+| `/ruler/result_번호` | `std_msgs/String` (JSON) | `gt_vision` → `gt_control` | `state`(`full`, `part`, `none`), `size_m`(길이, 폭, m), `angle_rad`(영상에서의 각도, rad), `center`와 `box`(컬러 영상의 픽셀), `conf`(점수), `shot`(찍은 시각, 초), `maybe`(탈락한 후보의 이유) |
+| `/ruler/alive_번호` | `std_msgs/Float32` | `gt_control` → `gt_vision` | 몇 초마다 찾을지. 5초 동안 오지 않으면 인식 프로그램이 스스로 꺼진다 |
+
+로봇 좌표로 바꾸는 계산은 `gt_control`이 한다.
+
+## 따로 준비할 것
+
+저장소에 넣지 않은 것들이다. 기본 경로는 로봇 노트북 기준이고, 다르면 바꾼다.
+
+| 필요한 것 | 기본 위치 | 바꾸는 법 |
+|---|---|---|
+| 수업의 `onrobot.py` | `~/corecode/Calibration_Tutorial` | `ruler_hold.yaml`의 `onrobot_dir` |
+| 수업의 `audio_device.py` | `~/corecode/VoiceProcessing` | 환경변수 `GT_VOICE_DIR` |
+| faster-whisper 가상환경 (`models/small` 포함) | `~/corecode/RulerHold/ears_env` | 환경변수 `GT_EARS_ENV` |
+| `tools10_s.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
+| OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
+
+파이썬 패키지(버전은 로봇 노트북에서 쓰는 것):
+
+- 노트북: `openai` 2.54.0, `python-dotenv` 1.2.4, `sounddevice` 0.5.6, `pymodbus` 3.6.9 (`onrobot.py`가 사용)
+- faster-whisper 가상환경: `faster-whisper` 1.2.1, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`
+- `yolo-detection` 컨테이너: `ultralytics`, `torch`, `ftfy`, `regex`, `tqdm`, `clip`(ultralytics용)
+
+`gt_control`은 `gt_bringup`의 설정을 읽으므로 저장소 전체를 빌드한다. 두산 패키지(`dsr_msgs2`)도 먼저 `source`해야 한다. 기록과 사진은 `~/gadgetool_data`에 남는다(`GT_DATA_DIR`로 변경).
+
+## 실행
+
+로봇, 카메라, `yolo-detection` 컨테이너를 켠 뒤 저장소 루트에서 실행한다.
+
+```bash
+ros2 run gt_voice ruler_voice          # 말만 시험. 로봇에 연결하지 않음
+ros2 run gt_control ruler_hold check   # 계산만. 로봇이 움직이지 않음
+ros2 run gt_control ruler_hold run     # 로봇이 움직임
+ros2 run gt_task ruler_task run        # 말로 시키기. 로봇이 움직임
+```
+
+**`run`은 비상정지 버튼을 잡은 사람이 로봇 옆에서 직접 실행한다.** 터미널에서 `y`를 입력해야 시작하므로 launch로는 켤 수 없다.
+
+## 주의
+
+- 책상 받침을 깔거나 빼면 `table_z`를, 카메라를 건드리면 캘리브레이션을 다시 한다.
+- 카메라는 약 28cm보다 가까우면 거리를 못 잰다. 자 위 10cm 아래에서는 손을 볼 수 없고 힘으로만 감시한다.
+- 팔이 움직이는 동안에는 말을 듣지 않는다. 영상 창의 Esc나 비상정지 버튼을 쓴다.
+- 칼로 자르는 작업에는 쓰지 않는다. 자 끝을 밀면 돌아간다(10N에서 약 1.2도).
+- 성공률과 선의 정확도는 재지 않았다. 15N은 가짜 로봇으로만 시험했다.
