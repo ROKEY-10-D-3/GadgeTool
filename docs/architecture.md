@@ -11,7 +11,7 @@ flowchart LR
     task -- DeliverTool --> control[gt_control]
 ```
 
-`gt_task`가 명령을 받아 공구 위치를 조회하고 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다.
+`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다.
 
 ## 인터페이스
 
@@ -30,7 +30,6 @@ flowchart LR
 
 ## 정할 것
 
-- `DeliverTool`에 공구 위치를 넣어 보낼지, `gt_control`이 직접 조회할지
 - 파지 자세를 어느 패키지에서 계산할지
 - 로봇 기준 좌표계 이름
 - 공구 목록과 이름
