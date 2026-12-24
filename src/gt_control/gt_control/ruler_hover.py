@@ -71,7 +71,11 @@ class Eyes:
             stdout=self.log, stderr=subprocess.STDOUT)
 
     def _put(self, m):
-        self.items = (self.items + [json.loads(m.data)])[-30:]
+        r = json.loads(m.data)
+        if "size_m" in r:                              # 토픽은 m, rad이고 이 패키지 안에서는 mm, deg를 쓴다
+            r["mm"] = [v * 1000 for v in r.pop("size_m")]
+            r["angle"] = float(np.degrees(r.pop("angle_rad")))
+        self.items = (self.items + [r])[-30:]
 
     def since(self, t):
         if self.proc.poll() is not None:

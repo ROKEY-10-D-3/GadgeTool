@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """ruler_detect의 자 인식 결과를 /ruler/result_번호 로 계속 보낸다. gt_control의 ruler_hover가 컨테이너 안에서 자동으로 켠다.
 로봇 명령은 없다. /ruler/alive_번호 가 5초 동안 오지 않으면(노트북 프로그램이 끝나면) 스스로 꺼진다.
-번호는 켠 프로그램마다 다르다. 같으면 바로 다시 켰을 때 앞의 것이 안 꺼지고 함께 돈다."""
+번호는 켠 프로그램마다 다르다. 같으면 바로 다시 켰을 때 앞의 것이 안 꺼지고 함께 돈다.
+크기는 m, 각도는 rad로 보낸다. center와 box는 컬러 영상의 픽셀이다."""
 import json
+import math
 import os
 import sys
 import time
@@ -57,7 +59,7 @@ def main():
         out = dict(shot=shot, state="none", maybe=[b["why"] for b in bad])
         if m and m["mm"]:
             out.update(state="part" if m["partial"] else "full", center=[float(v) for v in m["center"]],
-                       angle=float(m["angle"]), conf=float(m["conf"]), mm=[float(v) for v in m["mm"]],
+                       angle_rad=math.radians(m["angle"]), conf=float(m["conf"]), size_m=[float(v) / 1000 for v in m["mm"]],
                        box=[[float(v) for v in p] for p in m["box"]])
         pub.publish(String(data=json.dumps(out)))
     cam.close()
