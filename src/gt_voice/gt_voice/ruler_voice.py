@@ -137,7 +137,10 @@ class Ears:
     def start_mic(self):
         sys.path.append(VOICE)
         import sounddevice as sd
-        from audio_device import resolve_input_device
+        try:
+            from audio_device import resolve_input_device
+        except ImportError:
+            sys.exit(f"{VOICE}에 audio_device.py가 없습니다. GT_VOICE_DIR을 확인하세요.")
         log.info("음성 인식을 켜는 중입니다.")
         self.start_local()
         self.mic = sd.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME, device=resolve_input_device(),
@@ -146,6 +149,8 @@ class Ears:
 
     def start_local(self):
         """노트북 안에서 도는 음성 인식기. 이 프로그램이 끝나면 입력이 끊겨 스스로 꺼진다."""
+        if not os.path.exists(os.path.join(EARS_ENV, "bin/python")):
+            sys.exit(f"{EARS_ENV}에 faster-whisper 가상환경이 없습니다. GT_EARS_ENV를 확인하세요.")
         self.local = subprocess.Popen(["nice", "-n", "5", os.path.join(EARS_ENV, "bin/python"), "-B", os.path.join(HERE, "wake_ear.py"), EARS_ENV],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         ready = self.answer()
@@ -179,7 +184,7 @@ class Ears:
     def take(self):
         if self.broken:
             text, self.broken = self.broken, None
-            log.info(f"마이크 듣기가 멈췄습니다({text}). Enter나 Esc로 놓고, 프로그램을 다시 켜 주세요.")
+            log.error(f"마이크 듣기가 멈췄습니다({text}). Enter나 Esc로 놓고, 프로그램을 다시 켜 주세요.")
             note(f"마이크 오류: {text}")
         with self.lock:
             got, self.got = self.got, None
@@ -307,7 +312,7 @@ def typed():
     return None
 
 
-READY = '\n기다리는 중입니다. "하이 가제툴"이라고 부르고 삐 소리 뒤에 말하세요. (글로 쳐도 됩니다. 끝내기 = q): '
+READY = '기다리는 중입니다. "하이 가제툴"이라고 부르고 삐 소리 뒤에 말하세요. (글로 쳐도 됩니다. 끝내기 = q): '
 ANSWER = {"release": "지금은 누르고 있는 자가 없습니다.",
           "cut": "칼로 자르는 것은 아직 도와드릴 수 없습니다. 자가 밀리면 다칠 수 있습니다.",
           "none": "자를 고정하라는 말로 알아듣지 못해 움직이지 않습니다."}
