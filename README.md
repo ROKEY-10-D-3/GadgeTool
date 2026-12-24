@@ -21,7 +21,7 @@
 
 ## 빌드
 
-저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다.
+저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다. 패키지 간 연결은 [구조 문서](docs/architecture.md)에 있습니다.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -32,6 +32,7 @@ source install/setup.bash
 ## 협업
 
 - `main`에 직접 push하지 않고 브랜치에서 PR로 합칩니다.
+- 패키지 이름은 `gt_`로 시작합니다. (예: `gt_vision`)
 - 커밋 형식: `feat(vision): 공구 인식 추가`
 - 패키지 간 인터페이스(msg·srv·action, 좌표계, 단위)는 팀에 알리고 바꿉니다.
 - API 키, 모델 가중치, rosbag은 커밋하지 않습니다.

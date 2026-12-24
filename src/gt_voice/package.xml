@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>gt_voice</name>
+  <version>0.0.0</version>
+  <description>호출어, STT, 명령 해석</description>
+  <maintainer email="jsy0605@users.noreply.github.com">ROKEY D-3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>gt_interfaces</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

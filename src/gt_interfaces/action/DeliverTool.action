@@ -1,0 +1,7 @@
+# 초안: 공구 하나를 집어서 전달
+string tool
+---
+bool success
+string message
+---
+string state    # 현재 단계

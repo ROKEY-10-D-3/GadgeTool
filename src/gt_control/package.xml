@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>gt_control</name>
+  <version>0.0.0</version>
+  <description>로봇과 그리퍼 제어</description>
+  <maintainer email="jsy0605@users.noreply.github.com">ROKEY D-3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>gt_interfaces</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

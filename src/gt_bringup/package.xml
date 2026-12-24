@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>gt_bringup</name>
+  <version>0.0.0</version>
+  <description>전체 실행 launch와 공용 설정</description>
+  <maintainer email="jsy0605@users.noreply.github.com">ROKEY D-3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>gt_vision</exec_depend>
+  <exec_depend>gt_voice</exec_depend>
+  <exec_depend>gt_control</exec_depend>
+  <exec_depend>gt_task</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
