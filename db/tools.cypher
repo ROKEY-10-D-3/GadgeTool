@@ -14,13 +14,16 @@ CREATE CONSTRAINT job_name IF NOT EXISTS FOR (j:Job) REQUIRE j.name IS UNIQUE;
 // 공구
 
 UNWIND [
-  {tool: 'screwdriver', aliases: ['드라이버', '도라이바']},
-  {tool: 'pliers',      aliases: ['펜치', '뺀찌', '플라이어']},
-  {tool: 'hammer',      aliases: ['망치', '해머']},
-  {tool: 'scissors',    aliases: ['가위']},
-  {tool: 'tape',        aliases: ['테이프']},
-  {tool: 'cutter',      aliases: ['커터칼', '커터', '칼']},
-  {tool: 'hacksaw',     aliases: ['줄톱', '톱']}
+  {tool: 'hammer',        aliases: ['망치', '해머']},
+  {tool: 'cutter',        aliases: ['커터칼', '커터', '칼']},
+  {tool: 'ruler',         aliases: ['쇠자']},  // '자'는 짧아서 잘못 인식하기 쉬워 넣지 않는다
+  {tool: 'screwdriver',   aliases: ['드라이버', '도라이바']},
+  {tool: 'monkey_wrench', aliases: ['몽키', '몽키렌치', '몽키스패너']},
+  {tool: 'wrench',        aliases: ['렌치']},
+  {tool: 'file',          aliases: ['쇠줄']},  // '줄'은 "망치 줄래"와 겹쳐 넣지 않는다
+  {tool: 'square',        aliases: ['직각자']},
+  {tool: 'saw',           aliases: ['톱', '줄톱']},
+  {tool: 'pliers',        aliases: ['플라이어', '펜치', '뺀찌']}
 ] AS row
 MERGE (t:Tool {name: row.tool})
 WITH t, row
@@ -45,8 +48,8 @@ MERGE (a)-[:REFERS_TO]->(m);
 // 작업. 공구가 여럿이면 사용자에게 되묻는다.
 UNWIND [
   {action: '박기',   material: '못',   tools: ['hammer']},
-  {action: '자르기', material: '종이', tools: ['scissors', 'cutter']},
-  {action: '자르기', material: '나무', tools: ['hacksaw']}
+  {action: '자르기', material: '종이', tools: ['cutter']},
+  {action: '자르기', material: '나무', tools: ['saw']}
 ] AS row
 MATCH (m:Material {name: row.material})
 MERGE (c:Action {name: row.action})
