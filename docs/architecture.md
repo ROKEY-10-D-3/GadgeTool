@@ -11,7 +11,7 @@ flowchart LR
     task -- DeliverTool --> control[gt_control]
 ```
 
-`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다.
+`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다. 명령별 행동은 [명령 문서](commands.md)에 있다.
 
 ## 인터페이스
 
@@ -22,6 +22,8 @@ flowchart LR
 | `VoiceCommand` | msg | `gt_voice` | `gt_task` |
 | `GetToolPosition` | srv | `gt_vision` | `gt_task` |
 | `DeliverTool` | action | `gt_control` | `gt_task` |
+
+`VoiceCommand`의 토픽 이름은 `voice_command`이다. 명령 하나에 한 번만 발행하며, 나중에 켜진 노드에는 지난 명령을 다시 보내지 않는다.
 
 ## 단위와 좌표계
 
