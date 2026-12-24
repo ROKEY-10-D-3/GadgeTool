@@ -23,6 +23,8 @@ flowchart LR
 | `GetToolPosition` | srv | `gt_vision` | `gt_task` |
 | `DeliverTool` | action | `gt_control` | `gt_task` |
 
+`VoiceCommand`의 토픽 이름은 `voice_command`이다. 명령 하나에 한 번만 발행하며, 나중에 켜진 노드에는 지난 명령을 다시 보내지 않는다.
+
 ## 단위와 좌표계
 
 - ROS 인터페이스는 m, rad를 쓴다. 두산 API는 mm, deg를 쓰므로 `gt_control` 안에서 변환한다.

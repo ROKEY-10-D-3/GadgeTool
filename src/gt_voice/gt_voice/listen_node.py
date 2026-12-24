@@ -9,9 +9,13 @@ import wave
 import rclpy
 from rclpy.node import Node
 
+from gt_interfaces.msg import VoiceCommand
 from gt_voice.command import parse
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance
+
+# 수업에서 받은 "헬로 로키" 모델. 가제툴 전용 시동어를 정할 때까지 쓴다.
+DEFAULT_WAKE_MODEL = '~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite'
 
 
 def to_wav(audio):
@@ -58,13 +62,17 @@ class ListenNode(Node):
     def __init__(self):
         super().__init__('listen')
         # 시동어 모델 경로. 비어 있으면 버튼만 쓴다.
-        paths = self.declare_parameter('wake_models', ['']).value
+        paths = self.declare_parameter('wake_models', [DEFAULT_WAKE_MODEL]).value
         threshold = self.declare_parameter('wake_threshold', 0.3).value
         self._device = self.declare_parameter('mic_device', '').value
         self._stt_model = self.declare_parameter('stt_model', 'whisper-1').value
 
         paths = [os.path.expanduser(path) for path in paths if path]
+        for path in [path for path in paths if not os.path.exists(path)]:
+            self.get_logger().warning(f'시동어 모델이 없어 제외함: {path}')
+            paths.remove(path)
         self._wake = WakeWord(paths, threshold) if paths else None
+        self._publisher = self.create_publisher(VoiceCommand, 'voice_command', 10)
         self._button = Button()
         self._db = ToolDB()  # NEO4J_PASSWORD 환경 변수를 쓴다
 
@@ -137,8 +145,11 @@ class ListenNode(Node):
         result = parse(text, aliases)
         if result.ask:
             self.get_logger().info(f'되묻기: {result.ask}')
-        else:
-            self.get_logger().info(f'명령: action={result.action}, tool={result.tool}')
+            return
+        if self._publisher.get_subscription_count() == 0:
+            self.get_logger().warning('명령을 받는 노드가 없음')
+        self._publisher.publish(VoiceCommand(action=result.action, tool=result.tool))
+        self.get_logger().info(f'명령 발행: action={result.action}, tool={result.tool}')
 
 
 def main():
