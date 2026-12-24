@@ -49,7 +49,7 @@
 - faster-whisper 가상환경: `faster-whisper` 1.2.1, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`
 - `yolo-detection` 컨테이너: `ultralytics`, `torch`, `ftfy`, `regex`, `tqdm`, `clip`(ultralytics용)
 
-두산 패키지(`dsr_msgs2`)도 먼저 `source`해야 한다. 기록과 사진은 `~/gadgetool_data`에 남는다(`GT_DATA_DIR`로 변경).
+`gt_control`은 `gt_bringup`의 설정을 읽으므로 저장소 전체를 빌드한다. 두산 패키지(`dsr_msgs2`)도 먼저 `source`해야 한다. 기록과 사진은 `~/gadgetool_data`에 남는다(`GT_DATA_DIR`로 변경).
 
 ## 실행
 
