@@ -29,6 +29,7 @@ warnings.filterwarnings("ignore", message="Gimbal lock")   # 똑바로 아래를
 log = get_logger("ruler")
 HERE = settings.DATA_DIR
 CONTAINER = "yolo-detection"
+PUB_LOG = os.path.join(HERE, "ruler_pub.log")   # 자 인식 프로그램이 남기는 글. 계정마다 따로 둔다
 INSIDE = "/tmp/gt_vision"       # 컨테이너 안에서 gt_vision 코드를 두는 곳
 
 OPEN = 80.0                   # 벌리는 폭(mm). 더 벌리면 1mm만 달라도 높이가 1mm 가까이 바뀐다
@@ -60,10 +61,12 @@ class Eyes:
         self.pub = node.create_publisher(Float32, f"/ruler/alive_{me}", 5)
         node.create_subscription(String, f"/ruler/result_{me}", self._put, 5)
         node.create_timer(0.3, lambda: self.pub.publish(Float32(data=float(self.every))))
-        self.log = open("/tmp/ruler_pub.log", "w")
+        self.log = open(PUB_LOG, "w")
         import gt_vision
         code = os.path.dirname(os.path.realpath(gt_vision.__file__))
-        subprocess.run(["docker", "cp", code + "/.", f"{CONTAINER}:{INSIDE}"], stdout=self.log, stderr=subprocess.STDOUT)
+        copied = subprocess.run(["docker", "cp", code + "/.", f"{CONTAINER}:{INSIDE}"], stdout=self.log, stderr=subprocess.STDOUT)
+        if copied.returncode:                          # 그냥 두면 전에 넣어 둔 옛 코드가 돈다
+            raise Stop(f"자 인식 코드를 컨테이너에 넣지 못했습니다. {CONTAINER} 컨테이너가 있는지 보고, {PUB_LOG}를 확인하세요.")
         self.proc = subprocess.Popen(
             ["docker", "exec", CONTAINER, "bash", "-c",
              f"source /opt/ros/jazzy/setup.bash && PYTHONPATH={os.path.dirname(INSIDE)}:$PYTHONPATH "
@@ -79,7 +82,7 @@ class Eyes:
 
     def since(self, t):
         if self.proc.poll() is not None:
-            raise Stop(f"자 인식 프로그램이 꺼졌습니다. docker start {CONTAINER}를 했는지 보고, /tmp/ruler_pub.log를 확인하세요.")
+            raise Stop(f"자 인식 프로그램이 꺼졌습니다. docker start {CONTAINER}를 했는지 보고, {PUB_LOG}를 확인하세요.")
         return [r for r in self.items if r["shot"] > t]
 
     def close(self):

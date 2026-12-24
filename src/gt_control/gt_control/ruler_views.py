@@ -99,7 +99,7 @@ class Views(rh.Hover):
             raise Stop("시작 위치로 돌아오는 길을 계산할 수 없습니다.")
         log.info(f"쓸 수 있는 자세 {len(self.plan)}개 / {len(views())}개")
         for w in why:
-            log.info(" ".join(map(str, ("  제외", w))))
+            log.info(f"  제외 {w}")
         if len(self.plan) < 6:
             raise Stop("쓸 수 있는 자세가 너무 적습니다. 자를 로봇 앞 가운데로 옮겨 주세요.")
         P = np.array([p[2] for p in self.plan])[:, :3] - self.start[:3]
@@ -117,7 +117,7 @@ class Views(rh.Hover):
         while len(self.eyes.since(t0)) < SHOTS:
             self.show("LOOKING")
             if time.time() - t0 > 8:
-                raise Stop("인식 결과가 오지 않습니다. /tmp/ruler_pub.log를 확인하세요.")
+                raise Stop(f"인식 결과가 오지 않습니다. {rh.PUB_LOG}를 확인하세요.")
         got = self.eyes.since(t0)[:SHOTS]
         bgr, dep = self.fresh()
         pose, row = self.robot.posx(), dict(자세=name)
@@ -167,7 +167,7 @@ class Views(rh.Hover):
                 if ok:
                     e = [r["중앙차이mm"] for r in ok if "중앙차이mm" in r]
                     log.info(f"그때 자 중앙이 처음 잰 곳과 다른 정도: 보통 {np.median(e):.1f}mm, 최대 {max(e):.1f}mm")
-                log.info(" ".join(map(str, ("저장 폴더:", out))))
+                log.info(f"저장 폴더: {out}")
 
 
 def main():

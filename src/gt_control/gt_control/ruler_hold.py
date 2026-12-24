@@ -171,7 +171,7 @@ class Hold(rt.Touch):
             try:
                 self.rise()
             except BaseException as e:
-                log.info(f"위로 올라가지 못했습니다({e}). 티치펜던트로 팔을 들어 올려 주세요.")
+                log.error(f"위로 올라가지 못했습니다({e}). 티치펜던트로 팔을 들어 올려 주세요.")
             raise
         finally:
             with open(name, "w", newline="") as g:

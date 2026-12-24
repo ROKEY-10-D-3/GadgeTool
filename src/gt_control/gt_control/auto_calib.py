@@ -244,7 +244,7 @@ class Rig:
         log.info(f"체커보드 중앙(어림): x {center[0]:.0f}, y {center[1]:.0f}, z {center[2]:.0f}mm")
         log.info(f"쓸 수 있는 자세 {len(good)}개 / {len(poses)}개")
         for w in why:
-            log.info(" ".join(map(str, ("  제외", w))))
+            log.info(f"  제외 {w}")
         if len(good) < 12:
             raise Stop("쓸 수 있는 자세가 너무 적습니다. 체커보드가 화면 가운데에 오게 팔을 옮겨 주세요.")
         P, J = np.array(self.poses), np.concatenate([g[1] for g in good])
@@ -258,7 +258,7 @@ class Rig:
         log.info(f"  팔꿈치 높이 {arm[:, 2, 2].min():.0f} ~ {arm[:, 2, 2].max():.0f}mm, "
               f"카메라 위치 x {cam[:, 0].min():.0f} ~ {cam[:, 0].max():.0f}, y {cam[:, 1].min():.0f} ~ {cam[:, 1].max():.0f}, "
               f"z {cam[:, 2].min():.0f} ~ {cam[:, 2].max():.0f}mm")
-        log.info(" ".join(map(str, ("  관절별 최대 회전:", " ".join(f"J{i + 1} {v:.0f}도" for i, v in enumerate(np.abs(J - self.q0).max(0)))))))
+        log.info("  관절별 최대 회전: " + " ".join(f"J{i + 1} {v:.0f}도" for i, v in enumerate(np.abs(J - self.q0).max(0))))
 
     # ---- 움직이기 (run에서만)
     def show(self, note):
@@ -379,7 +379,7 @@ def calc(folder):
         size = img.shape[1::-1]
         c = corners(img, ref)
         if c is None:
-            log.info(" ".join(map(str, ("체커보드를 찾지 못해 제외:", name))))
+            log.info(f"체커보드를 찾지 못해 제외: {name}")
             continue
         ref = c[BOARD[0] - 1] - c[0] if ref is None else ref
         G.append(pose_to_mat(p))
@@ -394,24 +394,24 @@ def calc(folder):
     X = solve(G, C)
     mean, err = spread(G, C, X)
     log.info(f"사진 {len(G)}장, 렌즈 값도 사진으로 구함 (fx {K[0, 0]:.1f}, 공장 값 {K0[0, 0]:.1f}, 오차 {rms:.2f}픽셀)")
-    log.info(" ".join(map(str, ("카메라 위치(TCP 기준, mm):", np.round(X[:3, 3], 1)))))
+    log.info(f"카메라 위치(TCP 기준, mm): {np.round(X[:3, 3], 1)}")
     log.info(f"체커보드가 흩어진 정도: 평균 {err.mean():.2f}mm, 최대 {err.max():.2f}mm")
-    log.info(" ".join(map(str, ("체커보드 중앙(로봇 좌표, mm):", np.round(mean, 1)))))
+    log.info(f"체커보드 중앙(로봇 좌표, mm): {np.round(mean, 1)}")
 
     log.info("[검산]")
     half = np.array([solve(G[i::2], C[i::2])[:3, 3] for i in (0, 1)])
-    log.info(" ".join(map(str, ("  사진을 반씩 나눠 계산한 차이(mm):", np.round(np.abs(half[0] - half[1]), 1)))))
+    log.info(f"  사진을 반씩 나눠 계산한 차이(mm): {np.round(np.abs(half[0] - half[1]), 1)}")
     for n, m in (("TSAI", cv2.CALIB_HAND_EYE_TSAI), ("DANIILIDIS", cv2.CALIB_HAND_EYE_DANIILIDIS)):
-        log.info(" ".join(map(str, (f"  다른 계산법 {n}:", np.round(solve(G, C, m)[:3, 3], 1)))))
+        log.info(f"  다른 계산법 {n}: {np.round(solve(G, C, m)[:3, 3], 1)}")
     C0 = [board_pose(c, K0) for c in px]
     X0 = solve(G, C0)
-    log.info(" ".join(map(str, ("  공장 렌즈 값을 쓰면:", np.round(X0[:3, 3], 1), f"흩어짐 {spread(G, C0, X0)[1].mean():.2f}mm"))))
+    log.info(f"  공장 렌즈 값을 쓰면: {np.round(X0[:3, 3], 1)} 흩어짐 {spread(G, C0, X0)[1].mean():.2f}mm")
     best = min(np.arange(20, 30.01, 0.1), key=lambda s: spread_at(G, C, s / d["square"]))
     log.info(f"  사진에 가장 잘 맞는 한 칸 크기: {best:.1f}mm (넣은 값 {d['square']:.1f}mm)")
 
     new = os.path.join(folder, "T_gripper2camera_lens.npy")
     np.save(new, X)
-    log.info(" ".join(map(str, ("저장:", new))))
+    log.info(f"저장: {new}")
     log.info("원래 T_gripper2camera.npy는 바꾸지 않았습니다.")
     return X
 
