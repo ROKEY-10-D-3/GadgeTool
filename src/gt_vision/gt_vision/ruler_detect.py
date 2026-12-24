@@ -212,7 +212,7 @@ class Finder:
         import torch
         from ultralytics import YOLO, YOLOE
         self.device = 0 if torch.cuda.is_available() else "cpu"
-        log.info(" ".join(map(str, ("그래픽카드 사용:", "예" if self.device == 0 else "아니요 (느릴 수 있습니다)"))))
+        log.info("그래픽카드 사용: " + ("예" if self.device == 0 else "아니요 (느릴 수 있습니다)"))
         self.model = YOLOE(MODEL)
         self.model.set_classes(RULER_WORDS + OTHER_WORDS)
         self.tool_model = YOLO(TOOL_MODEL) if TOOL_MODEL else None
@@ -321,7 +321,7 @@ class Camera:
         self.rclpy = rclpy
         self.color = self.depth = self.fx = None
         rclpy.init()
-        self.node = rclpy.create_node("ruler_test")
+        self.node = rclpy.create_node("ruler_detect")
         self.node.create_subscription(Image, COLOR_TOPIC, self._color, 2)
         self.node.create_subscription(Image, DEPTH_TOPIC, self._depth, 2)
         self.node.create_subscription(CameraInfo, INFO_TOPIC, self._info, 2)
@@ -467,7 +467,7 @@ class Record:
 
 # ---------------------------------------------------------------- 실행
 
-WINDOW = "ruler_test"
+WINDOW = "ruler_detect"
 HELP = """
 영상 창을 한 번 클릭한 뒤 키를 누르세요. (한/영 키는 영어로)
   Space  자를 놓고 시험 1번. 찾았으면 화면이 멈추고 물어봅니다
@@ -558,12 +558,12 @@ def from_files(finder, folder):
     for p in files:
         bgr = cv2.imread(p)
         if bgr is None:
-            log.info(" ".join(map(str, (os.path.basename(p), "읽을 수 없어 건너뜀"))))
+            log.info(f"{os.path.basename(p)} 읽을 수 없어 건너뜀")
             continue
         m, bad = finder.find(bgr)
         found += m is not None
         cv2.imwrite(os.path.join(out, os.path.splitext(os.path.basename(p))[0] + ".jpg"), draw(bgr, m, bad, finder.tools))
-        log.info(" ".join(map(str, (os.path.basename(p), f"찾음 점수 {m['conf']:.2f} 각도 {m['angle']:.1f}" if m else "못 찾음"))))
+        log.info(f"{os.path.basename(p)} " + (f"찾음 점수 {m['conf']:.2f} 각도 {m['angle']:.1f}" if m else "못 찾음"))
     log.info(f"사진 {len(files)}장 중 {found}장에서 자를 찾음. 그림: {out}")
 
 
