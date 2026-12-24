@@ -1,0 +1,18 @@
+# ROS 2 빌드
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 비밀값
+.env
+
+# 모델 가중치·rosbag
+*.pt
+*.onnx
+*.db3
+*.mcap
