@@ -17,6 +17,6 @@ setup(
     description='호출어, STT, 명령 해석',
     license='TODO: License declaration',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': ['listen = gt_voice.listen_node:main'],
     },
 )

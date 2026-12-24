@@ -1,0 +1,50 @@
+"""문장을 명령으로 바꾼다. 확실하지 않으면 추측하지 않고 되묻는다."""
+
+import re
+from typing import NamedTuple
+
+DELIVER_WORDS = {
+    '줘', '줘요', '주세요', '줄래', '줄래요', '주라', '달라', '가져와', '가져와줘',
+    '가져다', '가져다줘', '가져다주세요', '갖다', '갖다줘', '갖다주세요',
+    '건네줘', '건네주세요', '꺼내줘', '꺼내주세요',
+}
+# 있어도 뜻이 바뀌지 않는 말
+FILLER_WORDS = {
+    '을', '를', '이', '가', '은', '는', '도', '좀', '하나', '나', '나한테', '내게', '저',
+    '빨리', '지금', '여기', '이제',
+}
+
+
+class Result(NamedTuple):
+    action: str = ''
+    tool: str = ''
+    ask: str = ''  # 비어 있지 않으면 명령 대신 되물을 말
+
+
+def parse(text, aliases):
+    """aliases는 {별명: 공구 이름 집합}. 지금은 공구 전달(deliver)만 해석한다."""
+    found = []
+
+    def take(match):
+        found.append(re.sub(r'\s', '', match.group()))
+        return ' '
+
+    rest = re.sub(r'[^\w\s]', ' ', text)
+    if aliases:
+        # 긴 별명부터 찾고("커터칼" 먼저, "칼" 나중) 띄어 써도("커터 칼") 찾는다
+        names = sorted(aliases, key=len, reverse=True)
+        pattern = '|'.join(r'\s*'.join(map(re.escape, name)) for name in names)
+        rest = re.sub(pattern, take, rest)
+
+    words = rest.split()
+    wants = any(word in DELIVER_WORDS for word in words)
+    unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS]
+    tools = set().union(*(aliases[name] for name in found))
+
+    if len(tools) > 1:
+        return Result(ask=f'{", ".join(dict.fromkeys(found))} 중 어느 것을 드릴까요?')
+    if not tools:
+        return Result(ask='어떤 공구를 드릴까요?' if wants else '잘 못 알아들었어요. 다시 말해 주세요.')
+    if not wants or unknown:
+        return Result(ask=f'{found[0]}, 가져다드릴까요? "{found[0]} 줘"라고 말해 주세요.')
+    return Result(action='deliver', tool=tools.pop())

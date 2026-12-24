@@ -1,0 +1,59 @@
+// 공구, 소재, 작업과 별명. 내용을 추가할 때 이 파일을 고치고 다시 실행한다.
+// 여러 번 실행해도 중복되지 않는다. 여기서 지운 줄은 DB에서 따로 지워야 한다.
+//
+// 실행 (저장소 루트에서):
+//   set -a; source .env; set +a
+//   docker exec -i -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD gadgetool-neo4j cypher-shell < db/tools.cypher
+
+CREATE CONSTRAINT tool_name IF NOT EXISTS FOR (t:Tool) REQUIRE t.name IS UNIQUE;
+CREATE CONSTRAINT alias_text IF NOT EXISTS FOR (a:Alias) REQUIRE a.text IS UNIQUE;
+CREATE CONSTRAINT material_name IF NOT EXISTS FOR (m:Material) REQUIRE m.name IS UNIQUE;
+CREATE CONSTRAINT action_name IF NOT EXISTS FOR (c:Action) REQUIRE c.name IS UNIQUE;
+CREATE CONSTRAINT job_name IF NOT EXISTS FOR (j:Job) REQUIRE j.name IS UNIQUE;
+
+// 공구
+
+UNWIND [
+  {tool: 'screwdriver', aliases: ['드라이버', '도라이바']},
+  {tool: 'pliers',      aliases: ['펜치', '뺀찌', '플라이어']},
+  {tool: 'hammer',      aliases: ['망치', '해머']},
+  {tool: 'scissors',    aliases: ['가위']},
+  {tool: 'tape',        aliases: ['테이프']},
+  {tool: 'cutter',      aliases: ['커터칼', '커터', '칼']},
+  {tool: 'hacksaw',     aliases: ['줄톱', '톱']}
+] AS row
+MERGE (t:Tool {name: row.tool})
+WITH t, row
+UNWIND row.aliases AS text
+MERGE (a:Alias {text: text})
+MERGE (a)-[:REFERS_TO]->(t);
+
+// 소재
+UNWIND [
+  {material: '못',   aliases: ['못']},
+  {material: '볼트', aliases: ['볼트']},
+  {material: '너트', aliases: ['너트']},
+  {material: '종이', aliases: ['종이']},
+  {material: '나무', aliases: ['나무', '목재']}
+] AS row
+MERGE (m:Material {name: row.material})
+WITH m, row
+UNWIND row.aliases AS text
+MERGE (a:Alias {text: text})
+MERGE (a)-[:REFERS_TO]->(m);
+
+// 작업. 공구가 여럿이면 사용자에게 되묻는다.
+UNWIND [
+  {action: '박기',   material: '못',   tools: ['hammer']},
+  {action: '자르기', material: '종이', tools: ['scissors', 'cutter']},
+  {action: '자르기', material: '나무', tools: ['hacksaw']}
+] AS row
+MATCH (m:Material {name: row.material})
+MERGE (c:Action {name: row.action})
+MERGE (j:Job {name: row.material + ' ' + row.action})
+MERGE (j)-[:ACTION]->(c)
+MERGE (j)-[:MATERIAL]->(m)
+WITH j, row
+UNWIND row.tools AS tool
+MATCH (t:Tool {name: tool})
+MERGE (j)-[:NEEDS]->(t);
