@@ -1,0 +1,12 @@
+# 음성 노드용 파이썬 패키지. 협동2 수업(a11_voice.sh) 기준에 맞춘다.
+# openwakeword는 --no-deps로 따로 설치한다. 방법은 docs/setup.md에 있다.
+ai-edge-litert==2.5.0
+numpy==1.26.4
+onnxruntime==1.32.0
+openai==2.54.0
+python-dotenv==1.2.4
+requests==2.34.2
+scikit-learn==1.9.1
+scipy==1.17.1
+sounddevice==0.5.6
+tqdm==4.70.2
