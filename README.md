@@ -2,13 +2,37 @@
 
 > 필요한 공구를, 필요한 순간에.
 
-음성 명령 및 RGB-D 비전 기반 공구 자동 정리·전달 및 작업 보조 협동로봇
+음성 명령과 RGB-D 비전으로 공구를 정리·전달하고 작업자를 보조하는 협동로봇입니다.
+두산 ROKEY 10기 D-3조의 협동2 프로젝트이며, 현재 기획 단계입니다.
 
-## 개발 규칙
-1. main에 직접 push하지 않고 `feat/…`, `fix/…` 브랜치 → PR로 합친다.
-2. 커밋은 `type(scope): 한국어 요약`으로 쓴다. (feat, fix, docs, test, refactor, chore)
-3. 올리기 전에 `git pull --rebase origin main`을 하고, 빌드·테스트를 확인한다.
-4. msg·srv·action과 좌표계·단위는 팀에 알린 뒤 바꾼다.
-5. API 키, 모델 가중치, rosbag, 대용량 데이터는 커밋하지 않는다. 텍스트 로그와 캡처는 올린다.
-6. main에 force push하지 않는다. 되돌릴 때는 `git revert`를 쓴다.
-7. 작업 로그는 `docs/logs/YYYY-MM-DD_이니셜.md`에 쓰고, 첨부는 `docs/logs/files/`에 같은 이름으로 시작해 넣는다. 양식: [TEMPLATE.md](docs/logs/TEMPLATE.md)
+## 목표 기능
+
+- 타공보드에 걸린 공구의 인식과 위치 기억
+- 임의로 걸어둔 공구 자동 정리
+- 겹쳐 걸린 공구를 차례로 옮겨 목표 공구 인출
+- 음성 명령으로 공구 탐색·전달, 작업 도중 명령 변경 대응
+- 손전등 조명과 물체 고정 보조
+
+## 환경
+
+- 로봇: 두산 M0609, 2지 그리퍼
+- 센서: RealSense D435i(Eye-in-Hand), 마이크
+- 소프트웨어: Ubuntu 24.04, ROS 2 Jazzy, Python
+
+## 빌드
+
+저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+```
+
+## 협업
+
+- `main`에 직접 push하지 않고 브랜치에서 PR로 합칩니다.
+- 커밋 형식: `feat(vision): 공구 인식 추가`
+- 패키지 간 인터페이스(msg·srv·action, 좌표계, 단위)는 팀에 알리고 바꿉니다.
+- API 키, 모델 가중치, rosbag은 커밋하지 않습니다.
+- 개발 과정과 트러블슈팅은 `docs/devlog/이니셜-YYYY-MM-DD.md`에 남깁니다. ([양식](docs/devlog/TEMPLATE.md))

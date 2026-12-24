@@ -1,4 +1,4 @@
-# YYYY-MM-DD 이니셜
+# 이니셜 YYYY-MM-DD
 
 ## 한 일
 -
