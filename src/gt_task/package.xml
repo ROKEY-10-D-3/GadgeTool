@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>gt_task</name>
+  <version>0.0.0</version>
+  <description>작업 순서 결정과 명령 변경 대응</description>
+  <maintainer email="jsy0605@users.noreply.github.com">ROKEY D-3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>gt_interfaces</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

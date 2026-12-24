@@ -1,0 +1,8 @@
+# 초안: 공구 하나를 집어서 전달
+string tool
+geometry_msgs/PointStamped position    # 단위 m, 기준 좌표계는 header.frame_id
+---
+bool success
+string message
+---
+string state    # 현재 단계

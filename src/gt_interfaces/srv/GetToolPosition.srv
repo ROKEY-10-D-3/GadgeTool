@@ -1,0 +1,6 @@
+# 초안: 공구 이름으로 3차원 위치 조회
+string tool
+---
+bool success
+string message
+geometry_msgs/PointStamped position    # 단위 m, 기준 좌표계는 header.frame_id
