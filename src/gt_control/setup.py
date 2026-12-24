@@ -24,6 +24,7 @@ setup(
             'ruler_hold = gt_control.ruler_hold:cli',
             'ruler_shake = gt_control.ruler_shake:cli',
             'ruler_views = gt_control.ruler_views:cli',
+            'tool_shoot = gt_control.tool_shoot:cli',
             'shake_report = gt_control.shake_report:cli',
         ],
     },

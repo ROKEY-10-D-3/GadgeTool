@@ -176,9 +176,9 @@ class Robot:
         self.call("motion/move_joint", pos=[float(v) for v in q], vel=float(vel), acc=float(vel), time=0.0,
                   radius=0.0, mode=0, blend_type=0, sync_type=1)
 
-    def start_line(self, pose, vel):
-        self.call("motion/move_line", pos=[float(v) for v in pose], vel=[float(vel), 20.0], acc=[float(vel), 20.0],
-                  time=0.0, radius=0.0, ref=0, mode=0, blend_type=0, sync_type=1)
+    def start_line(self, pose, vel, turn=20.0):
+        self.call("motion/move_line", pos=[float(v) for v in pose], vel=[float(vel), float(turn)],
+                  acc=[float(vel), float(turn)], time=0.0, radius=0.0, ref=0, mode=0, blend_type=0, sync_type=1)
 
     def stop(self):
         try:

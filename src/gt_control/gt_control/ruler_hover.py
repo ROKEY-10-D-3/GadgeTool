@@ -46,6 +46,7 @@ MAX_MOVE = 350.0              # 시작 위치에서 옆으로 갈 수 있는 거
 MAX_JOINT = (60, 60, 60, 60, 60, 110)    # 손목(6번)은 자 방향에 맞추느라 90도까지 돌 수 있다
 MAX_TILT = 20.0               # 시작할 때 이만큼까지는 기울어도 된다. 자 위로 갈 때 수직으로 세운다
 HAND_HEIGHT, HAND_RADIUS = 45.0, 150.0   # 목표 둘레 이 거리 안에 이보다 높은 물체가 있으면 손으로 본다
+FLASH, FLASH_SUM, FLASH_BLANK = 2.0, 4.0, 0.5   # 쇠에 비친 빛: 하나의 넓이(cm2), 합친 넓이, 둘레에서 거리가 비어 있는 비율
 ON_RULER, ON_RULER_MOVING, ON_AREA = 15.0, 25.0, 3.0   # 자 둘레 2cm 안에 이만큼(mm) 높은 것이 이 넓이(cm2)보다 많으면 손으로 본다
 WINDOW = "ruler_hover"
 KEEP_AWAY = "손을 치워 주세요"
@@ -219,6 +220,8 @@ class Hover(ac.Rig):
         P = self.points(dep, u, v, pose_to_mat(pose) @ self.X)
         near = np.linalg.norm(P[:, :2] - target[:2], axis=1) < HAND_RADIUS
         high = P[near & (P[:, 2] > target[2] + HAND_HEIGHT)]
+        if len(high) > 25:
+            high = high[~self.flash(dep, pose, target, high)]
         if len(high) <= 25:
             return False
         # 무엇이 어디에 보이는지 알려 준다. 카메라 가까이 떠 있으면 손보다는 늘어진 선일 때가 많다
@@ -231,6 +234,32 @@ class Hover(ac.Rig):
         self.what = f"카메라 앞 {q[2] / 10:.0f}cm에 선이나 손 같은 물체가 있습니다 (화면 {where}). 카메라 선이면 묶어 주세요" \
             if q[2] < 300 else f"{KEEP_AWAY} (화면 {where}에 높은 물체가 보입니다)"
         return True
+
+    def flash(self, dep, pose, target, high):
+        """high의 점마다, 반짝이는 쇠 때문에 떠 보이는 가짜인지. 2026-12-24에 톱날이 책상 위인데 6~10cm 떠 보였다.
+        작고, 화면 가장자리에 닿지 않고, 둘레의 거리가 비어 있을 때만 가짜로 본다. 손은 크고 팔이 가장자리까지 이어진다."""
+        T, fake = pose_to_mat(pose) @ self.X, np.zeros(len(high), bool)
+        d = dep[:int(dep.shape[0] * 0.8)].astype(float)
+        h, w = d.shape
+        v, u = np.mgrid[0:h, 0:w]
+        ray = T[2, 0] * (u - self.K[0, 2]) / self.K[0, 0] + T[2, 1] * (v - self.K[1, 2]) / self.K[1, 1] + T[2, 2]
+        seen = d > 100
+        up = (seen & (T[2, 3] + ray * d > target[2] + HAND_HEIGHT)).astype(np.uint8)
+        _, label, stat, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(up, cv2.MORPH_CLOSE, np.ones((15, 15))))
+        q = (high - T[:3, 3]) @ T[:3, :3]
+        px = np.rint(q[:, :2] / q[:, 2:] * [self.K[0, 0], self.K[1, 1]] + [self.K[0, 2], self.K[1, 2]]).astype(int)
+        of, total = label[px[:, 1].clip(0, h - 1), px[:, 0].clip(0, w - 1)], 0.0
+        for k in np.unique(of[of > 0]):
+            x, y, bw, bh, n = stat[k]
+            area = n * (np.median(q[of == k, 2]) / self.K[0, 0]) ** 2 / 100
+            if area >= FLASH or x < 8 or y < 8 or x + bw > w - 8 or y + bh > h - 8:
+                continue
+            blob = label == k
+            around = (cv2.dilate(blob.astype(np.uint8), np.ones((13, 13))) > 0) & ~blob
+            if (~seen)[around].mean() >= FLASH_BLANK:
+                fake |= of == k
+                total += area
+        return fake if total < FLASH_SUM else np.zeros(len(high), bool)     # 여럿이면 조각난 손일 수 있다
 
     def on_ruler(self, dep, pose, center, angle, high):
         """자 위에 얹은 손. 손이 있어도 자가 '전체 보임'으로 나올 수 있어서 거리 영상으로 따로 본다."""
