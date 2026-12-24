@@ -29,6 +29,15 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
+## 기획 문서
+
+| 문서 | 내용 |
+|---|---|
+| [기능](docs/features.md) | 시나리오 8가지, 시연 흐름, 사용 기술, 평가 |
+| [공구](docs/tools.md) | 공구 목록과 배치, 잡는 방법, 저장할 정보, 준비물 |
+| [진행 계획](docs/schedule.md) | 시나리오 묶음별 역할, 구현 순서 |
+| [개요와 공통 정보](docs/overview.md) | 작업 환경, BRD, 위험, 팀에서 정할 것 |
+
 ## 협업
 
 - `main`에 직접 push하지 않고 브랜치에서 PR로 합칩니다.
