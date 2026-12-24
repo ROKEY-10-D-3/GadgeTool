@@ -36,7 +36,8 @@ def parse(text, aliases):
         pattern = '|'.join(r'\s*'.join(map(re.escape, name)) for name in names)
         rest = re.sub(pattern, take, rest)
 
-    words = rest.split()
+    # 음성 인식이 "줘"를 "조, 죠, 져"로 자주 잘못 적는다
+    words = [re.sub(r'[조죠져](요?)$', r'줘\1', word) for word in rest.split()]
     wants = any(word in DELIVER_WORDS for word in words)
     unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS]
     tools = set().union(*(aliases[name] for name in found))
