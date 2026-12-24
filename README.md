@@ -21,7 +21,7 @@
 
 ## 빌드
 
-저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다. 패키지 간 연결은 [구조 문서](docs/architecture.md)에, 개발 범위와 순서는 [계획 문서](docs/plan.md)에 있습니다.
+저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다. 패키지 간 연결은 [구조 문서](docs/architecture.md)에, 개발 범위와 순서는 [계획 문서](docs/plan.md)에 있습니다. 패키지 버전과 통신 설정은 [환경 문서](docs/setup.md)에 맞춥니다.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
