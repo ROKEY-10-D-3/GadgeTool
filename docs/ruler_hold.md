@@ -20,6 +20,17 @@
 
 아직 `gt_interfaces`는 쓰지 않고, `gt_task`가 `gt_control`과 `gt_voice`를 바로 불러 쓴다. action으로 바꾸는 것은 팀과 정한다.
 
+### 토픽
+
+`번호`는 실행할 때마다 달라진다. 앞서 켠 인식 프로그램과 섞이지 않게 하기 위해서다.
+
+| 토픽 | 형식 | 방향 | 내용 |
+|---|---|---|---|
+| `/ruler/result_번호` | `std_msgs/String` (JSON) | `gt_vision` → `gt_control` | `state`(`full`, `part`, `none`), `size_m`(길이, 폭, m), `angle_rad`(영상에서의 각도, rad), `center`와 `box`(컬러 영상의 픽셀), `conf`(점수), `shot`(찍은 시각, 초), `maybe`(탈락한 후보의 이유) |
+| `/ruler/alive_번호` | `std_msgs/Float32` | `gt_control` → `gt_vision` | 몇 초마다 찾을지. 5초 동안 오지 않으면 인식 프로그램이 스스로 꺼진다 |
+
+로봇 좌표로 바꾸는 계산은 `gt_control`이 한다.
+
 ## 따로 준비할 것
 
 저장소에 넣지 않은 것들이다. 기본 경로는 로봇 노트북 기준이고, 다르면 바꾼다.
@@ -31,6 +42,12 @@
 | faster-whisper 가상환경 (`models/small` 포함) | `~/corecode/RulerHold/ears_env` | 환경변수 `GT_EARS_ENV` |
 | `yoloe-26m-seg.pt`, `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
 | OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
+
+파이썬 패키지(버전은 로봇 노트북에서 쓰는 것):
+
+- 노트북: `openai` 2.54.0, `python-dotenv` 1.2.4, `sounddevice` 0.5.6, `pymodbus` 3.6.9 (`onrobot.py`가 사용)
+- faster-whisper 가상환경: `faster-whisper` 1.2.1, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`
+- `yolo-detection` 컨테이너: `ultralytics`, `torch`, `ftfy`, `regex`, `tqdm`, `clip`(ultralytics용)
 
 두산 패키지(`dsr_msgs2`)도 먼저 `source`해야 한다. 기록과 사진은 `~/gadgetool_data`에 남는다(`GT_DATA_DIR`로 변경).
 
