@@ -11,7 +11,7 @@ flowchart LR
     task -- DeliverTool --> control[gt_control]
 ```
 
-`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다.
+`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다. 명령별 행동은 [명령 문서](commands.md)에 있다.
 
 ## 인터페이스
 
