@@ -38,7 +38,7 @@ def main():
     os.chdir(rt.MODEL_DIR)
     torch.set_num_threads(THREADS)
     cv2.setNumThreads(THREADS)
-    finder, cam = Lean(), rt.Camera()
+    finder, cam = rt.make_finder(Lean), rt.Camera()
     alive, every, begun = [time.monotonic() + 10], [0.1], 0.0
 
     def heard(m):                                      # 몇 초마다 한 번 찾을지도 함께 온다

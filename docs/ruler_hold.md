@@ -8,7 +8,7 @@
 
 | 패키지 | 파일 | 하는 일 |
 |---|---|---|
-| `gt_vision` | `ruler_detect.py` | YOLOE로 후보를 찾고 실제 크기(328×26mm)로 자를 고른다 |
+| `gt_vision` | `ruler_detect.py` | [공구 모델](tool_model.md)로 후보를 찾고 실제 크기(328×26mm)로 자를 고른다. 모델 파일이 없으면 YOLOE를 쓴다 |
 | | `ruler_pub.py` | 결과를 토픽으로 보낸다. `yolo-detection` 컨테이너 안에서 자동으로 켜진다 |
 | `gt_voice` | `ruler_voice.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단 |
 | `gt_task` | `ruler_task.py` | 말을 듣고 고정과 놓기를 시킨다 |
@@ -40,7 +40,7 @@
 | 수업의 `onrobot.py` | `~/corecode/Calibration_Tutorial` | `ruler_hold.yaml`의 `onrobot_dir` |
 | 수업의 `audio_device.py` | `~/corecode/VoiceProcessing` | 환경변수 `GT_VOICE_DIR` |
 | faster-whisper 가상환경 (`models/small` 포함) | `~/corecode/RulerHold/ears_env` | 환경변수 `GT_EARS_ENV` |
-| `yoloe-26m-seg.pt`, `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
+| `tools10_s.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
 | OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
 
 파이썬 패키지(버전은 로봇 노트북에서 쓰는 것):

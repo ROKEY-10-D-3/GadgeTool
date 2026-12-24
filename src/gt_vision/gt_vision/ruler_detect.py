@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """쇠자 인식 시험 프로그램 (로봇을 움직이는 명령은 없음)
 
-RealSense 컬러 영상에서 YOLOE로 자를 찾아 윤곽, 중앙, 각도를 보여 주고
+RealSense 컬러 영상에서 자를 찾아 윤곽, 중앙, 각도를 보여 주고
 키를 누를 때마다 사진과 결과를 저장해 인식률을 센다.
 ultralytics가 깔린 yolo-detection 컨테이너 안에서 실행한다.
 
@@ -39,6 +39,8 @@ TOOL_MODEL = "yolov8n_tools_0122.pt"   # v3: 교수님 공구 모델(drill, hamm
 TOOL_CONF = 0.5               # 교수님 코드와 같은 기준
 TOOL_IMGSZ = 640
 TOOL_OVERLAP = 0.5            # 자 후보의 네모와 공구 박스가 이만큼(IoU) 같아야 같은 물건으로 본다. 손까지 크게 잡힌 박스는 무시
+OUR_MODEL = "tools10_s.pt"    # 우리 공구 10개로 학습한 모델(docs/tool_model.md). 이 파일이 있으면 YOLOE 대신 쓴다. ""로 두면 쓰지 않음
+OUR_CONF = 0.35
 PARTIAL_CONF = 0.55           # v3: 짧게 보이는(주황색) 자는 이 점수 이상만 인정하고, 아니면 "모름"
 GOAL = 95                     # 이 인식률(%) 이상이면 추가 학습 없이 사용
 
@@ -272,6 +274,43 @@ class Finder:
                 m["conf"] = conf
                 m["why"] = m["why"] or self.doubt(m, bgr.shape[:2])
                 (bad if m["why"] else good).append(m)
+
+
+class OurFinder(Finder):
+    """우리 공구 10개로 학습한 모델로 찾는다. 크기 검사와 공구 겹침 검사는 Finder와 같다."""
+
+    def __init__(self):
+        import torch
+        from ultralytics import YOLO
+        self.device = 0 if torch.cuda.is_available() else "cpu"
+        self.model = YOLO(OUR_MODEL)
+        self.ruler = next(k for k, v in self.model.names.items() if v == "ruler")
+        self.tools = []
+
+    def find(self, bgr, depth=None, fx=None):
+        r = self.model.predict(bgr, conf=OUR_CONF, imgsz=640, retina_masks=True, device=self.device, verbose=False)[0]
+        found = list(zip(r.boxes.cls.tolist(), r.boxes.conf.tolist(), r.boxes.xyxy.tolist()))
+        self.tools = [(self.model.names[int(c)], s, tuple(int(v) for v in xy)) for c, s, xy in found if int(c) != self.ruler]
+        good, bad = [], []
+        for (c, conf, _), mask in zip(found, r.masks.data if r.masks is not None else ()):
+            m = measure(trim(mask.cpu().numpy().astype(np.uint8)), depth, fx) if int(c) == self.ruler else None
+            if m:
+                m["conf"] = conf
+                m["why"] = m["why"] or self.doubt(m, bgr.shape[:2])
+                (bad if m["why"] else good).append(m)
+        full = [m for m in good if not m["partial"] and m["mm"]]
+        best = min(full, key=lambda m: abs(m["mm"][0] - RULER_LENGTH)) if full else \
+            max(good, key=lambda m: (not m["partial"], m["conf"]), default=None)
+        if best:
+            bad = [b for b in bad if cv2.pointPolygonTest(b["box"], best["center"], False) < 0]
+        return best, bad
+
+
+def make_finder(other=Finder):
+    """우리 모델 파일이 있으면 그것을, 없으면 YOLOE 방식(other)을 쓴다."""
+    ours = bool(OUR_MODEL) and os.path.exists(OUR_MODEL)
+    log.info(f"자 인식 모델: {OUR_MODEL if ours else MODEL}")
+    return OurFinder() if ours else other()
 
 
 # ---------------------------------------------------------------- 화면 (창에는 한글을 쓸 수 없어 영어로 표시)
@@ -574,7 +613,7 @@ def main():
     folder = os.path.abspath(a.images) if a.images else None
     os.chdir(MODEL_DIR)                                # 모델을 읽고 결과를 남기는 곳
     log.info("모델을 불러오는 중입니다. 처음에는 약 330MB를 내려받습니다...")
-    finder = Finder()
+    finder = make_finder()
     from_files(finder, folder) if folder else live(finder)
 
 
