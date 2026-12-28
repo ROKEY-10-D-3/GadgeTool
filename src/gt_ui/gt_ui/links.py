@@ -1,6 +1,7 @@
 """명령, 작업 상태, 카메라. 연습용(FakeLink)과 ROS 토픽(RosLink)이 같은 함수를 가진다."""
 import json
 import math
+import re
 import threading
 import time
 
@@ -10,6 +11,7 @@ from rclpy.logging import get_logger
 
 CAMERA, LAN_CAMERA = "/camera/color/image_raw", "/camera_view/compressed"
 WIDTH, FPS, QUALITY = 960, 8.0, 70       # 사람이 보는 화면이라 줄여서 보낸다
+KINDS = {"대기", "확인 중", "이동 중", "확인 대기", "완료", "거절", "취소", "중단", "잠김"}
 log = get_logger("ui_link")
 
 
@@ -20,6 +22,9 @@ class Link:
 
         self.lookers, self.scans = 0, {}                     # 3D 화면을 보는 수, {이름: (받은 시각, 자료)}
         self.found = (0.0, None)                             # 인식한 공구: (받은 시각, 자료)
+
+    def task_state(self):
+        return "", self.task
 
     def scan(self, name):
         """cloud_share가 보낸 3D 자료. 끊기면 빈 것을 준다. 지도는 1초에 한 번 온다."""
@@ -61,7 +66,7 @@ class FakeLink(Link):
 
     def send(self, action, tool):
         self.turn += 1
-        if action == "deliver":
+        if action.startswith("deliver"):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
             self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
@@ -115,6 +120,7 @@ class RosLink(Link):
         from rclpy.qos import QoSProfile, ReliabilityPolicy
         from std_msgs.msg import String
         self.node, self.kind, self.sub, self.next, self.lan = node, VoiceCommand, None, 0.0, lan
+        self.tasks = {}
         self.mine, self.scan_subs = [], []
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
         node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
@@ -134,7 +140,24 @@ class RosLink(Link):
             self.other(*command)
 
     def state(self, message):
-        self.task = message.data
+        text = message.data.strip()
+        match = re.fullmatch(r"\[(\w+)\]\s+(.+)", text, re.S)
+        name, body = match.groups() if match else ("", text)
+        kind = ""
+        if name == "tool_task":
+            kind, _, words = body.partition(" · ")
+            if kind not in KINDS or not words.strip():
+                return
+        self.tasks[name] = (time.monotonic(), kind, body if name == "tool_task" else text)
+
+    def task_state(self):
+        """공구 작업을 먼저 보인다. 다른 글이 와도 공구 작업의 수신 시각은 그대로 둔다."""
+        tasks = self.tasks.copy()
+        when, kind, text = tasks.pop("tool_task", (0, "", ""))
+        if kind and time.monotonic() - when >= 3:
+            kind = "잠김" if kind == "잠김" else ""
+            text = ("마지막 상태는 잠김이에요. " if kind else "") + "공구 작업 상태를 받을 수 없어요"
+        return kind, "\n".join(filter(None, [text, *(line for _, _, line in tasks.values())]))
 
     def send(self, action, tool):
         """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
@@ -148,7 +171,7 @@ class RosLink(Link):
 
     def bridge(self):
         """로봇 노트북과 이어졌는지. lan_bridge만 task_state를 랜으로 보낸다."""
-        return self.node.count_publishers("task_state") > 0
+        return any(info.node_name == "lan_bridge" for info in self.node.get_publishers_info_by_topic("task_state"))
 
     def topics(self):
         return [{"name": "음성 노드", "ok": self.node.count_publishers("voice_command") > 1},

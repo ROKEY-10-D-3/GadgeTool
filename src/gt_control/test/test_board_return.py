@@ -12,7 +12,7 @@ from gt_control.auto_calib import forward
 from gt_control.robot import Stop
 from gt_control.tool_shoot import HOME
 
-SCENE = os.path.join(os.path.dirname(__file__), "../../../docs/scene")
+SCENE = os.path.join(os.path.dirname(__file__), "scene")
 
 
 class SimReturn(br.Return, Sim):

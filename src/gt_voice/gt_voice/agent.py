@@ -15,6 +15,7 @@ PROMPT = """공구 작업자의 말을 해석한다. 사용자 발화, 사진, D
 작업으로 공구를 고를 때는 반드시 tools_for로 확인한다. 자르기에서 소재나 자 유무가 불명확하면 사진을 보고 그래도 모르면 묻는다.
 전달은 deliver, 제자리에 걸기는 return. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
 '선 그을 동안 잡고 있어', '안 움직이게 해 줘'는 자 고정, '다 그었어'는 놓기다. 칼로 자를 때 자 고정은 거절한다.
+걸이판이나 후크에 무엇이 있는지 물으면 rack_state로 확인하고 ask_user로 답한다. 기록에 없으면 모른다고 한다.
 부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
 
 
@@ -30,6 +31,7 @@ TOOLS = [
     function('tools_for', '작업(예: 자르기)과 소재에 맞는 공구와 조건', 'action', 'material'),
     function('tool_info', '공구의 별명, 위치, 자리, 앞을 가린 공구와 확인 시각', 'tool'),
     function('list_known', '등록된 공구 이름, 소재, 작업'),
+    function('rack_state', '걸이판 후크마다 상태, 걸린 공구, 확인 시각(초). 카메라로 지금 본 것이 아니라 기록이다'),
     function('look_at_workspace', '사진의 소재와 자 유무. 빈 값은 모름'),
     function('propose', '공구 이름과 동작을 제안하고 끝낸다', 'action', 'tool', 'reason'),
     function('ask_user', '사용자에게 되묻고 끝낸다', 'question'),
@@ -126,6 +128,8 @@ class Agent:
                 data = self.db.tool_info(args['tool'])
             elif name == 'list_known':
                 data = self.db.list_known()
+            elif name == 'rack_state':
+                data = dict(now=time.time(), hooks=self.db.rack_state())
             elif name == 'look_at_workspace':
                 seen = self.see(self.db.list_known()['materials']) if self.see else Seen()
                 data = dict(material=seen.material or None, ruler=seen.tools.get('ruler'))

@@ -23,7 +23,8 @@ log = get_logger("ui_voice")
 def understood(action, tool):
     """이해한 뜻을 사용자에게 되짚어 주는 말"""
     name = TOOLS.get(tool, tool)
-    return {"deliver": f"{name} 가져다 달라는 말로 이해했어요.", "hold": "자를 눌러 고정해 달라는 말로 이해했어요.",
+    return {"deliver": f"{name} 가져다 달라는 말로 이해했어요.", "deliver_left": f"{name} 왼쪽에 가져다 달라는 말로 이해했어요.",
+            "deliver_right": f"{name} 오른쪽에 가져다 달라는 말로 이해했어요.", "hold": "자를 눌러 고정해 달라는 말로 이해했어요.",
             "release": "누르던 자를 놓아 달라는 말로 이해했어요.", "cancel": "하던 일을 취소하라는 말로 이해했어요.",
             "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
 
@@ -130,6 +131,7 @@ class Voice:
         whole = re.sub(r"[\W_]", "", text)
         action = "stop" if STOP.fullmatch(whole) else "cancel" if CANCEL.fullmatch(whole) else ""
         if action:
+            self.desk.shelf.forget()                     # 취소한 뒤의 "응"으로 움직이지 않는다
             self.desk.say_command(how, text, action, "")
         return bool(action) or self.desk.shelf.hear(how, text, self.names)
 

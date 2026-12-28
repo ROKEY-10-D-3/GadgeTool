@@ -6,20 +6,35 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import uvicorn
 import websockets
+from fastapi import WebSocketDisconnect
+from gt_task.places import PlaceError
 from gt_ui import shell
 from gt_ui.links import FakeLink
 from gt_voice.tool_db import ToolDBError
 from gt_ui.points import Points
 from gt_ui.robots import FakeRobot
-from gt_ui.server import Desk, make_app
+from gt_ui.server import Desk, make_app, same_site
+
+
+@pytest.fixture(autouse=True)
+def graph(monkeypatch):
+    graph = Mock()
+    monkeypatch.setattr("gt_ui.server.graph", graph)
+    return graph
 
 
 @pytest.fixture
-def site(tmp_path):
+def site(tmp_path, monkeypatch):
+    shelf = Mock(now={"ok": False})
+    shelf.hear.return_value = False
+    monkeypatch.setattr("gt_ui.server.Shelf", lambda *_: shelf)
     robot = FakeRobot()
     desk = Desk(robot, FakeLink(), "fake", Points(str(tmp_path / "p.json")), 11.6)
     with socket.socket() as s:
@@ -109,7 +124,7 @@ def said(desk):
     return [(t["how"], t["heard"], t["kind"], t["action"], t["tool"]) for t in desk.turns]
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def no_db(monkeypatch):
     def fail(self):
         raise ToolDBError("꺼짐")
@@ -289,6 +304,7 @@ def test_space(site, tmp_path, monkeypatch):
     from gt_control.cloud_view import save_ply
     robot, desk, port = site
     save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
+    monkeypatch.setattr("gt_ui.hooks.FOLDER", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
     monkeypatch.setattr("gt_ui.space3d.MAP", tmp_path / "cloud.ply")
 
     async def work():
@@ -315,3 +331,68 @@ def test_space(site, tmp_path, monkeypatch):
         await asyncio.sleep(0.2)
         assert desk.link.lookers == 0
     asyncio.run(work())
+
+
+def test_board_messages(graph, monkeypatch):
+    async def directly(work, message):
+        return work(message)
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+    desk = Mock()
+    desk.user.return_value = {"turns": [], "shelf": {"ok": True}}
+    desk.voice.fast.return_value = {}
+    desk.shelf.edit_hooks.return_value = ""
+    desk.shelf.empty.side_effect = PlaceError("두 후크에 걸려 있어요.")
+    app = make_app(desk)
+    graph.mount.assert_called_once_with(app, desk, same_site)
+    endpoint = next(r.endpoint for r in app.routes if r.path == "/ws/user")
+    hung = {"type": "hung", "tool": "hammer", "hooks": ["a", "b"]}
+    number = {"type": "number", "hook": "a", "no": 2}
+    good = [hung, dict(hung, front=True), dict(hung, type="home"), number,
+            {"type": "lies", "tool": "hammer"}, {"type": "gone", "tool": "hammer"}]
+    bad = [dict(hung, tool=[]), dict(hung, hooks="a"), dict(hung, hooks=[1]), dict(hung, hooks=[]),
+           dict(hung, front=1), dict(hung, front="false"), dict(number, no=True), dict(number, no="2"),
+           {"type": "empty", "hook": 1}, {"type": "lies", "tool": None}, {"type": "gone"}]
+
+    async def work():
+        replies = asyncio.Queue()
+        requests = asyncio.Queue()
+
+        async def receive():
+            message = await requests.get()
+            if message is None:
+                raise WebSocketDisconnect()
+            return message
+
+        socket = SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                 send_text=AsyncMock(side_effect=lambda data: replies.put_nowait(json.loads(data))))
+        job = asyncio.create_task(endpoint(socket))
+
+        async def ask(message):
+            await requests.put(json.dumps(message))
+            while True:
+                reply = await asyncio.wait_for(replies.get(), 2)
+                if reply["type"] in ("refused", "done"):
+                    return reply
+
+        change = {"type": "hooks", "version": "v", "hooks": []}
+        socket.headers["host"] = "localhost:8100"
+        socket.client = SimpleNamespace(host="192.168.1.11")
+        for message in (change, {"type": "retry_hooks"}):
+            assert (await ask(message))["type"] == "refused"
+        socket.client.host = "127.0.0.1"
+        assert (await ask(change))["type"] == "done"
+        for message in bad:
+            assert (await ask(message))["type"] == "refused"
+        for message in good:
+            assert await ask(message) == {"type": "done", "of": message["type"]}
+        assert await ask({"type": "empty", "hook": "a"}) == {
+            "type": "refused", "of": "empty", "text": "두 후크에 걸려 있어요."}
+        await requests.put(None)
+        await job
+
+    asyncio.run(work())
+    assert desk.shelf.method_calls == [
+        call.edit_hooks("v", []), call.hung("hammer", ["a", "b"], front=False), call.hung("hammer", ["a", "b"], front=True),
+        call.home("hammer", ["a", "b"]), call.number("a", 2), call.lies("hammer"), call.gone("hammer"),
+        call.empty("a")]

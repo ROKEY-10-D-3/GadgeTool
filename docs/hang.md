@@ -6,15 +6,15 @@
 
 ```bash
 ros2 run gt_control hang                                        # 공구와 후크마다 걸 수 있는지
-ros2 run gt_control hang_run hammer 2 3 --at 420 60 -90         # 집기부터 걸기까지 계산만
-ros2 run gt_control hang_run hammer 2 3 --at 420 60 -90 --move  # 가상 로봇을 움직인다
+ros2 run gt_control hang_run hammer 5 6 --at 420 60 -90         # 집기부터 걸기까지 계산만
+ros2 run gt_control hang_run hammer 5 6 --at 420 60 -90 --move  # 가상 로봇을 움직인다
 ```
 
 **카메라로 찾아서 거는 것은 `board_return`이다.** 지금은 망치만 된다.
 
 ```bash
-ros2 run gt_control board_return check hammer 2 3    # 찾아서 걸 때까지 계산만. 로봇은 움직이지 않는다
-ros2 run gt_control board_return run hammer 2 3      # 실제 로봇이 움직인다. 단계마다 Enter를 기다린다
+ros2 run gt_control board_return check hammer 5 6    # 찾아서 걸 때까지 계산만. 로봇은 움직이지 않는다
+ros2 run gt_control board_return run hammer 5 6      # 실제 로봇이 움직인다. 단계마다 Enter를 기다린다
 ```
 
 - 머리 밑면에서 55mm 떨어진 손잡이를 잡는다. 46mm보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다.
@@ -23,7 +23,7 @@ ros2 run gt_control board_return run hammer 2 3      # 실제 로봇이 움직�
 
 렌치처럼 얇은 공구는 책상에 붙어 있으면 못 집는다. **공구 양 끝에 받침을 두고** 높이를 `--rest 5`처럼 적는다. 손가락이 내려가는 손잡이 가운데는 비워 둔다.
 
-**명령줄에서는 이미 걸려 있는 공구를 `--hung hammer 2 3`처럼 모두 적는다.** 번호는 왼쪽부터 센다. [음성 명령](commands.md)을 받는 `tool_task`는 자리와 걸린 공구를 DB에서 읽고, 화면 번호가 바뀌어도 같은 후크로 가도록 구멍 ID를 쓴다. 걸고 홈포즈까지 돌아와야 DB에 기록한다.
+**명령줄에서는 이미 걸려 있는 공구를 `--hung hammer 5 6`처럼 모두 적는다.** 번호는 [위 행부터, 같은 행에서는 왼쪽부터](scene/README.md#후크) 센다. [음성 명령](commands.md)을 받는 `tool_task`는 자리와 걸린 공구를 DB에서 읽고, 화면 번호가 바뀌어도 같은 후크로 가도록 구멍 ID를 쓴다. 걸고 홈포즈까지 돌아와야 DB에 기록한다.
 
 `hang_run`의 `--at`에는 거는 점(구멍 가운데나 머리 밑면)의 x, y(mm)와 머리 쪽 방향(도)을 사람이 적는다.
 
@@ -51,7 +51,7 @@ ros2 run gt_control board_return run hammer 2 3      # 실제 로봇이 움직�
 
 ## 공구를 놓는 방향
 
-망치를 (420, 60)에 놓고 2, 3번에 걸 때, 든 채로 후크 앞까지 가는 동안 관절이 도는 양의 합계다.
+이전 배치에서 망치를 (420, 60)에 놓고 당시 2, 3번에 걸 때, 든 채로 후크 앞까지 가는 동안 관절이 도는 양의 합계다.
 
 | 머리가 보는 쪽 | 합계 |
 |---|---|

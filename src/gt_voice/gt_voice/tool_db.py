@@ -63,6 +63,12 @@ class ToolDB:
             'OPTIONAL MATCH (a:Action) RETURN tools, materials, collect(a.name)')[0]
         return dict(tools=tools, materials=materials, actions=actions)
 
+    def rack_state(self):
+        """걸이판의 후크마다 번호, 상태, 걸린 공구, 확인한 시각"""
+        rows = self._query('MATCH (h:Hook) WHERE h.active RETURN h {.no, .kind, .state, .checked_at, '
+                           'tools: [(t:Tool)-[:HANGS_ON]->(h) | t.name], home_of: [(t:Tool)-[:HOME]->(h) | t.name]} ORDER BY h.no')
+        return [row[0] for row in rows]
+
     def tool_info(self, tool):
         rows = self._query("""
             MATCH (t:Tool {name: $tool})

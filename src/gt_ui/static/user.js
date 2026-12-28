@@ -16,6 +16,8 @@ $("meter").append(...holes);
 
 let voice = {};
 let seen = 0;
+let loaded = false;
+let taskKind = "";
 const show = camera($("image"), $("empty"));
 const mark = overlay($("image"));
 three();
@@ -24,11 +26,29 @@ const send = connect("/ws/user", {
     $("mode").textContent = MODES[now.mode];
     $("state").textContent = now.state_name;
     $("state").classList.toggle("bad", !now.connected || (now.state !== null && ![1, 2].includes(now.state)));
-    $("task").textContent = now.task;
+    taskKind = now.task_kind;
+    $("task").dataset.kind = taskKind;
+    if ($("task").textContent !== now.task) {
+      $("task").textContent = now.task;
+      $("task").scrollTop = 0;
+    }
     show(now.camera);
     mark(now.seen, now.mode === "fake");
-    rack.show(now.shelf);
-    for (const turn of now.turns) if (turn.id > seen) { seen = turn.id; add(turn); }
+    rack.show(now.shelf, now.local, now.mode);
+    for (const turn of now.turns) if (turn.id > seen) {
+      seen = turn.id; add(turn);
+      if (turn.action === "look" && loaded) { $("see-board").click(); rack.point(turn.hooks); }     // 새로 연 화면에서 옛 대화를 따라가지 않는다
+    }
+    loaded = true;
+  },
+  closed() {
+    rack.closed();
+    const task = $("task");
+    const locked = taskKind === "잠김";
+    task.dataset.kind = locked ? "잠김" : "";
+    if (!taskKind) { task.textContent = ""; return; }
+
+    task.textContent = (locked ? "마지막 상태는 잠김이에요. " : "") + "공구 작업 상태를 받을 수 없어요";
   },
   voice(now) {
     voice = now;
@@ -44,7 +64,11 @@ const send = connect("/ws/user", {
     const full = Math.min(HOLES, Math.round(now.level * MARK));
     holes.forEach((hole, i) => hole.classList.toggle("on", i < full));
   },
-  done(data) { if (data.of === "stop") notice("멈춤을 보냈습니다."); },
+  done(data) {
+    if (data.of === "stop") notice("멈춤을 보냈습니다.");
+    else rack.result(data);
+  },
+  refused(data) { rack.result(data); },
 });
 
 function add(turn) {

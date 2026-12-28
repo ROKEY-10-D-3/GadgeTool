@@ -8,7 +8,7 @@ import numpy as np
 from gt_control.clean_map import MM, rack_frame
 from gt_control.hook_find import board_pixels, compare, find_hooks
 
-SCENE = Path(__file__).resolve().parents[3] / "docs/scene"
+SCENE = Path(__file__).resolve().parent / "scene"
 
 
 def board(hooks, marks=True, seed=0):

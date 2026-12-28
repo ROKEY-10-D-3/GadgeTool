@@ -29,8 +29,8 @@ from gt_control import grip, settings
 from gt_control.robot import STATE_NAMES, Stop
 from rclpy.logging import get_logger
 
-from gt_task.places import PlaceError, Places
-from gt_ui import shell
+from gt_task.places import SCENE, PlaceError, Places
+from gt_ui import graph, hooks, shell
 from gt_ui.links import FakeLink, RosLink
 from gt_ui.moves import FAR, STEPS, TURN, Refused
 from gt_ui.pendant import Pendant
@@ -41,6 +41,7 @@ from gt_ui.space3d import Space3D
 from gt_ui.voice import TOOLS, Voice, understood
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
+EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "gone", "empty", "number")
 LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
 EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 화면에 그대로 보여 줄 실패
@@ -59,6 +60,7 @@ class Desk:
         self.admins, self.gripping, self.closing = 0, False, threading.Event()
         self.turns, self.voice = deque(maxlen=60), Voice(self)
         self.shelf = Shelf(self, places)
+        hooks.FOLDER = Path(SCENE)
         self.space = Space3D(self)
         link.other = self.others
 
@@ -88,11 +90,11 @@ class Desk:
                 log.error(f"{work.__name__}: {error!r}", throttle_duration_sec=5.0)
 
     # 대화 --------------------------------------------------------------------
-    def turn(self, how, heard, kind, answer, action="", tool=""):
+    def turn(self, how, heard, kind, answer, action="", tool="", hooks=()):
         """한 번 말하고 답한 것. how: 말, 글, 다른 화면. kind: command, ask(되묻기), miss(못 들음), error"""
         self.number += 1
         self.turns.append({"id": self.number, "time": time.strftime("%H:%M"), "how": how, "heard": heard, "kind": kind,
-                           "answer": answer, "action": action, "tool": tool})
+                           "answer": answer, "action": action, "tool": tool, "hooks": list(hooks)})
 
     def accepted(self, how, heard, action, tool):
         """음성 노드가 명령을 이미 보냈다. 이해한 뜻과 받을 노드가 있는지를 보여 준다."""
@@ -149,6 +151,7 @@ class Desk:
 
     # 화면에 보낼 상태 ----------------------------------------------------------
     def common(self):
+        kind, task = self.link.task_state()
         now = self.now
         if self.robot is None:
             ok = self.link.bridge()
@@ -158,7 +161,7 @@ class Desk:
             ok = now is not None
             name = STATE_NAMES.get(now["state"], "알 수 없음") if now else "로봇 연결 안 됨"
         return {"mode": self.mode, "connected": ok, "state": now["state"] if now else None, "state_name": name,
-                "task": self.link.task, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
+                "task": task, "task_kind": kind, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
                 "seen": self.link.seen_tools()}
 
     def user(self, after):
@@ -177,6 +180,7 @@ class Desk:
     def command(self, action, tool, who):
         if action not in ACTIONS or (action == "deliver") != (tool in TOOLS):
             raise Refused("모르는 명령입니다.")
+        self.shelf.forget()
         count = self.link.send(action, tool or "")
         text = f"{who}: {TOOLS[tool] + ' ' if tool else ''}{ACTIONS[action]}"
         if not count and action != "stop":
@@ -187,6 +191,7 @@ class Desk:
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
         done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
+        self.shelf.forget()
         count = self.link.send("stop", "")
         self.say("warn", f"{who}: 멈춤")
         if self.robot is None and not count:
@@ -250,6 +255,37 @@ def static_dir():
     return Path(get_package_share_directory("gt_ui")) / "static"
 
 
+def edit(shelf, message):
+    """화면에서 온 값의 종류만 검사한다. 자리 규칙은 걸이판에서 확인한다."""
+    kind = message["type"]
+    if kind in ("empty", "number"):
+        hook = message["hook"]
+        if not isinstance(hook, str):
+            raise ValueError
+        if kind == "empty":
+            return shelf.empty(hook)
+        if type(message["no"]) is not int:
+            raise ValueError
+        return shelf.number(hook, message["no"])
+
+    tool = message["tool"]
+    if not isinstance(tool, str):
+        raise ValueError
+    if kind == "lies":
+        return shelf.lies(tool)
+    if kind == "gone":
+        return shelf.gone(tool)
+    hooks = message["hooks"]
+    if not isinstance(hooks, list) or not all(isinstance(h, str) for h in hooks):
+        raise ValueError
+    if kind == "home":
+        return shelf.home(tool, hooks)
+    front = message.get("front", False)
+    if kind != "hung" or not hooks or not isinstance(front, bool):
+        raise ValueError
+    return shelf.hung(tool, hooks, front=front)
+
+
 def make_app(desk):
     app, pages = FastAPI(docs_url=None, redoc_url=None, openapi_url=None), static_dir()
 
@@ -304,10 +340,16 @@ def make_app(desk):
                 turn += 1
                 await asyncio.sleep(0.1)
 
+        editing = asyncio.Lock()
+
         async def answer(message):
             try:
-                await asyncio.to_thread(handle, message)
-                await send({"type": "done", "of": message.get("type")})
+                if message.get("type") in EDITS:
+                    async with editing:                      # 고친 순서를 지키되 멈춤은 기다리지 않는다
+                        note = await asyncio.to_thread(handle, message)
+                else:
+                    note = await asyncio.to_thread(handle, message)
+                await send({"type": "done", "of": message.get("type"), **({"note": note} if note else {})})
             except EXPECTED as why:
                 await send({"type": "refused", "of": message.get("type"), "text": str(why)})
             except (TypeError, ValueError, KeyError):
@@ -317,9 +359,11 @@ def make_app(desk):
         try:
             while True:
                 message = json.loads(await socket.receive_text())
+                if not isinstance(message, dict):
+                    message = {}
                 if message.get("type") == "beat":
                     desk.pendant.beat(id(socket))
-                elif message.get("type") in ("stop", "grip", "command", "write"):      # 앞의 명령을 기다리지 않는다
+                elif message.get("type") in ("stop", "grip", "command", "write", *EDITS):      # 앞의 명령을 기다리지 않는다
                     job = asyncio.create_task(answer(message))
                     jobs.add(job)
                     job.add_done_callback(jobs.discard)
@@ -339,6 +383,7 @@ def make_app(desk):
 
         def state():
             data = desk.user(sent["id"])
+            data["local"] = is_local(socket)
             if data["turns"]:
                 sent["id"] = data["turns"][-1]["id"]
             return data
@@ -351,12 +396,15 @@ def make_app(desk):
                 desk.voice.write(message["text"])
             elif kind == "talk":
                 desk.voice.talk()
-            elif kind == "home":
-                desk.shelf.home(message["tool"], message["hooks"])
-            elif kind == "hung":
-                desk.shelf.hung(message["tool"], message["hooks"])
-            elif kind == "number":
-                desk.shelf.number(message["hook"], message["no"])
+            elif kind in ("hooks", "retry_hooks"):
+                if not is_local(socket):
+                    raise PlaceError("후크는 서버를 켠 컴퓨터에서만 고칠 수 있어요.")
+                if kind == "hooks":
+                    return desk.shelf.edit_hooks(message["version"], message["hooks"])
+                desk.shelf.look()
+                return desk.shelf.now["note"]
+            elif kind in EDITS:
+                edit(desk.shelf, message)
             elif kind == "mute":
                 desk.voice.mute(message["on"])
             else:
@@ -445,6 +493,7 @@ def make_app(desk):
         return {"tools": TOOLS, "steps": STEPS, "far": FAR, "turn": TURN,
                 "width": grip.MAX_WIDTH, "force": [grip.MIN_FORCE, grip.MAX_FORCE, grip.FORCE]}
 
+    graph.mount(app, desk, same_site)
     app.mount("/static", StaticFiles(directory=pages), name="static")
     return app
 

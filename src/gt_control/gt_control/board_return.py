@@ -158,8 +158,8 @@ class Return(Pick):
             last = path[-1:]
             if name == "내려 걸기":
                 self.held = None
-                width, _ = self.fingers(self.wide)
-                if width < self.wide - 5:
+                width, got = self.fingers(self.wide)
+                if got or width < self.wide - 5:
                     raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
                 log.info(f"놓았습니다: 폭 {width:.1f}mm")
                 if self.ask("  망치가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "걸렸는지 보세요") in QUIT:

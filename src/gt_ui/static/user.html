@@ -6,10 +6,11 @@
 <link rel="stylesheet" href="/static/common.css">
 <link rel="stylesheet" href="/static/user.css">
 <div id="lost" class="lost" role="alert" hidden>서버와 연결이 끊겼습니다. 다시 연결하고 있습니다.</div>
+<p id="task" role="status"></p>
 <main>
   <section class="scene">
     <figure id="view" class="view">
-      <img id="image" alt="로봇 손목 카메라 화면" hidden>
+      <img draggable="false" id="image" alt="로봇 손목 카메라 화면" hidden>
       <figcaption id="empty">카메라 화면을 기다리고 있습니다.</figcaption>
       <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
       <div class="see" role="group" aria-label="보는 방법">
@@ -26,18 +27,23 @@
         <span id="source"></span>
       </div>
       <div id="board" class="board">
-        <svg id="front" viewBox="-22 -22 522 522" role="group" aria-label="걸이판을 마주 본 그림. 후크를 누르면 고릅니다"></svg>
+        <div class="rack-picture">
+          <svg id="front" viewBox="-22 -22 522 522" role="group" aria-label="걸이판을 마주 본 그림. 후크를 누르면 고릅니다"></svg>
+          <p id="layers"></p>
+        </div>
         <div id="panel" class="panel">
           <h2 id="chosen"></h2>
+          <p id="hook-note" role="status"></p>
           <p id="about"></p>
-          <div id="acts" class="acts"></div>
-          <ul id="places" class="places" aria-label="공구마다 정해 둔 자리"></ul>
           <p id="checked" class="checked"></p>
+          <div id="numbers" role="group" aria-label="후크 고르기"></div>
+          <div id="acts" class="acts"></div>
+          <ul id="places" class="places" aria-label="공구와 위치"></ul>
+          <a href="/db" target="_blank" rel="noopener">DB 구조 보기 ↗</a>
         </div>
       </div>
       <div class="plate" aria-live="polite">
         <p id="state" class="state">확인 중</p>
-        <p id="task"></p>
         <p id="mode"></p>
       </div>
     </figure>
