@@ -50,6 +50,15 @@ FLASH, FLASH_SUM, FLASH_BLANK = 2.0, 4.0, 0.5   # 쇠에 비친 빛: 하나의 �
 ON_RULER, ON_RULER_MOVING, ON_AREA = 15.0, 25.0, 3.0   # 자 둘레 2cm 안에 이만큼(mm) 높은 것이 이 넓이(cm2)보다 많으면 손으로 본다
 WINDOW = "ruler_hover"
 KEEP_AWAY = "손을 치워 주세요"
+DEPTH_LIMIT = 0.25            # 마지막으로 두 영상이 맞은 뒤 기다릴 시간(초)
+
+
+def check_depth(t, dep, now, last=None):
+    if dep is not None:
+        last = t
+    if last is None or now - last >= DEPTH_LIMIT:
+        raise Stop("깊이 영상이 끊겼습니다. USB 선과 realsense 터미널을 확인하세요.")
+    return last
 
 
 class Eyes:
@@ -92,6 +101,8 @@ class Eyes:
 
 
 class Hover(ac.Rig):
+    last_depth = None
+
     def __init__(self):
         super().__init__()
         try:
@@ -271,10 +282,23 @@ class Hover(ac.Rig):
         n = ((np.abs(along) < 184) & (np.abs(across) < 33) & (P[:, 2] > high)).sum()
         return n * 16 * ((T[2, 3] - center[2]) / self.K[0, 0]) ** 2 / 100 > ON_AREA
 
+    def move(self, pose, note):
+        if note.startswith("MOVING"):
+            try:
+                t, _, dep = self.ros.frame()
+                self.last_depth = check_depth(t, dep, time.monotonic())
+            except BaseException:
+                self.robot.stop()
+                raise
+        return super().move(pose, note)
+
     def show(self, note):
         """움직이는 동안 계속 불린다. 화면을 그리고, Esc나 손이 보이면 멈춘다."""
-        _, bgr, dep = self.ros.frame()
-        if note.startswith("MOVING") and dep is not None:
+        t, bgr, dep = self.ros.frame()
+        moving = note.startswith("MOVING")
+        if moving:
+            self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
+        if moving and dep is not None:
             pose = self.robot.posx()
             if self.hand(dep, pose, self.target):
                 raise Stop(self.what)
@@ -282,7 +306,7 @@ class Hover(ac.Rig):
                 raise Stop(f"{KEEP_AWAY} (자 위에 뭔가 있습니다)")
         img = bgr.copy()
         r = self.eyes.items[-1] if self.eyes.items else None
-        if r and r["state"] != "none" and not note.startswith("MOVING"):
+        if r and r["state"] != "none" and not moving:
             color = (0, 220, 0) if r["state"] == "full" else (0, 165, 255)
             cv2.polylines(img, [np.intp(r["box"])], True, color, 2)
             cv2.circle(img, tuple(int(v) for v in r["center"]), 8, (0, 0, 255), -1)

@@ -316,10 +316,17 @@ class Shelf:
         if kind == "ask" or not state["ok"]:
             turn(how, text, "ask" if state["ok"] else "error", what if state["ok"] else state["note"])
             return
+        desk = getattr(self.desk, "desk", self.desk)       # ShelfDesk.link는 명령을 보낼 때 쓰는 대리자다
+        caution = getattr(desk.link, "caution", None)
+        note = caution(what if kind == "where" else "") if caution else ""
+        if note and kind != "save":
+            turn(how, text, "ask", note)
+            return
         try:
             if kind == "save":
                 self.change(self.places.save, "사람")
-                turn(how, text, "command", "지금 상태를 저장했어요. " + (rack_words.everything(self.now) if self.now["ok"] else self.now["note"]), "look", "", [])
+                answer = note or (rack_words.everything(self.now) if self.now["ok"] else self.now["note"])
+                turn(how, text, "command", "지금 상태를 저장했어요. " + answer, "look", "", [])
             elif kind == "look":
                 turn(how, text, "command", rack_words.look(state, what), "look", "", [h["id"] for h in state["hooks"] if h["no"] in what])
             elif kind == "list":

@@ -29,7 +29,7 @@ from scipy.spatial.transform import Rotation
 from gt_control import settings
 from gt_control.auto_calib import follow_line, forward, mat_to_pose
 from gt_control.robot import OK_STATES, STATE_NAMES, Robot, Ros, Stop, pose_to_mat, tilt_deg
-from gt_control.ruler_hover import start
+from gt_control.ruler_hover import check_depth, start
 
 warnings.filterwarnings("ignore", message="Gimbal lock")
 log = get_logger("tool_shoot")
@@ -177,6 +177,8 @@ i.onerror=()=>{t.textContent='영상을 기다리는 중입니다. 계속 이러
 # ---------------------------------------------------------------- 촬영
 
 class Shoot:
+    last_depth = None
+
     def __init__(self, cfg):
         self.cfg, self.pen, self.old, self.what = cfg, Pen(), None, ""
         self.web = None
@@ -309,11 +311,13 @@ class Shoot:
     # ---- 화면
     def show(self, note, marks=(), draw=None):
         """움직이는 동안 계속 불린다. 화면을 그리고, Esc나 손이 보이면 멈춘다."""
-        _, bgr, dep = self.ros.frame()
-        if note.startswith("이동") and dep is not None and self.hand(dep, self.robot.posx(), self.target):
-            raise Stop(self.what)
-        if note.startswith("이동") and self.blind():
-            raise Stop(self.what)
+        t, bgr, dep = self.ros.frame()
+        if note.startswith("이동"):
+            self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
+            if dep is not None and self.hand(dep, self.robot.posx(), self.target):
+                raise Stop(self.what)
+            if self.blind():
+                raise Stop(self.what)
         img = draw(bgr.copy()) if draw else bgr.copy()
         img = self.pen.write(img, [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, WHITE, 28), *marks])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
@@ -479,6 +483,9 @@ class Shoot:
         base, last = self.robot.push(), left()
         t0 = moved = time.monotonic()
         try:
+            if note.startswith("이동") and type(self).show is Shoot.show:  # Scan은 지나갈 길에 따라 따로 검사한다
+                t, _, dep = self.ros.frame()
+                self.last_depth = check_depth(t, dep, time.monotonic())
             start()
             while True:
                 self.show(note)

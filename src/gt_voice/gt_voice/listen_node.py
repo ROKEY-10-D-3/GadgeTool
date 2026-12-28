@@ -43,6 +43,10 @@ def to_wav(audio):
     return buffer.getvalue()
 
 
+def generation(node):
+    return getattr(getattr(node, '_button', node), 'generation', None)
+
+
 class Button:
     """터미널의 Enter를 버튼으로 쓴다. 글을 치고 Enter를 누르면 말 대신 그 글을 명령으로 쓴다."""
 
@@ -177,6 +181,8 @@ class ListenNode(Node):
                 self.take_typed(text)
 
     def take_typed(self, text):
+        button = getattr(self, '_button', None)
+        self._request = getattr(button, 'typed_request', generation(self))
         self.get_logger().info(f'글로 입력: "{text}"')
         if self._notify('text', text):
             ListenNode.forget(self)
@@ -192,9 +198,14 @@ class ListenNode(Node):
             self._wake.reset()
         self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter') + ' (글로 쳐도 됩니다)')
         self._notify('waiting', self._wake.phrase if self._wake else None)
+        self._recording = generation(self)
         while not called:
             if not rclpy.ok():
                 return None
+            if self._recording is not generation(self):
+                self._recording = generation(self)
+                if self._wake:
+                    self._wake.reset()
             frame = read()
             typed = self._button.read()
             if typed:
@@ -245,6 +256,7 @@ class ListenNode(Node):
 
     def transcribe(self, audio):
         from openai import OpenAIError
+        request = vars(self).pop('_recording', generation(self))
         self._notify('transcribing')
         try:
             result = self._client.audio.transcriptions.create(
@@ -255,24 +267,37 @@ class ListenNode(Node):
             return None
         text = result.text.strip()
         self.get_logger().info(f'인식 결과: "{text}"')
+        # 멈춤은 늦게 와도 화면에 넘긴다. 시동어와 함께 말한 경우도 같다.
+        is_stop = getattr(getattr(self, '_button', None), 'is_stop', lambda s: s == '멈춰')
+        command = WAKE.sub('', text).strip()
+        if is_stop(command):
+            text = command
+        elif request is not generation(self):
+            return None
+        self._request = request
         self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
         if self._taken:
             ListenNode.forget(self)
         return text
 
     def forget(self):
+        getattr(self, '_button', self).generation = object()
         with _DIALOG:
             self._work = self._dialog = None
 
     def interpret(self, text):
         # 느린 조회와 모델 호출 중에도 다음 말을 듣는다. 새 말이 오면 이전 결과는 버린다.
         with _DIALOG:
+            request = vars(self).pop('_request', generation(self))
+            if request is not generation(self):
+                return
             dialog = self._dialog
             self._work = self._dialog = None
             if STOP.search(re.sub(r'[\W_]', '', text)):
                 return
             deadline = time.monotonic() + LIMIT
             future = Future()
+            self._work_request = request
             self._work = future, deadline
 
         def decide():
@@ -320,6 +345,7 @@ class ListenNode(Node):
     def poll(self):
         for _ in range(2):
             self._executor_voice.spin_once(timeout_sec=0)
+        request = getattr(self, '_work_request', None)
         work = self._work
         if not work:
             return
@@ -333,19 +359,19 @@ class ListenNode(Node):
             result = Result(ask=RETRY, say='판단 실패')
         else:
             result, dialog = future.result()
-        if work is not self._work:
+        if work is not self._work or request is not generation(self):
             return
         # 화면이 가림을 조회하는 사이에도 취소할 수 있다.
         taken = result.action == 'deliver' and dialog and self._notify('deliver', result.tool) is True
         with _DIALOG:
-            if work is not self._work:
+            if work is not self._work or request is not generation(self):
                 return
             self._work, self._dialog = None, dialog
             if taken:
                 return
-            ListenNode.reply(self, result)
+            ListenNode.reply(self, result, request)
 
-    def reply(self, result):
+    def reply(self, result, request):
         if result.say:
             self.get_logger().info(result.say)
         if result.ask or not result.action:
@@ -355,7 +381,11 @@ class ListenNode(Node):
             return
         if self._publisher.get_subscription_count() == 0:
             self.get_logger().warning('명령을 받는 노드가 없음')
-        self._publisher.publish(VoiceCommand(action=result.action, tool=result.tool))
+        message = VoiceCommand(action=result.action, tool=result.tool)
+        with getattr(getattr(self, '_button', None), 'publishing', _DIALOG):
+            if request is not generation(self):
+                return
+            self._publisher.publish(message)
         self.get_logger().info(f'명령 발행: action={result.action}, tool={result.tool}')
         self._notify('command', (result.action, result.tool))
 

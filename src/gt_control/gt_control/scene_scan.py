@@ -34,6 +34,7 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 log = get_logger("scene_scan")
 
 SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤이다
+DEPTH_LIMIT = 0.25            # 마지막으로 맞은 영상부터 손끝이 약 2cm 가는 시간(초)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
@@ -278,14 +279,36 @@ class Scan(Shoot):
     space = None
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
+    last_depth = None
+
+    def check_depth(self, t, dep, starting=False):
+        if starting or dep is not None:
+            self.last_depth = t if dep is not None else None
+        if self.last_depth is None or time.monotonic() - self.last_depth >= DEPTH_LIMIT:
+            raise Stop("깊이 영상이 끊겼습니다. USB 선과 realsense 터미널을 확인하세요.")
+
+    def watch(self, start, left, limit, note):
+        if not len(self.ahead):
+            return super().watch(start, left, limit, note)
+
+        def go():
+            t, _, dep = self.ros.frame()
+            self.check_depth(t, dep, starting=True)
+            start()
+        try:
+            return super().watch(go, left, limit, note)
+        finally:
+            self.last_depth = None
 
     def show(self, note, marks=(), draw=None):
-        _, bgr, dep = self.ros.frame()
-        if note.startswith("이동"):
+        t, bgr, dep = self.ros.frame()
+        if note.startswith("이동") or self.last_depth is not None:
             if self.blind():
                 raise Stop(self.what)
-            if dep is not None and len(self.ahead) and self.blocked(dep):
-                raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
+            if len(self.ahead):
+                self.check_depth(t, dep)
+                if dep is not None and self.blocked(dep):
+                    raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
         img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
         if self.web:

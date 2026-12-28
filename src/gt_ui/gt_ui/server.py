@@ -48,6 +48,20 @@ EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 
 log = get_logger("ui")
 
 
+class ShelfDesk:
+    """걸기만 Shelf가 link.send를 바로 부른다. 전달과 같은 발행 검사를 거친다."""
+
+    def __init__(self, desk):
+        self.desk, self.link = desk, self
+
+    def __getattr__(self, name):
+        return getattr(self.desk, name)
+
+    def send(self, action, tool):
+        if self.desk.voice.request.get(None) is None or self.desk.send(action, tool) is None:
+            raise PlaceError("취소해서 보내지 않았어요.")
+
+
 class Desk:
     """로봇, 명령, 기록을 한데 모아 화면에 보낼 상태를 만든다."""
 
@@ -59,7 +73,7 @@ class Desk:
         self.now, self.slow, self.width, self.fails = None, {}, None, 0
         self.admins, self.gripping, self.closing = 0, False, threading.Event()
         self.turns, self.voice = deque(maxlen=60), Voice(self)
-        self.shelf = Shelf(self, places)
+        self.shelf = Shelf(ShelfDesk(self), places)
         hooks.FOLDER = Path(SCENE)
         self.space = Space3D(self)
         link.other = self.others
@@ -117,7 +131,17 @@ class Desk:
             except Refused as why:
                 self.turn(how, heard, "error", str(why), action)
         else:
-            self.answer(how, heard, action, tool, self.link.send(action, tool))
+            count = self.send(action, tool)
+            if count is not None:
+                self.answer(how, heard, action, tool, count)
+
+    def send(self, action, tool):
+        # DB 조회는 밖에서 한다. 마지막 확인과 발행 사이에는 stop이 나갈 수 없다.
+        with self.voice.keys.publishing:
+            current = self.voice.keys.generation
+            if action != "cancel" and self.voice.request.get(current) is not current:
+                return None
+            return self.link.send(action, tool)
 
     def others(self, action, tool):
         if not self.voice.alive:                             # 이 서버의 음성 노드가 보낸 것은 accepted가 보여 준다
@@ -178,27 +202,57 @@ class Desk:
 
     # 화면에서 온 명령 ----------------------------------------------------------
     def command(self, action, tool, who):
+        if action == "stop":
+            return self.stop(who)
         if action not in ACTIONS or (action == "deliver") != (tool in TOOLS):
             raise Refused("모르는 명령입니다.")
+        if action == "cancel":
+            self.voice.forget()
+        request = self.voice.keys.generation
         self.shelf.forget()
-        count = self.link.send(action, tool or "")
+        with self.voice.keys.publishing:
+            if request is not self.voice.keys.generation:
+                return
+            count = self.link.send(action, tool or "")
         text = f"{who}: {TOOLS[tool] + ' ' if tool else ''}{ACTIONS[action]}"
-        if not count and action != "stop":
+        if not count:
             self.say("warn", f"{text} (받을 작업 노드가 없음)")
             raise Refused("명령을 받을 작업 노드가 꺼져 있습니다. 관리자에게 알려 주세요.")
         self.say("info", text)
 
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
-        try:
-            done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
-            self.shelf.forget()                                  # DB를 기다리던 명령이 멈춤 뒤에 나가지 않게 한다
-            count = self.link.send("stop", "")
-        finally:
+        self.voice.invalidate()
+        count = None
+
+        def stop_task():
+            nonlocal count
+            try:
+                with self.voice.keys.publishing:
+                    count = self.link.send("stop", "")
+            except Exception as error:
+                log.error(f"작업 노드 멈춤 실패: {error!r}")
             try:
                 self.voice.forget()
             except Exception as error:
                 log.error(f"멈춘 뒤 대화를 지우지 못했습니다: {error!r}")
+
+        try:
+            worker = threading.Thread(target=stop_task, daemon=True)
+            worker.start()
+        except RuntimeError:
+            worker = None
+        try:
+            done = self.robot is None or self.pendant.halt()
+        except Exception as error:
+            log.error(f"직접 정지 실패: {error!r}")
+            done = False
+        if worker:
+            worker.join()
+        else:
+            stop_task()
+        if count is None:
+            raise Refused("작업 노드에 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")
         self.say("warn", f"{who}: 멈춤")
         if self.robot is None and not count:
             raise Refused("로봇 노트북과 연결되지 않아 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")

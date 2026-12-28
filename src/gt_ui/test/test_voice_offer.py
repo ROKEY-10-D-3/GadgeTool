@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gt_ui.server import Desk
+from gt_ui.server import Desk, ShelfDesk
 from gt_ui.shelf import Shelf
 from gt_ui.voice import Voice
 from gt_voice.listen_node import ListenNode
@@ -19,7 +19,7 @@ def screen(request, monkeypatch):
     desk.sent = []
     desk.link = SimpleNamespace(send=lambda *args: desk.sent.append(args) or 1)
     desk.voice = voice = Voice(desk)
-    desk.shelf = shelf = Shelf(desk, Mock())
+    desk.shelf = shelf = Shelf(ShelfDesk(desk), Mock())
     desk.hook = dict(no=4, state="있음")
     desk.other, desk.front = [], []
     rows = [["wrench", None, None, [desk.hook], None, desk.front, 12, None],
@@ -31,7 +31,7 @@ def screen(request, monkeypatch):
     shelf.places.take_plan.return_value = [{"tool": "wrench", "from": ["a"]}]
     if request.param:
         voice.state = "waiting"
-        node = voice.node = SimpleNamespace(_dialog=None, _work=None, _db=ToolDB(), _judge_model="", _client=Mock(),
+        node = voice.node = SimpleNamespace(_button=voice.keys, _dialog=None, _work=None, _db=ToolDB(), _judge_model="", _client=Mock(),
                                             _executor_voice=Mock(), _publisher=Mock(), _notify=voice.event,
                                             get_logger=Mock(), check_front=True)
         node.forget = lambda: ListenNode.forget(node)
@@ -166,3 +166,146 @@ def test_걸기_조회_도중_멈추면_뒤늦게_걸지_않는다(screen, how):
     screen.link.send = send
     screen.stop("사용자") if how == "단추" else screen.write("취소")
     assert [a[0] for a in screen.sent] == ["stop" if how == "단추" else "cancel"]
+
+
+@pytest.mark.parametrize("screen", [True], indirect=True, ids=["음성노드"])
+@pytest.mark.parametrize("action", ["stop", "cancel"])
+def test_인식_중_멈추면_다음_말만_보낸다(screen, action, monkeypatch):
+    import sys
+    import numpy as np
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAIError=ConnectionError))
+    node = screen.voice.node
+    node._stt_model = "test"
+
+    def hear(text, interrupt=False):
+        def recognize(**kwargs):
+            if interrupt:
+                screen.stop("사용자") if action == "stop" else screen.voice.write("취소")
+            return SimpleNamespace(text=text)
+
+        node._client.audio.transcriptions.create.side_effect = recognize
+        result = ListenNode.transcribe(node, np.zeros(320, np.int16))
+        if result and not node._taken:
+            node.interpret(result)
+            if node._work:
+                node._work[0].result(2)
+                ListenNode.poll(node)
+
+    hear("렌치 줘", True)
+    assert screen.sent == [(action, "")]
+    hear("멈춰", True)
+    hear("렌치 줘")
+    assert screen.sent == [(action, ""), (action, ""), ("stop", ""), ("deliver", "wrench")]
+
+
+def test_직접_정지_응답_전에_작업도_멈춘다(screen):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    waiting, halted, sent, finish = Event(), Event(), Event(), Event()
+    screen.robot, screen.pendant = object(), Mock()
+
+    def plan(tool):
+        waiting.set()
+        assert halted.wait(2)
+        return [{"tool": tool, "from": ["a"]}]
+
+    def halt():
+        halted.set()
+        return finish.wait(3)
+
+    def send(action, tool):
+        screen.sent.append((action, tool))
+        if action == "stop":
+            sent.set()
+        return 1
+
+    screen.shelf.places.take_plan.side_effect = plan
+    screen.pendant.halt.side_effect = halt
+    screen.link.send = send
+    with ThreadPoolExecutor(2) as pool:
+        command = pool.submit(screen.write, "렌치 줘")
+        assert waiting.wait(1)
+        stop = pool.submit(screen.stop, "관리자")
+        try:
+            command.result(2)
+            assert sent.wait(1) and screen.sent == [("stop", "")]
+        finally:
+            finish.set()
+        stop.result(2)
+
+
+def test_직접_정지_예외에도_작업_멈춤(screen):
+    from gt_ui.moves import Refused
+
+    screen.robot, screen.pendant = object(), Mock()
+    screen.pendant.halt.side_effect = RuntimeError("서비스 오류")
+    with pytest.raises(Refused, match="비상정지"):
+        screen.stop("사용자")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_발행_직전에_관리자가_멈추면_보내지_않는다(screen):
+    send = screen.say_command
+
+    def pause(*args):
+        screen.command("stop", "", "관리자")
+        send(*args)
+
+    screen.say_command = pause
+    screen.write("렌치 줘")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_걸기_발행_직전_멈춤(screen):
+    shelf = screen.shelf
+    screen.mode = "real"
+    shelf.places.ready.return_value = [4]
+    stopped = shelf.stopped
+
+    def pause(*args):
+        result = stopped(*args)
+        screen.stop("사용자")
+        return result
+
+    shelf.stopped = pause
+    screen.write("렌치 걸어 줘")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [True], indirect=True, ids=["음성노드"])
+def test_대기열에서_꺼낸_글도_멈추면_버린다(screen):
+    screen.shelf.places = None
+    screen.voice.write("렌치 줘")
+    text = screen.voice.keys.read()
+    screen.stop("사용자")
+    node = screen.voice.node
+    ListenNode.take_typed(node, text)
+    assert node._work is None
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_질문_잠금과_작업_정지_예외에도_직접_정지(screen):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from gt_ui.moves import Refused
+
+    halted, sent = Event(), Event()
+    screen.robot, screen.pendant = object(), Mock()
+    screen.pendant.halt.side_effect = lambda: halted.set() or True
+
+    def fail(action, tool):
+        sent.set()
+        raise RuntimeError("전송 오류")
+
+    screen.link.send = fail
+    with ThreadPoolExecutor(1) as pool:
+        with screen.shelf.questions:
+            stop = pool.submit(screen.stop, "사용자")
+            assert halted.wait(1) and sent.wait(1)
+        with pytest.raises(Refused, match="작업 노드"):
+            stop.result(2)

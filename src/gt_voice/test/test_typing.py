@@ -97,3 +97,30 @@ def test_poll이_답을_꺼내는_동안_취소():
         thread.join(3)
     assert not thread.is_alive() and node._work is node._dialog is None
     node._notify.assert_not_called()
+
+
+def test_녹음부터_해석까지_취소(monkeypatch):
+    import sys
+    from unittest.mock import Mock
+
+    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAIError=ConnectionError))
+    monkeypatch.setattr('gt_voice.listen_node.rclpy.ok', lambda: True)
+    node = SimpleNamespace(_button=Keys(''), _wake=None, _client=Mock(), _stt_model='',
+                           get_logger=Mock(), _notify=Mock(return_value=False), decide=Mock())
+    node._client.audio.transcriptions.create.return_value.text = '망치 줘'
+    frames = iter([np.zeros_like(LOUD)] + [LOUD] * 10 + [np.zeros_like(LOUD)] * 60)
+
+    def notify(kind, value=None):
+        if kind == 'listening':
+            ListenNode.forget(node)
+        return False
+
+    node._notify.side_effect = notify
+    audio = ListenNode.listen_once(node, lambda: next(frames))
+    assert audio is not None
+    assert ListenNode.transcribe(node, audio) is None
+    text = ListenNode.transcribe(node, audio)
+    assert text == '망치 줘'
+    ListenNode.forget(node)
+    ListenNode.interpret(node, text)
+    assert node._work is None

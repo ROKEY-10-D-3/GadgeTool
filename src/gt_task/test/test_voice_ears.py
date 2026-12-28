@@ -59,3 +59,15 @@ def test_상태가_바뀌면_앞의_명령을_버림():
     ears.close()
     ears.open('idle')
     assert ears.take() is None
+
+
+def test_고정_직후_멈추면_새_고정만_받음():
+    for action in ('stop', 'cancel'):
+        ears, clock = make()
+        ears.open('idle')
+        clock.now += SETTLE
+        send(ears, 'hold')
+        send(ears, action)
+        assert ears.take() != 'hold'
+        send(ears, 'hold')
+        assert ears.take() == 'hold'

@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 
 from gt_voice.advice import Advisor
 from gt_voice.command import parse
@@ -34,14 +35,20 @@ class Keys:
     """화면의 글과 말하기 버튼을 ListenNode에 전한다."""
 
     def __init__(self):
+        self.generation, self.publishing = object(), threading.RLock()
         self.inputs, self.muted = queue.Queue(), False
 
-    def press(self, text=""):
-        self.inputs.put(text)
+    @staticmethod
+    def is_stop(text):
+        return STOP.fullmatch(re.sub(r"[\W_]", "", text))
+
+    def press(self, text="", request=None):
+        self.inputs.put((request or self.generation, text))
 
     def read(self):
         try:
-            return self.inputs.get_nowait()
+            self.typed_request, text = self.inputs.get_nowait()
+            return text
         except queue.Empty:
             return None
 
@@ -52,6 +59,7 @@ SILENT = "마이크에서 소리가 전혀 들어오지 않습니다. 노트북�
 class Voice:
     def __init__(self, desk):
         self.desk, self.keys = desk, Keys()
+        self.request = ContextVar("request")
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
@@ -125,7 +133,10 @@ class Voice:
             if not value:
                 self.desk.turn(how, "", "miss", "말을 글로 바꾸지 못했어요. 조금 더 크게 말해 주세요.")
             else:
-                taken = self.special(how, value)
+                request = self.keys.generation
+                if getattr(self.node, "_button", None) is self.keys:
+                    request = getattr(self.node, "_request", request)
+                taken = self.special(how, value, request)
                 self.stops = self.desk.shelf.stops
                 return taken or advisor is not self.advisor
         elif kind == "deliver":
@@ -139,8 +150,13 @@ class Voice:
         return False
 
     # 화면에서 온 것 -------------------------------------------------------------
+    def invalidate(self):
+        # 잠금이나 DB를 기다리기 전에 이전 말과 글부터 무효로 한다.
+        self.keys.generation = object()
+
     def forget(self):
         """조회 중이던 Advisor가 나중에 답해도 그 대화는 이어 가지 않는다."""
+        self.invalidate()
         self.advisor = Advisor(self.advisor.db)
         self.keys.inputs = queue.Queue()
         self.typed = []
@@ -157,20 +173,30 @@ class Voice:
             return False
         return shelf.deliver(how, text, stops, "deliver", tool) is True
 
-    def special(self, how, text):
+    def special(self, how, text, request=None):
         whole = re.sub(r"[\W_]", "", text)
         action = "stop" if STOP.fullmatch(whole) else "cancel" if CANCEL.fullmatch(whole) else ""
         if action:
+            if action == "cancel":
+                self.invalidate()
+                self.desk.shelf.forget()
             try:
-                if action == "cancel":
-                    self.desk.shelf.forget()             # DB를 기다리던 명령이 취소 뒤에 나가지 않게 한다
                 self.desk.say_command(how, text, action, "")
             finally:
-                if action == "cancel":                   # 멈춤은 Desk.stop에서 지운다
+                if action == "cancel":
                     self.forget()
             return True
-        if not self.desk.shelf.hear(how, text, self.names):
-            return False
+        request = request or self.keys.generation
+        if request is not self.keys.generation:
+            return True
+        token = self.request.set(request)
+        try:
+            if not self.desk.shelf.hear(how, text, self.names):
+                return request is not self.keys.generation
+        finally:
+            self.request.reset(token)
+        if request is not self.keys.generation:
+            return True
         self.advisor = Advisor(self.advisor.db)
         node = self.node
         if node is not None:
@@ -178,15 +204,16 @@ class Voice:
         return True
 
     def write(self, text):
+        request = self.keys.generation
         text = str(text or "").strip()[:200]
         if not text:
             return
         advisor = self.advisor
-        if self.special("글", text) or advisor is not self.advisor:
+        if self.special("글", text, request) or advisor is not self.advisor:
             return
         if self.alive:
             self.typed.append(text)
-            self.keys.press(text)
+            self.keys.press(text, request)
             return
         stops = self.desk.shelf.stops
         result = parse(text, self.names())
@@ -202,7 +229,11 @@ class Voice:
         if result.ask:
             self.desk.turn("글", text, "ask", result.ask)
         else:
-            self.desk.say_command("글", text, result.action, result.tool)
+            token = self.request.set(request)
+            try:
+                self.desk.say_command("글", text, result.action, result.tool)
+            finally:
+                self.request.reset(token)
 
     def names(self):
         """{별명: 공구}. DB에서 별명을 얻지 못하면 화면의 기본 이름을 쓴다."""
