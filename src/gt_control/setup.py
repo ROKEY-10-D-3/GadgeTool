@@ -26,6 +26,7 @@ setup(
             'ruler_shake = gt_control.ruler_shake:cli',
             'ruler_views = gt_control.ruler_views:cli',
             'scene_scan = gt_control.scene_scan:cli',
+            'tool_pick = gt_control.tool_pick:cli',
             'tool_shoot = gt_control.tool_shoot:cli',
             'shake_report = gt_control.shake_report:cli',
         ],

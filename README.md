@@ -29,7 +29,7 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에 있습니다.
+터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에, 바닥에 누운 공구를 집는 `tool_pick`은 [집기 문서](docs/tool_pick.md)에 있습니다.
 
 ## 기획 문서
 

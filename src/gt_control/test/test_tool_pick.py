@@ -1,0 +1,170 @@
+"""가상 작업장에서 집기 전체를 돌려 본다. 진짜 로봇, 그리퍼, 카메라는 쓰지 않는다."""
+import numpy as np
+import pytest
+from test_scene_scan import BENCH, K, TABLE, X, Fake, box, render
+
+from gt_control import grip, posture
+from gt_control import tool_pick as tp
+from gt_control.auto_calib import forward, mat_to_pose
+from gt_control.grasp import CLEAR, middle_height, tip_length
+from gt_control.robot import Stop, pose_to_mat
+
+CFG = dict(table_z=TABLE + 31, table_width=1.0)
+SPOT = np.array([370.0, 60.0])
+
+
+def hammer(at=SPOT, deg=30.0, thick=24.0, width=24.0, head=70.0, floor=TABLE):
+    """손잡이와 머리로 된 망치. (상자들, 잡을 곳의 실제 가운데)"""
+    a = np.radians(deg)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    out = []
+    for x, size in ((-12, (166, width, thick)), (83, (24, head, thick + 4))):
+        out.append((np.array([*(at + R[:2, :2] @ [x, 0]), floor + size[2] / 2]), R, np.array(size) / 2))
+    return out
+
+
+class Sim(tp.Pick, Fake):
+    """로봇과 그리퍼를 흉내 낸다. 손끝이 가장 낮았던 높이를 기억한다."""
+
+    def __init__(self, world, answers=(), thing=24.0, floor=TABLE, slip=False):
+        Fake.__init__(self, world, answers=answers)
+        self.cfg, self.rg, self.thing, self.floor, self.slip = CFG, self, thing, floor, slip
+        self.opening, self.lowest, self.log = 60.0, np.inf, []
+
+    def connect_gripper(self):
+        pass
+
+    def show(self, *_):
+        return 255
+
+    def look(self, note):
+        dep = render(self.camera(self.q), self.world, step=2)
+        return np.full((720, 1280, 3), 200, np.uint8), dep, self.q.copy()
+
+    def posx(self):
+        off = np.eye(4)
+        off[2, 3] = self.length
+        return list(mat_to_pose(forward(self.q)[-1] @ off, [0, 0, 0, 0, 180, 0]))
+
+    def tip(self):
+        return self.posx()[2] - tip_length(self.opening, 1.0) - self.floor
+
+    def start_line(self, pose, vel):
+        off = np.eye(4)
+        off[2, 3] = self.length
+        here = self.posx()
+        steps = [pose_to_mat([*pose[:2], z, *pose[3:]]) @ np.linalg.inv(off) for z in np.linspace(here[2], pose[2], 12)[1:]]
+        self.q = posture.follow(self.q, steps)[-1]
+        self.log.append(round(pose[2] - here[2]))
+        self.lowest = min(self.lowest, self.tip())
+
+    # 그리퍼
+    def check_ready(self):
+        return 0
+
+    def move(self, width, force):
+        low = self.tip() < self.thing
+        for w in np.linspace(self.opening, max(width, self.thing if low and width < self.opening else 0), 20):
+            self.opening = w
+            self.lowest = min(self.lowest, self.tip())
+        self.got = low and width < self.thing
+
+    def wait(self):
+        return self.status()
+
+    def status(self):
+        return grip.GRIPPED if self.got and not (self.slip and self.tip() > 30) else 0
+
+    def width(self):
+        return self.opening if self.status() or not self.got else 0.0
+
+
+@pytest.fixture(autouse=True)
+def folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(tp.settings, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(tp, "note", lambda _: None)
+    monkeypatch.setattr(tp, "HOLD", 0.05)
+
+
+@pytest.mark.parametrize("deg", [0, 30, 75, 120, 160])
+def test_망치의_가운데와_방향과_높이(deg):
+    f = Sim([BENCH, *hammer(deg=deg)])
+    f.q = tp.look_pose()
+    got = tp.find(f.look("")[1], K, f.camera(f.q), TABLE, f.q)
+    g = got.grasp
+    a = np.radians(deg)
+    off = np.array(g.point) - SPOT
+    assert abs(off @ [-np.sin(a), np.cos(a)]) < 3 and abs(off @ [np.cos(a), np.sin(a)]) < 8
+    assert abs((g.close_deg - deg - 90 + 90) % 180 - 90) < 3
+    assert abs(g.width - 24) < 6 and abs(got.top - 24) < 4 and abs(got.floor - TABLE) < 2
+
+
+def test_세_번_집고_바닥에_닿지_않음(monkeypatch):
+    said = []
+    monkeypatch.setattr(tp, "note", said.append)
+    f = Sim([BENCH, *hammer()], [""] * 4)
+    f.run(3)
+    assert len(said) == 3 and all("성공" in s for s in said)
+    assert CLEAR - 0.5 < f.lowest < 24
+    assert f.log[:4] == [-150, 30, -30, 150]
+    assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_드는_동안_떨어지면_실패(monkeypatch):
+    said = []
+    monkeypatch.setattr(tp, "note", said.append)
+    Sim([BENCH, *hammer()], ["", ""], slip=True).run(1)
+    assert len(said) == 1 and "실패" in said[0]
+
+
+@pytest.mark.parametrize("width", [5, 15, 24, 40, 65])
+@pytest.mark.parametrize("top", [6, 10, 15, 24, 40])
+@pytest.mark.parametrize("floor", [0, 8])
+def test_높이는_가운데이고_다_오므려도_바닥에_안_닿음(width, top, floor):
+    got = middle_height(CFG["table_z"], 1.0, width, top, floor)
+    if got is None:
+        return
+    z, tip, raised = got
+    ground = TABLE + floor
+    assert min(z - tip_length(w, 1.0) for w in np.linspace(0, 100, 50)) >= ground + CLEAR - 1e-6
+    assert np.isclose(z - tip_length(width, 1.0) - ground, tip) and tip <= top - 4
+    assert raised or np.isclose(tip, top / 2)
+
+
+def test_얇으면_올려_잡고_너무_얇으면_거절():
+    assert middle_height(42.6, 1.0, 24, 40)[2] is False
+    assert middle_height(42.6, 1.0, 50, 18)[2] is True
+    assert middle_height(42.6, 1.0, 24, 5) is None
+
+
+@pytest.mark.parametrize("world, word", [
+    ([], "솟은 물건이 없"),
+    (hammer(SPOT + [230, 0], 0), "밖으로"),
+    ([*hammer(), box((*(SPOT + [-22, 38]), 30), (20, 20, 36))], "다른 물건|길쭉|폭이"),
+    ([box((370, 60, 30), (90, 90, 36))], "길쭉"),
+])
+def test_집으면_안_되는_경우(world, word):
+    f = Sim([BENCH, *world])
+    f.q = tp.look_pose()
+    with pytest.raises(Stop, match=word):
+        tp.find(f.look("")[1], K, f.camera(f.q), TABLE, f.q)
+
+
+def test_바닥_높이가_설정과_다르면_움직이지_않음():
+    f = Sim([box((450, 0, TABLE + 20 - 100), (1400, 1400, 200)), *hammer(floor=TABLE + 20)], ["", "q"])
+    f.run(1)
+    assert f.log == [] and f.path is None
+
+
+def test_찾은_뒤_옮기면_다시_찾음():
+    f = Sim([BENCH, *hammer()], ["", "", "q"])
+    old, count = f.look, []
+
+    def look(note):
+        count.append(note)
+        if "그대로" in note:
+            f.world = [BENCH, *hammer(SPOT + [0, 30])]
+        return old(note)
+    f.look = look
+    f.run(1)
+    assert f.log == [] and sum("그대로" in c for c in count) == 1

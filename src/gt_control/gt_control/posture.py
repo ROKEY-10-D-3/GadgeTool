@@ -111,12 +111,12 @@ def turn(a, b):
     return (np.asarray(b) - a + 180) % 360 - 180
 
 
-def candidates(x, y, yaw, table, now=HOME, tilts=TILTS, height=5.0):
+def candidates(x, y, yaw, table, now=HOME, tilts=TILTS, height=5.0, lift=LIFT):
     """[(점수, 이름, 위에서의 관절각, 잡을 때의 관절각, 쓰면 안 되는 이유)]. 이유가 없는 것부터, 점수가 높은 것부터."""
     out = []
     for tilt in sorted({s * t for t in tilts for s in (1, -1)}, key=abs):
         for flip in (0, 180):                                          # RG2는 반 바퀴 돌려 잡아도 같다
-            down = [tool_pose(x, y, yaw + flip, table + height + h, tilt) for h in np.linspace(LIFT, 0, 6)]
+            down = [tool_pose(x, y, yaw + flip, table + height + h, tilt) for h in np.linspace(lift, 0, 6)]
             for name, q in solutions(down[0]):
                 path = follow(q, down[1:])
                 why = "내려가는 길이 끊김" if path is None else next((w for w in (problem(p, table) for p in path) if w), "")
