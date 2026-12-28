@@ -259,7 +259,7 @@ class Places:
         if not ids:
             raise PlaceError(f"{name} 자리가 아직 없어요. \"{name} 2번에 걸어 놔\"처럼 먼저 정해 주세요.")
         if not set(ids) <= set(self.board.hooks):
-            raise PlaceError("DB의 후크가 지금 파일과 달라요. ros2 run gt_task places sync를 먼저 해 주세요.")
+            raise PlaceError("DB의 후크가 지금 파일과 달라요. python3 -m gt_task.places sync를 먼저 해 주세요.")
         ok, _, _, why = self.board.fit(tool, ids)
         if not ok:
             raise PlaceError(f"{named(tool, '을를')} 그 자리에 걸 수 있는지 확인되지 않았어요. {why}.")

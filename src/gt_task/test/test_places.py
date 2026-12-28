@@ -255,7 +255,7 @@ def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):
         ("CREATE (:Hook {id: $id, row: 2, cols: [15, 16], active: false})", {"id": LEFT}),
         ("MATCH (k:Rack) REMOVE k.first_hole", {}))
     assert places.state()["homes"]["hammer"] != before["homes"]["hammer"]
-    with pytest.raises(p.PlaceError, match="places sync"):
+    with pytest.raises(p.PlaceError, match="gt_task.places sync"):
         places.ready("hammer")
     for _ in range(2):
         assert places.sync() == before
