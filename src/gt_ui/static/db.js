@@ -551,8 +551,9 @@ function fit(whole = false) {
   view.x = (graph.clientWidth - w * view.zoom) / 2 - left * view.zoom;
   view.y = (graph.clientHeight - h * view.zoom) / 2 - top * view.zoom - 16;
   const mobile = matchMedia("(max-width: 760px)").matches;
-  if (!whole && (mobile || mode === "now" && view.zoom < .55)) {
-    view.zoom = Math.max(view.zoom, mobile ? (mode === "now" ? 1 : .92) : .55);
+  const least = mode === "knowledge" ? .85 : .55;       // 이보다 작으면 글자를 읽기 어렵다
+  if (!whole && (mobile || view.zoom < least)) {
+    view.zoom = Math.max(view.zoom, mobile ? (mode === "now" ? 1 : .92) : least);
     const tool = mode === "structure" && nodes.find(n => n.kind === "Tool");
     view.x = graph.clientWidth/2 - (tool ? tool.x : left + w/2)*view.zoom;
     view.y = 12 - top*view.zoom;
