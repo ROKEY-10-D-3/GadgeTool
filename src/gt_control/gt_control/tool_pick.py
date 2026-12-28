@@ -54,8 +54,8 @@ class Found(NamedTuple):
     floor: float              # 잡을 곳의 바닥 높이(로봇 좌표)
 
 
-def find(dep, K, T, table, q, roi=ROI):
-    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 가운데를 잡을 점으로 정한다."""
+def find(dep, K, T, table, q, roi=ROI, ratio=0.5):
+    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 잡을 점을 정한다. ratio는 grasp.plan과 같다(기본은 가운데, None이면 머리 바로 옆)."""
     x0, y0, w, h = roi
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
@@ -89,7 +89,7 @@ def find(dep, K, T, table, q, roi=ROI):
     outline = max(cv2.findContours(me.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0] + [x0, y0]
     base = float(np.median(P[me & up][:, 2]))                # 윤곽을 이 높이의 면에 놓고 mm로 바꾼다
     try:
-        g = plan(to_plane(outline, K, T, base), 0.5)
+        g = plan(to_plane(outline, K, T, base), ratio)
     except CannotGrasp as e:
         raise Stop(f"{e}.")
     a, off = np.radians(g.close_deg), P[..., :2] - g.point

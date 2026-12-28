@@ -29,6 +29,11 @@ setup(
             'tool_pick = gt_control.tool_pick:cli',
             'tool_shoot = gt_control.tool_shoot:cli',
             'shake_report = gt_control.shake_report:cli',
+            'board_plan = gt_control.board_plan:cli',
+            'board_view = gt_control.board_view:main',
+            'board_sim = gt_control.board_sim:cli',
+            'board_run = gt_control.board_run:cli',
+            'board_return = gt_control.board_return:cli',
         ],
     },
 )
