@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# RG2 그리퍼 여닫기. 빌드하지 않아도 되게 소스를 바로 실행한다. 사용법: grip -h
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+export GT_RULER_CONFIG="${GT_RULER_CONFIG:-$root/src/gt_bringup/config/ruler_hold.yaml}"
+export PYTHONPATH="$root/src/gt_control${PYTHONPATH:+:$PYTHONPATH}"
+unset GT_GRIP_APPROVED
+exec python3 -m gt_control.grip "$@"
