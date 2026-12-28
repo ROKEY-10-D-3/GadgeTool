@@ -4,6 +4,7 @@ import math
 import re
 import threading
 import time
+from collections import deque
 
 from gt_ui import seen
 from gt_ui.voice import TOOLS
@@ -135,6 +136,7 @@ class RosLink(Link):
         from std_msgs.msg import String
         self.node, self.kind, self.sub, self.next, self.lan = node, VoiceCommand, None, 0.0, lan
         self.tasks = {}
+        self.pending, self.reply = deque(), object()       # 발행 전과 같은 표시면 아직 답이 없다
         self.offset, self.first_stamp = None, 0
         self.mine, self.scan_subs = [], []
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
@@ -151,6 +153,8 @@ class RosLink(Link):
         if command in self.mine:
             self.mine.remove(command)
         else:
+            if message.action in ("stop", "cancel"):
+                self.reply = object()
             self.other(*command)
 
     def state(self, message):
@@ -162,7 +166,17 @@ class RosLink(Link):
             kind, _, words = body.partition(" · ")
             if kind not in KINDS or not words.strip():
                 return
+            # 초마다 되풀이하는 이전 결과와 대기는 새 명령의 답이 아니다.
+            previous = self.tasks.get(name, (0, "", ""))[2]
+            if kind != "대기" and (body != previous or kind == "잠김" or "새 요청을 받지 않았어요" in words):
+                self.reply = object()
         self.tasks[name] = (time.monotonic(), kind, body if name == "tool_task" else text)
+
+    def sent(self, action, tool, before):
+        if action in ("stop", "cancel"):
+            self.reply = object()
+        elif action in ("deliver", "deliver_left", "deliver_right", "return"):
+            self.pending.append((time.monotonic(), before, action, tool))
 
     def task_state(self):
         """공구 작업을 먼저 보인다. 다른 글이 와도 공구 작업의 수신 시각은 그대로 둔다."""
@@ -188,7 +202,9 @@ class RosLink(Link):
         """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
         count = self.listeners()
         self.mine = [*self.mine[-9:], (action, tool)]
+        before = self.reply
         self.pub.publish(self.kind(action=action, tool=tool))
+        self.sent(action, tool, before)
         return count
 
     def listeners(self):

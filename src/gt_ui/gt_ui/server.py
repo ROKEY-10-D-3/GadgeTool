@@ -77,6 +77,8 @@ class Desk:
         hooks.FOLDER = Path(SCENE)
         self.space = Space3D(self)
         link.other = self.others
+        if isinstance(link, RosLink):
+            self.voice.keys.receipts = link
 
     def say(self, level, text):
         self.number += 1
@@ -93,6 +95,8 @@ class Desk:
         works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_width, 2.0), (self.shelf.look, 1.0)]
         if isinstance(self.link, FakeLink):
             works.append((self.link.practice, 0.2))
+        if isinstance(self.link, RosLink):
+            works.append((self.check_reply, 0.2))
         for work, every in works:
             threading.Thread(target=self.repeat, args=(work, every), daemon=True).start()
 
@@ -142,6 +146,13 @@ class Desk:
             if action != "cancel" and self.voice.request.get(current) is not current:
                 return None
             return self.link.send(action, tool)
+
+    def check_reply(self):
+        pending = self.link.pending
+        while pending and time.monotonic() - pending[0][0] >= 3:
+            _, before, action, tool = pending.popleft()
+            if before is self.link.reply:
+                self.turn("작업", "", "error", "작업 노드가 받지 않았어요. 담당자를 불러 주세요.", action, tool)
 
     def others(self, action, tool):
         if not self.voice.alive:                             # 이 서버의 음성 노드가 보낸 것은 accepted가 보여 준다

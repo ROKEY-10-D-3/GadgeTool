@@ -60,6 +60,8 @@ class Voice:
     def __init__(self, desk):
         self.desk, self.keys = desk, Keys()
         self.request = ContextVar("request")
+        self.keys.receipts = None
+        self.keys.stop = lambda text: self.special("말", text)
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
@@ -153,6 +155,8 @@ class Voice:
     def invalidate(self):
         # 잠금이나 DB를 기다리기 전에 이전 말과 글부터 무효로 한다.
         self.keys.generation = object()
+        if self.keys.receipts is not None:
+            self.keys.receipts.reply = object()
 
     def forget(self):
         """조회 중이던 Advisor가 나중에 답해도 그 대화는 이어 가지 않는다."""
