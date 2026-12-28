@@ -34,7 +34,7 @@ const send = connect("/ws/user", {
     }
     show(now.camera);
     mark(now.seen, now.mode === "fake");
-    rack.show(now.shelf);
+    rack.show(now.shelf, now.local, now.mode);
     for (const turn of now.turns) if (turn.id > seen) {
       seen = turn.id; add(turn);
       if (turn.action === "look" && loaded) { $("see-board").click(); rack.point(turn.hooks); }     // 새로 연 화면에서 옛 대화를 따라가지 않는다
@@ -42,6 +42,7 @@ const send = connect("/ws/user", {
     loaded = true;
   },
   closed() {
+    rack.closed();
     const task = $("task");
     const locked = taskKind === "잠김";
     task.dataset.kind = locked ? "잠김" : "";
@@ -63,7 +64,11 @@ const send = connect("/ws/user", {
     const full = Math.min(HOLES, Math.round(now.level * MARK));
     holes.forEach((hole, i) => hole.classList.toggle("on", i < full));
   },
-  done(data) { if (data.of === "stop") notice("멈춤을 보냈습니다."); },
+  done(data) {
+    if (data.of === "stop") notice("멈춤을 보냈습니다.");
+    else rack.result(data);
+  },
+  refused(data) { rack.result(data); },
 });
 
 function add(turn) {

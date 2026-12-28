@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가제툴 · DB 보기</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/db.css">
+<script defer src="/static/db.js"></script>
+<header>
+  <a href="/">← 가제툴</a>
+  <h1>DB 관계도</h1>
+  <nav aria-label="보기 선택">
+    <button id="now" aria-pressed="true">지금 상태</button>
+    <button id="knowledge" aria-pressed="false">지식</button>
+    <button id="structure" aria-pressed="false">전체 구조</button>
+  </nav>
+  <small id="stamp">읽는 중…</small>
+</header>
+<p id="error" role="alert" hidden></p>
+<main hidden>
+  <section aria-label="DB 관계도">
+    <div id="filters" role="group" aria-label="보일 종류"></div>
+    <div id="map">
+      <svg id="graph" aria-label="공구와 관계">
+        <defs>
+          <marker id="tip" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 0L10 5L0 10Z" fill="#55736d"/>
+          </marker>
+        </defs>
+        <g id="world"></g>
+      </svg>
+      <p id="empty" hidden>보이는 항목이 없습니다.</p>
+      <button id="fit">화면에 맞추기</button>
+    </div>
+  </section>
+  <aside aria-label="고른 항목"></aside>
+</main>
+</html>

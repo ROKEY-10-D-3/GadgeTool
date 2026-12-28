@@ -27,13 +27,19 @@
         <span id="source"></span>
       </div>
       <div id="board" class="board">
-        <svg id="front" viewBox="-22 -22 522 522" role="group" aria-label="걸이판을 마주 본 그림. 후크를 누르면 고릅니다"></svg>
+        <div class="rack-picture">
+          <svg id="front" viewBox="-22 -22 522 522" role="group" aria-label="걸이판을 마주 본 그림. 후크를 누르면 고릅니다"></svg>
+          <p id="layers"></p>
+        </div>
         <div id="panel" class="panel">
           <h2 id="chosen"></h2>
+          <p id="hook-note" role="status"></p>
           <p id="about"></p>
-          <div id="acts" class="acts"></div>
-          <ul id="places" class="places" aria-label="공구마다 정해 둔 자리"></ul>
           <p id="checked" class="checked"></p>
+          <div id="numbers" role="group" aria-label="후크 고르기"></div>
+          <div id="acts" class="acts"></div>
+          <ul id="places" class="places" aria-label="공구와 위치"></ul>
+          <a href="/db" target="_blank" rel="noopener">DB 구조 보기 ↗</a>
         </div>
       </div>
       <div class="plate" aria-live="polite">
