@@ -1,4 +1,4 @@
-"""Neo4j에서 공구 별명을 읽는다. 별도 드라이버 없이 HTTP API를 쓴다."""
+"""Neo4j에서 공구와 작업, 위치를 읽는다. 별도 드라이버 없이 HTTP API를 쓴다."""
 
 import base64
 import json
@@ -53,8 +53,24 @@ class ToolDB:
         return out
 
     def tools_for(self, action, material):
-        rows = self.needs(action, material).get(material, [])
-        return [dict(tool=t, present=p, absent=a) for t, p, a in rows]
+        """작업에 맞는 공구마다 조건과 걸린 번호, 놓인 곳, 앞을 가린 공구를 함께 읽는다."""
+        rows = self._query("""
+            MATCH (j:Job)-[:ACTION]->(:Action {name: $action}),
+                  (j)-[:MATERIAL]->(:Material {name: $material}), (j)-[n:NEEDS]->(t:Tool)
+            OPTIONAL MATCH (t)-[r:HANGS_ON]->(h:Hook {active: true})
+            OPTIONAL MATCH (t)-[l:LIES_ON]->(p:Place)
+            OPTIONAL MATCH (f:Tool)-[:BLOCKS*1..]->(t)
+            RETURN t.name, n.present, n.absent, collect(DISTINCT h {no: h.no, state: h.state}), p.name,
+                   collect(DISTINCT f.name), min(r.seen_at), l.seen_at
+            ORDER BY t.name
+            """, action=action, material=material)
+        out = []
+        for tool, present, absent, hooks, place, front, hung, laid in rows:
+            nos = sorted(h['no'] for h in hooks)
+            sure = all(h['state'] == '있음' for h in hooks)
+            out.append(dict(tool=tool, present=present, absent=absent, hooks=nos if sure else [],
+                            uncertain=[] if sure else nos, place=place, blockers=front, hung_at=hung, laid_at=laid))
+        return out
 
     def list_known(self):
         tools, materials, actions = self._query(
@@ -77,8 +93,8 @@ class ToolDB:
             ORDER BY depth DESC, front.name
             WITH t, collect(front { .name, seen_at: seen }) AS blockers
             RETURN {aliases: [(a:Alias)-[:REFERS_TO]->(t) | a.text],
-                    hangs_on: [(t)-[r:HANGS_ON]->(h:Hook) | {hook: h.id, seen_at: r.seen_at}],
+                    hangs_on: [(t)-[r:HANGS_ON]->(h:Hook {active: true}) | {hook: h.id, no: h.no, seen_at: r.seen_at}],
                     lies_on: [(t)-[r:LIES_ON]->(p:Place) | {place: p.name, seen_at: r.seen_at}],
-                    home: [(t)-[:HOME]->(h:Hook) | h.id], blockers: blockers}
+                    home: [(t)-[:HOME]->(h:Hook {active: true}) | {hook: h.id, no: h.no}], blockers: blockers}
             """, tool=tool)
         return rows[0][0] if rows else None

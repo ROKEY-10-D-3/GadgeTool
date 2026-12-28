@@ -68,3 +68,32 @@ def test_화면이_처리한_음성은_다시_해석하지_않는다(monkeypatch
         node.transcribe = lambda audio: (ListenNode.transcribe(node, audio), turns.pop())[0]
         ListenNode.run(node)
         assert seen == ([] if taken else ['멈춰'])
+
+
+def test_poll이_답을_꺼내는_동안_취소():
+    import time
+    from threading import Event, Thread
+    from unittest.mock import Mock
+
+    from gt_voice.command import Result
+
+    started, resume = Event(), Event()
+
+    def answer():
+        started.set()
+        assert resume.wait(2)
+        return Result(ask='4번 렌치예요. 드릴까요?'), (('job', {}), 20, None)
+
+    future = Mock(result=answer, exception=lambda: None)
+    node = SimpleNamespace(_work=(future, time.monotonic() + 10), _dialog=None, _executor_voice=Mock(),
+                           _notify=Mock(), get_logger=Mock())
+    thread = Thread(target=ListenNode.poll, args=(node,))
+    thread.start()
+    try:
+        assert started.wait(1)
+        ListenNode.forget(node)
+    finally:
+        resume.set()
+        thread.join(3)
+    assert not thread.is_alive() and node._work is node._dialog is None
+    node._notify.assert_not_called()

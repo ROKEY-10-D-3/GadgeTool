@@ -26,6 +26,9 @@ from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
 from gt_voice.wake import LocalEar, ModelWake, SpeechWake
 
+# 화면의 취소와 poll이 대화를 동시에 바꾸지 않게 한다. 조회 중에는 잡지 않는다.
+_DIALOG = threading.RLock()
+
 # 수업에서 받은 "헬로 로키" 모델. "하이 가제툴"을 듣는 인식기(GT_EARS_ENV)가 없을 때 쓴다.
 DEFAULT_WAKE_MODEL = '~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite'
 
@@ -176,7 +179,7 @@ class ListenNode(Node):
     def take_typed(self, text):
         self.get_logger().info(f'글로 입력: "{text}"')
         if self._notify('text', text):
-            self._work = self._dialog = None
+            ListenNode.forget(self)
         else:
             self.interpret(WAKE.sub('', text).strip())
 
@@ -254,19 +257,23 @@ class ListenNode(Node):
         self.get_logger().info(f'인식 결과: "{text}"')
         self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
         if self._taken:
-            self._work = self._dialog = None
+            ListenNode.forget(self)
         return text
+
+    def forget(self):
+        with _DIALOG:
+            self._work = self._dialog = None
 
     def interpret(self, text):
         # 느린 조회와 모델 호출 중에도 다음 말을 듣는다. 새 말이 오면 이전 결과는 버린다.
-        dialog = self._dialog
-        self._work = self._dialog = None
-        whole = re.sub(r'[\W_]', '', text)
-        if STOP.search(whole):
-            return
-        deadline = time.monotonic() + LIMIT
-        future = Future()
-        self._work = future, deadline
+        with _DIALOG:
+            dialog = self._dialog
+            self._work = self._dialog = None
+            if STOP.search(re.sub(r'[\W_]', '', text)):
+                return
+            deadline = time.monotonic() + LIMIT
+            future = Future()
+            self._work = future, deadline
 
         def decide():
             try:
@@ -298,7 +305,7 @@ class ListenNode(Node):
             client = self._client.with_options(max_retries=0, timeout=left)
             return self._camera.see(client, names, self._judge_model)
 
-        advisor = Advisor(self._db, see)
+        advisor = Advisor(self._db, see, check_front=getattr(self, 'check_front', False))
         advisor.wait, advisor.until, pending = dialog or (None, 0, None)
         advice = advisor.hear(text)
         if advice:
@@ -313,9 +320,11 @@ class ListenNode(Node):
     def poll(self):
         for _ in range(2):
             self._executor_voice.spin_once(timeout_sec=0)
-        if not self._work:
+        work = self._work
+        if not work:
             return
-        future, deadline = self._work
+        future, deadline = work
+        dialog = None
         if time.monotonic() >= deadline:
             result = Result(ask=RETRY, say='판단 시간 초과')
         elif not future.done():
@@ -323,8 +332,20 @@ class ListenNode(Node):
         elif future.exception():
             result = Result(ask=RETRY, say='판단 실패')
         else:
-            result, self._dialog = future.result()
-        self._work = None
+            result, dialog = future.result()
+        if work is not self._work:
+            return
+        # 화면이 가림을 조회하는 사이에도 취소할 수 있다.
+        taken = result.action == 'deliver' and dialog and self._notify('deliver', result.tool) is True
+        with _DIALOG:
+            if work is not self._work:
+                return
+            self._work, self._dialog = None, dialog
+            if taken:
+                return
+            ListenNode.reply(self, result)
+
+    def reply(self, result):
         if result.say:
             self.get_logger().info(result.say)
         if result.ask or not result.action:

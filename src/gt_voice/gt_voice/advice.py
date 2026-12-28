@@ -1,4 +1,4 @@
-"""공구 이름 없이 "이거 자를 거야"라고 하면 소재와 작업 영역을 보고 공구를 고른다. 규칙은 DB(db/tools.cypher)에 있다.
+"""공구 이름 없이 작업을 말하면 소재와 작업 영역, 걸린 곳을 보고 공구를 고른다. 규칙은 DB(db/tools.cypher)에 있다.
 
 얇은 것(종이, 필름)은 작업 영역에 자가 있으면 커터칼, 없으면 가위. 두꺼운 것(폼보드, 골판지)은 늘 커터칼.
 소재나 자를 말로 하지 않았으면 카메라로 보고, 카메라로 판단했으면 맞는지 물은 뒤에 명령을 낸다."""
@@ -13,6 +13,8 @@ from gt_voice.command import Result
 from gt_voice.tool_db import ToolDBError
 
 CUT = '자르기'
+FASTEN = re.compile('(볼트|너트|나사)[을를]?(조이려면|조일때|풀려면|풀때)'
+                    '(?:무슨공구|어떤공구|뭘|뭐)[를가]?(?:써|쓰|필요).*')
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
 LABELS = {'cutter': '커터칼', 'scissors': '가위', 'saw': '톱', 'ruler': '자',
           'hammer': '망치', 'screwdriver': '드라이버', 'monkey_wrench': '몽키렌치',
@@ -68,8 +70,9 @@ def ruler_in(whole):
 
 
 class Advisor:
-    def __init__(self, db, see=None):
+    def __init__(self, db, see=None, check_front=False):
         """see(소재 이름들)는 작업 영역을 보고 Seen을 돌려준다. 카메라가 없으면 None"""
+        self.check_front = check_front  # 화면에서 앞 공구를 옮겨도 되는지 따로 묻는다
         self.db, self.see, self.wait, self.until = db, see, None, 0.0
 
     def ask(self, text, kind, **known):
@@ -77,16 +80,39 @@ class Advisor:
         return Result(ask=text)
 
     def hear(self, text):
-        """자르겠다는 말이거나 되물은 것의 대답이면 Result, 아니면 None"""
+        """작업에 쓸 공구를 묻거나 되물은 것의 대답이면 Result, 아니면 None"""
         whole = re.sub(r'[\W_]', '', text)
         kind, known = self.wait if self.wait and time.monotonic() < self.until else ('', {})
         self.wait = None
         if _NOT.search(whole):
             return None
         cutting = CUTTING.search(whole)
-        if not cutting and not kind:
-            return None
+        job = FASTEN.fullmatch(whole)
         try:
+            if job:
+                material, verb = job.groups()
+                return self.recommend('조이기' if verb.startswith('조') else '풀기', material, ruler_in(whole))
+            if kind == 'choice':
+                options = known.pop('options')
+                chosen = [t for t, nos in options.items() if whole in (LABELS.get(t, t), '몽키' if t == 'monkey_wrench' else t)
+                          or any(whole in (f'{n}번', f'{n}번거') for n in nos)]
+                if len(chosen) == 1:
+                    tool = chosen[0]
+                    return self.recommend(**known, confirmed={tool: options[tool]})
+                if whole in YES or re.fullmatch(r'\d+번거?', whole) or chosen:
+                    return self.ask('공구 이름이나 번호 하나를 말해 주세요.', 'choice', options=options, **known)
+                kind = ''
+            if kind in ('job', 'condition'):
+                if kind == 'condition' and (whole in RULER_YES or _NO.fullmatch(whole)):
+                    there = {**known['there'], known['tool']: whole in RULER_YES}
+                    return self.recommend(known['action'], known['material'], there)
+                if kind == 'job' and whole in YES:
+                    return self.recommend(**known)
+                if _NO.fullmatch(whole):
+                    return Result(ask='필요한 공구를 말해 주세요.')
+                kind, known = '', {}
+            if not cutting and not kind:
+                return None
             names, needs = self.db.materials(), self.db.needs(CUT)
         except ToolDBError:
             return Result(ask='공구 DB에 연결하지 못해 공구를 고를 수 없어요. 필요한 공구를 말해 주세요.')
@@ -114,6 +140,55 @@ class Advisor:
         if not material:
             return self.ask('무엇을 자르시나요? 종이, 필름, 폼보드처럼 말해 주세요.', 'material', there=there, spoken=spoken)
         return self.choose(material, needs, there, bool(said), spoken)
+
+    def recommend(self, action, material, there, confirmed=None):
+        rows = self.db.tools_for(action, material)
+        tools, missing = pick([(r['tool'], r['present'], r['absent']) for r in rows], there)
+        if missing:
+            return self.ask(f'작업 영역에 {particle(LABELS.get(missing, missing), "이가")} 있나요?', 'condition',
+                            action=action, material=material, there=there, tool=missing)
+        if not tools:
+            return Result(ask='맞는 공구를 찾지 못했어요.')
+        names = {t: '몽키' if t == 'monkey_wrench' else LABELS.get(t, t) for t in tools}
+        hung, notes = {}, []
+        for row in rows:
+            tool = row['tool']
+            if tool not in names or confirmed and tool not in confirmed:
+                continue
+            if row.get('uncertain'):
+                nos = ', '.join(f'{n}번' for n in row['uncertain'])
+                notes.append(f'{particle(names[tool], "은는")} 기록에는 {nos}인데 확인하지 못했어요.')
+            elif row['hooks']:
+                if row.get('blockers') and not self.check_front:
+                    front = ', '.join(LABELS.get(t, t) for t in row['blockers'])
+                    notes.append(f'{particle(front, "이가")} {particle(names[tool], "을를")} 가리고 있어요.')
+                else:
+                    hung[tool] = row['hooks']
+        if not hung and notes:
+            return Result(ask=' '.join(notes))
+        if confirmed:
+            if hung == confirmed:
+                tool, = hung
+                return self.give(tool, f'{material} {action}: {names[tool]}')
+            return Result(ask='걸린 공구나 위치가 바뀌었어요. 다시 말해 주세요.')
+        if not hung:
+            table = [names[r['tool']] for r in rows if r['tool'] in names and r['place'] in ('책상', 'table')]
+            if table:
+                return Result(ask=f'{particle(", ".join(table), "은는")} 책상에 있어요.')
+            return Result(ask=f'{particle(", ".join(names.values()), "이가")} 어디 있는지 몰라요.')
+        choices = [', '.join(f'{n}번' for n in hooks) + ' ' + names[t] for t, hooks in hung.items()]
+        if len(choices) > 1:
+            return self.ask(f'{", ".join(choices)} 중 어느 것을 드릴까요?', 'choice',
+                            action=action, material=material, there=there, options=hung)
+        prefix = ''
+        if len(names) > 1:
+            *others, last = sorted(names.values())
+            prefix = f'{particle(", ".join(others), "과와")} {particle(last, "을를")} 쓸 수 있는데, '
+        if notes:
+            prefix = ' '.join(notes) + ' '
+        choice = particle(choices[0], ('이에요', '예요'))
+        return self.ask(f'{prefix}지금 걸린 건 {choice}. 드릴까요?', 'job',
+                        action=action, material=material, there=there, confirmed=hung)
 
     def choose(self, material, needs, there, sure, spoken):
         if material not in needs:

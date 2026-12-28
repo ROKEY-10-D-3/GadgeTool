@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 
+from gt_voice.advice import Advisor
 from gt_voice.command import parse
 from gt_voice.tool_db import ToolDB, ToolDBError
 from rclpy.logging import get_logger
@@ -55,6 +56,8 @@ class Voice:
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
+        self.node = None
+        self.advisor = Advisor(ToolDB())                     # 음성 노드가 없을 때 "볼트 조이려면 뭐 써?"에 답한다
 
     @property
     def alive(self):
@@ -72,6 +75,8 @@ class Voice:
             if make is None:
                 from gt_voice.listen_node import ListenNode as make
             node = make(button=self.keys, on_event=self.event)
+            node.check_front = self.desk.shelf.places is not None
+            self.node = node
             self.mic = True
             node.run()
         except Exception as error:                           # 마이크 없이도 화면은 써야 한다
@@ -80,6 +85,7 @@ class Voice:
                 self.note = "마이크를 켜지 못했습니다. 글로 써 주세요."
         finally:
             self.state, self.mic, self.level = "off", False, 0.0
+            self.node = None
             if node:
                 node.destroy_node()
 
@@ -110,14 +116,20 @@ class Voice:
             self.scores.append(value[0])
             self.need = value[1]
         elif kind == "text":
-            how = "글" if value in self.typed else "말"
+            advisor = self.advisor
+            typed = self.typed
+            how = "글" if value in typed else "말"
             if how == "글":
-                self.typed.remove(value)
+                typed.remove(value)
             self.said, self.how = value, how
             if not value:
                 self.desk.turn(how, "", "miss", "말을 글로 바꾸지 못했어요. 조금 더 크게 말해 주세요.")
             else:
-                return self.special(how, value)
+                taken = self.special(how, value)
+                self.stops = self.desk.shelf.stops
+                return taken or advisor is not self.advisor
+        elif kind == "deliver":
+            return self.deliver(self.how, self.said, self.stops, value)
         elif kind == "command":
             self.desk.accepted(self.how, self.said, *value)
         elif kind in ("ask", "error"):
@@ -127,23 +139,66 @@ class Voice:
         return False
 
     # 화면에서 온 것 -------------------------------------------------------------
+    def forget(self):
+        """조회 중이던 Advisor가 나중에 답해도 그 대화는 이어 가지 않는다."""
+        self.advisor = Advisor(self.advisor.db)
+        self.keys.inputs = queue.Queue()
+        self.typed = []
+        node = self.node
+        try:
+            if node is not None:
+                node.forget()
+        finally:
+            self.desk.shelf.forget()
+
+    def deliver(self, how, text, stops, tool):
+        shelf = self.desk.shelf
+        if shelf.places is None:
+            return False
+        return shelf.deliver(how, text, stops, "deliver", tool) is True
+
     def special(self, how, text):
         whole = re.sub(r"[\W_]", "", text)
         action = "stop" if STOP.fullmatch(whole) else "cancel" if CANCEL.fullmatch(whole) else ""
         if action:
-            self.desk.shelf.forget()                     # 취소한 뒤의 "응"으로 움직이지 않는다
-            self.desk.say_command(how, text, action, "")
-        return bool(action) or self.desk.shelf.hear(how, text, self.names)
+            try:
+                if action == "cancel":
+                    self.desk.shelf.forget()             # DB를 기다리던 명령이 취소 뒤에 나가지 않게 한다
+                self.desk.say_command(how, text, action, "")
+            finally:
+                if action == "cancel":                   # 멈춤은 Desk.stop에서 지운다
+                    self.forget()
+            return True
+        if not self.desk.shelf.hear(how, text, self.names):
+            return False
+        self.advisor = Advisor(self.advisor.db)
+        node = self.node
+        if node is not None:
+            node.forget()
+        return True
 
     def write(self, text):
         text = str(text or "").strip()[:200]
-        if not text or self.special("글", text):
+        if not text:
+            return
+        advisor = self.advisor
+        if self.special("글", text) or advisor is not self.advisor:
             return
         if self.alive:
             self.typed.append(text)
             self.keys.press(text)
             return
+        stops = self.desk.shelf.stops
         result = parse(text, self.names())
+        if result.action:
+            advisor.wait = None
+        else:
+            advisor.check_front = self.desk.shelf.places is not None
+            result = advisor.hear(text) or result
+            if result.action == "deliver" and self.deliver("글", text, stops, result.tool):
+                return
+        if advisor is not self.advisor:
+            return
         if result.ask:
             self.desk.turn("글", text, "ask", result.ask)
         else:
