@@ -17,6 +17,9 @@ setup(
     description='공구 인식과 3차원 위치 추정',
     license='TODO: License declaration',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'grasp_preview = gt_vision.grasp_preview_node:main',
+            'preview_capture = gt_vision.grasp_preview:offline_main',
+        ],
     },
 )

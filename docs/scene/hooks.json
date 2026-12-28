@@ -1,0 +1,12 @@
+{
+ "hooks": [
+  {"row": 3, "cols": [18, 19], "type": "bent"},
+  {"row": 3, "cols": [16, 17], "type": "bent"},
+  {"row": 3, "cols": [10, 11], "type": "straight"}
+ ],
+ "tools": {
+  "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0},
+  "wrench_small": {"way": "hole", "hole": 18.8, "thick": 7.0, "grip": 62.0, "width": 13.0},
+  "hammer": {"way": "head", "neck": 17.0, "left": 37.0, "right": 33.0, "thick": 25.0, "grip": 70.0, "width": 17.0}
+ }
+}

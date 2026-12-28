@@ -40,3 +40,31 @@ def test_마이크를_끄면_시동어와_버튼을_무시(monkeypatch):
     wake = SimpleNamespace(phrase='', score=None, reset=lambda: None, feed=fail)
     keys = Keys(None, '', None, '자 잡아줘', muted=True)
     assert listen(keys, wake, monkeypatch) == '자 잡아줘'
+
+
+def test_화면이_처리한_말은_다시_해석하지_않는다():
+    for taken in (True, False, None):
+        seen = []
+        node = SimpleNamespace(_notify=lambda *a: taken, interpret=seen.append, get_logger=lambda: SimpleNamespace(info=lambda text: None))
+        ListenNode.take_typed(node, '멈춰')
+        assert seen == ([] if taken else ['멈춰'])
+
+
+class Mic:
+    __enter__ = __exit__ = stop = start = lambda *_: None
+
+
+def test_화면이_처리한_음성은_다시_해석하지_않는다(monkeypatch):
+    reply = SimpleNamespace(text='멈춰')
+    client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=lambda **_: reply)))
+    for taken in (True, None):
+        turns, seen = [LOUD], []
+        monkeypatch.setattr('gt_voice.listen_node.rclpy.ok', lambda: bool(turns))
+        node = SimpleNamespace(
+            _client=client, _stt_model='', open_mic=Mic, interpret=seen.append,
+            _notify=lambda kind, value=None: taken if kind == 'text' else None,
+            get_logger=lambda: SimpleNamespace(info=lambda text: None))
+        node.listen_once = lambda read, called: LOUD
+        node.transcribe = lambda audio: (ListenNode.transcribe(node, audio), turns.pop())[0]
+        ListenNode.run(node)
+        assert seen == ([] if taken else ['멈춰'])

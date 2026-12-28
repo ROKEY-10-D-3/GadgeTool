@@ -1,0 +1,382 @@
+"""잡은 공구를 후크에 걸 수 있는지 판단하고, 거는 동안의 팔 자세를 계산한다. 로봇은 움직이지 않는다. 길이는 mm.
+
+  ros2 run gt_control hang                   모든 공구와 후크의 결과를 보여 준다
+  ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene
+
+거는 방법은 두 가지다. hole은 공구의 구멍을 후크 하나에 끼우고, head는 머리를 후크 두 개에 얹는다.
+공구는 손잡이를 잡았고, 거는 쪽이 위이며, 공구의 넓은 면이 손의 방향과 수직이라고 본다.
+카메라는 손 위쪽에 둔다. 아래쪽에 두면 후크와 공구의 구멍이 화면 밖으로 나간다. 위쪽으로 갈 수 없을 때만 아래를 쓴다.
+구멍 위치는 잡은 점에서 계산하므로 카메라로 다시 보지 않는다. 손안에서 미끄러지면 그만큼 틀린다."""
+import argparse
+import json
+import os
+from functools import lru_cache
+from typing import NamedTuple
+
+import numpy as np
+from rclpy.logging import get_logger
+from scipy.spatial.transform import Rotation
+
+from gt_control.auto_calib import forward
+from gt_control.grasp import RUBBER, tip_length
+from gt_control.posture import FLOOR, LIMIT, SELF, floor_gap, follow, problem, solutions, turn
+from gt_control.space import ARM, balls, between, body, own_gap
+from gt_control.tool_shoot import HOME, TCP_LENGTH
+
+log = get_logger("hang")
+
+# 후크 치수. 자를 댄 사진 6장에서 쟀다(1mm쯤 오차). FLAT, REACH는 걸이판 면에서 잰 길이라 반달판 두께가 들어 있다.
+# 곧은 후크는 휜 후크를 꺾이기 전에서 자른 것이다. 자른 길이를 재면 고친다
+ROD, FLAT, REACH, RISE, PLATE = 5.5, 43.5, 54.5, 8.0, 4.0
+BOW = 2.0                     # 곧은 후크도 조금 휘어 있어서 끝이 이만큼 높을 수 있다고 본다. 사진으로는 0~2.5도였다
+ERROR = 4.0                   # 구멍이 한쪽으로 이만큼 빗나가도 들어가야 한다. 실기로 재서 고친다
+BEFORE = (20.0, 60.0, 100.0)  # 후크 끝에서 이만큼 앞까지 한 번에 간다. 공구가 걸릴 것 같으면 더 멀리서 곧게 들어간다
+OVER = 8.0                    # 머리를 얹을 때 후크 끝보다 이만큼 높이 넘어간다
+SPARE = 5.0                   # 공구와 후크 판 사이에 남기는 거리
+AWAY = 120.0                  # 놓은 뒤 뒤로 빠지는 거리
+CLOSE = 20.0                  # 손, 팔이 걸이판과 후크에서 떨어져 있어야 하는 거리
+TOOL_CLOSE = 12.0             # 든 공구가 걸이판과 후크, 걸려 있는 공구에서 떨어져 있어야 하는 거리
+BESIDE = 6.0                  # 후크에 들어간 뒤 옆의 후크와 공구에서 떨어져 있어야 하는 거리
+OPEN = 12.0                   # 놓을 때 공구 폭보다 이만큼 더 벌린다
+WEIGHT = np.array([2, 2, 2, 1, 1, 0.5])      # 팔을 크게 움직이는 관절일수록 덜 돌린다. 제자리에서 도는 J6이 가장 싸다
+RANGE = np.array([*LIMIT[:5], 200.0])          # J6만 조금 넓게 쓴다. 180도에서 막으면 50도 돌 것을 팔 전체로 돌아간다. 실제 한계는 360도다
+ROOM = 2.0                    # 쓰기로 한 관절 범위 끝까지 적어도 이만큼(도) 남긴다. 로봇의 실제 한계는 더 넓다
+TURNS = (0, 10, -10, 20, -20, 30, -30, 40, -40)       # 정면으로 안 닿을 때 손을 좌우로 트는 각도
+TABLE_WIDTH = 1.0             # table_z를 잴 때의 손가락 폭. ruler_hold.yaml의 table_width와 같은 값
+PARTS = balls([p for p in ARM if p[0] >= 2] + [(5, (0, 0, 20), (0, 0, 120), 55), (5, (-30, 78, 15), (95, 78, 15), 50)])
+FINGER = 14.5                 # 손가락을 감싸는 반지름. RG2 모형의 폭 20, 두께 11.4에 손끝 고무를 더해 감싼다
+
+
+class Rack(NamedTuple):
+    n: np.ndarray             # 판에서 로봇 쪽으로
+    r: np.ndarray             # 판을 따라 수평. 로봇이 볼 때 오른쪽(열 번호가 커지는 쪽)
+    u: np.ndarray             # 판을 따라 위로
+    hooks: list               # [(이름, 막대가 시작하는 점, 종류)]
+
+
+class Fit(NamedTuple):
+    ok: bool
+    margin: float             # 위아래나 좌우로 빗나가도 되는 거리
+    why: str
+
+
+class Step(NamedTuple):
+    name: str
+    q: np.ndarray
+    tool: np.ndarray          # 공구 자세(4x4). 원점은 구멍 중심이나 머리 밑면, 축은 (가로, 위, 판 바깥)
+    held: bool
+
+
+def load(folder):
+    with open(os.path.join(folder, "scene.json")) as f:
+        scene = json.load(f)
+    with open(os.path.join(folder, "hooks.json")) as f:
+        setup = json.load(f)
+    hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
+    n = np.array(scene["rack"]["normal"], float)
+    n /= np.linalg.norm(n)
+    r = np.cross([0, 0, 1.0], n)
+    r /= np.linalg.norm(r)
+    hooks = [(f"{h['row']}행 {h['cols'][0]}-{h['cols'][1]}열", np.mean([hole[h["row"], c] for c in h["cols"]], 0), h["type"]) for h in setup["hooks"]]
+    return Rack(n, r, np.cross(n, r), hooks), setup["tools"]
+
+
+@lru_cache(maxsize=None)
+def rod(kind):
+    """옆에서 본 막대: 공들의 (판에서 나온 거리, 높이)"""
+    lines = [[(0, 0), (FLAT, 0), (REACH, RISE)]] if kind == "bent" else [[(0, 0), (FLAT, 0)], [(0, 0), (FLAT, BOW)]]
+    return np.array([np.add(a, np.subtract(b, a) * t) for knots in lines for a, b in zip(knots, knots[1:]) for t in np.linspace(0, 1, 60)])
+
+
+def through(tool, kinds, depth):
+    """공구의 가운데가 판에서 depth만큼 나와 있을 때, 공구 두께 안에 든 막대의 (아래, 위). 닿지 않으면 끝의 높이를 쓴다."""
+    low, high = [], []
+    for kind in kinds:
+        P = rod(kind)
+        away = np.maximum(np.abs(P[:, 0] - depth) - tool["thick"] / 2, 0)
+        near = away < ROD / 2
+        P, up = (P[near], np.sqrt((ROD / 2) ** 2 - away[near] ** 2)) if near.any() else (P[-1:], np.array([ROD / 2]))
+        low.append((P[:, 1] - up).min())
+        high.append((P[:, 1] + up).max())
+    return min(low), max(high)
+
+
+def depths(tool, hooks, before=BEFORE[0]):
+    """공구의 가운데가 지나는, 판에서 나온 거리들. 바깥에서 안으로"""
+    end = max(REACH if h[2] == "bent" else FLAT for h in hooks) + ROD / 2
+    half = tool["thick"] / 2
+    return np.arange(end + before + half, PLATE + SPARE + half - 1e-6, -1.0).tolist() + [PLATE + SPARE + half]
+
+
+def fit(tool, hooks):
+    """hooks: hole이면 후크 하나, head면 (왼쪽, 오른쪽) 두 개. 로봇이 볼 때의 왼쪽이다."""
+    if tool["way"] == "hole":
+        tall = max(b - a for a, b in (through(tool, [hooks[0][2]], d) for d in depths(tool, hooks)))
+        margin = (tool["hole"] - tall) / 2
+        return Fit(margin >= ERROR, margin, f"구멍 {tool['hole']:.0f}, 지나는 막대 높이 {tall:.0f}")
+    half = np.linalg.norm(hooks[0][1] - hooks[1][1]) / 2
+    between_rods = half - ROD / 2 - tool["neck"] / 2             # 손잡이가 막대에 닿기까지
+    on_rods = min(tool["left"], tool["right"]) - half            # 머리가 막대 가운데를 벗어나기까지
+    margin = min(between_rods, on_rods)
+    return Fit(margin >= ERROR, margin, f"손잡이 옆 {between_rods:.0f}, 머리가 걸치는 여유 {on_rods:.0f}")
+
+
+def points(tool, hooks, rack, before=BEFORE[0]):
+    """공구의 거는 점이 지나는 [(이름, 위치)]. 휜 막대의 모양을 따라 들어가고, 마지막에 내려 얹는다."""
+    o, kinds = np.mean([h[1] for h in hooks], 0), [h[2] for h in hooks]
+    out = []
+    for d in depths(tool, hooks, before):
+        low, high = through(tool, kinds, d)
+        out.append((d, (low + high) / 2 if tool["way"] == "hole" else high + OVER))
+    keep = corners(out)
+    rest = ROD / 2 - (tool["hole"] / 2 if tool["way"] == "hole" else 0)
+    at = lambda d, up: o + rack.n * d + rack.u * up
+    return [("밀어 넣기" if k else "후크 앞", at(*p)) for k, p in enumerate(keep)] + [("내려 걸기", at(keep[-1][0], rest))]
+
+
+def corners(P, slack=0.7):
+    """꺾은선에서 slack 안으로 곧은 곳의 점을 뺀다. 로봇이 덜 멈춘다."""
+    P = np.asarray(P, float)
+    a, b = P[0], P[-1]
+    d = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+    off = np.abs((P[:, 0] - a[0]) * d[1] - (P[:, 1] - a[1]) * d[0])
+    k = int(off.argmax())
+    return [a, b] if off[k] <= slack or len(P) < 3 else corners(P[:k + 1], slack)[:-1] + corners(P[k:], slack)
+
+
+def solid(tool):
+    """공구를 덮는 (점들, 반지름). 좌표는 (가로, 위, 판 바깥), 원점은 거는 점. down은 거는 점에서 손잡이 끝까지다."""
+    r, down = tool["thick"] / 2, tool.get("down", 160.0)
+    if tool["way"] == "hole":
+        ring = tool["hole"] / 2 + 4
+        P = [(ring * np.cos(a), ring * np.sin(a), 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+        P += [(x, -y, 0) for x in (-tool["width"] / 2, tool["width"] / 2) for y in np.arange(ring, down, 8)]
+        P += [(ring * np.cos(a), ring * np.sin(a) - down + ring, 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+    else:
+        P = [(x, y, 0) for x in np.linspace(-tool["left"], tool["right"], 9) for y in (r, 30 - r)]
+        P += [(0, -y, 0) for y in np.arange(8, down, 8)]
+    return np.array(P, float), r
+
+
+def tool_gap(T, tool, rack, sticks, others=()):
+    """든 공구가 (걸이판, 후크와 걸려 있는 공구들)에서 떨어진 거리. others는 [(점들, 반지름)]"""
+    P, r = solid(tool)
+    P = P @ T[:3, :3].T + T[:3, 3]
+    board = float(((P - rack.hooks[0][1]) @ rack.n).min() - r)
+    side = [np.inf] + [float(np.linalg.norm(P[:, None] - Q[None], axis=2).min() - r - q) for Q, q in [(sticks, ROD / 2), *others] if len(Q)]
+    return board, min(side)
+
+
+def hung(tool, hooks, rack):
+    """이미 걸려 있는 공구의 (점들, 반지름)"""
+    P, r = solid(tool)
+    return P @ np.stack([rack.r, rack.u, rack.n]) + points(tool, hooks, rack)[-1][1], r
+
+
+def reach(tool):
+    """플랜지에서 공구 두께의 가운데까지"""
+    return TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH) - tool.get("deep", 0.0)
+
+
+def hand(spot, tool, rack, angle, flip):
+    """거는 점이 spot에 있을 때의 (플랜지 자세, 공구 자세). angle: 위 축으로 튼 각도, flip: 카메라가 위인지"""
+    R = Rotation.from_rotvec(rack.u * np.radians(angle)).as_matrix()
+    n, r = R @ rack.n, R @ rack.r
+    x = -r if flip else r                                        # 손가락이 오므라드는 방향
+    F, T = np.eye(4), np.eye(4)
+    F[:3, :3] = np.stack([x, np.cross(-n, x), -n], 1)
+    F[:3, 3] = spot - rack.u * tool["grip"] + n * reach(tool)
+    T[:3, :3], T[:3, 3] = np.stack([r, rack.u, n], 1), spot
+    return F, T
+
+
+def rods(rack, but=()):
+    """후크들의 점. but에 든 후크는 뺀다."""
+    out = []
+    for name, o, kind in rack.hooks:
+        if name in but:
+            continue
+        knots = [o, o + rack.n * FLAT] + ([o + rack.n * REACH + rack.u * RISE] if kind == "bent" else [])
+        out += [a + (b - a) * t for a, b in zip(knots, knots[1:]) for t in np.linspace(0, 1, 12)]
+    return np.array(out).reshape(-1, 3)
+
+
+def gap(q, rack, sticks, others=()):
+    """손과 팔이 걸이판(끝없는 면으로 봄)과 후크, 걸려 있는 공구들에서 떨어진 거리"""
+    c, r = body(q, PARTS)
+    board = ((c - rack.hooks[0][1]) @ rack.n - r).min()
+    return float(min(board, *[(np.linalg.norm(c[:, None] - Q[None], axis=2) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
+
+
+def fingers(q, wide):
+    """두 손가락과 그 위 마디를 감싸는 공의 중심들. 반지름은 FINGER. wide: 벌린 폭"""
+    F, end = forward(q)[-1], TCP_LENGTH + tip_length(wide, TABLE_WIDTH)
+    side = (wide + RUBBER) / 2                                    # 고무를 뺀 손가락의 안쪽 면
+    P = [(side + 5.7, z) for z in np.linspace(end - 75, end - FINGER, 7)] + [(side + 14, z) for z in np.linspace(end - 85, end - 45, 5)]
+    return np.array([(s * x, 0, z) for s in (-1, 1) for x, z in P]) @ F[:3, :3].T + F[:3, 3]
+
+
+def finger_gap(q, wide, rack, sticks, others=()):
+    """두 손가락이 (걸이판, 후크와 걸려 있는 공구들)에서 떨어진 거리"""
+    P = fingers(q, wide)
+    board = float(((P - rack.hooks[0][1]) @ rack.n).min() - FINGER)
+    near = [np.inf] + [float(np.linalg.norm(P[:, None] - Q[None], axis=2).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
+    return board, min(near)
+
+
+def cramped(q, wide, rack, table, sticks, others=()):
+    """길을 가는 동안 팔이나 손가락이 걸이판, 후크, 걸린 공구, 책상, 자기 몸에 너무 가까운지"""
+    return (gap(q, rack, sticks, others) < CLOSE or min(finger_gap(q, wide, rack, sticks, others)) < TOOL_CLOSE
+            or fingers(q, wide)[:, 2].min() - FINGER - table < TOOL_CLOSE or floor_gap(q, table) < FLOOR or own_gap(q) < SELF)
+
+
+def carry(q, spot, tool):
+    """집은 순간의 관절각과 그때 거는 점의 위치(로봇 좌표)로 (잡은 거리와 깊이를 넣은 공구, 카메라가 위인지, 옆으로 어긋난 거리).
+    deep은 손끝이 공구 두께의 가운데를 지나 더 들어간 거리다.
+    손을 돌려도 머리 쪽은 바뀌지 않으므로, 걸 때 카메라가 어느 쪽일지는 집을 때 정해진다."""
+    F = forward(q)[-1]
+    tip = F[:3, 3] + F[:3, 2] * (TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH))
+    side, along, back = F[:3, :3].T @ (np.asarray(spot, float) - tip)
+    return {**tool, "grip": float(abs(along)), "deep": float(-back)}, bool(along > 0), float(side)
+
+
+def held(q, tool, flip):
+    """관절각 q에서 손에 든 공구의 자세(4x4)"""
+    F, T = forward(q)[-1], np.eye(4)
+    r, u = (-F[:3, 0], F[:3, 1]) if flip else (F[:3, 0], -F[:3, 1])
+    T[:3, :3] = np.stack([r, u, -F[:3, 2]], 1)
+    T[:3, 3] = F[:3, 3] + F[:3, 2] * reach(tool) + u * tool["grip"]
+    return T
+
+
+def wrap(q):
+    """J6을 -180~180으로 바꾼 관절각. 한 바퀴 돌아도 팔 모양은 같다. J6의 범위는 RANGE로 따로 본다."""
+    return np.array([*q[:5], (q[5] + 180) % 360 - 180])
+
+
+def travel(path):
+    """팔이 도는 양. 크게 움직이는 관절에 무게를 둔다."""
+    return float((np.abs(np.diff(path, axis=0)) * WEIGHT).sum())
+
+
+def plan(tool, hooks, rack, table, now=HOME, flips=(True, False), others=()):
+    """(걸고 빠질 때까지의 Step들, 설명). 갈 수 없으면 (None, 이유). others는 이미 걸려 있는 공구들(hung).
+
+    flips는 써 볼 카메라 방향(True면 위)을 좋은 것부터 적는다. 앞의 것으로 되면 뒤의 것은 보지 않는다.
+    이미 집었으면 carry가 알려 준 방향만 넣는다. 되는 길 가운데 팔이 가장 덜 도는 것을 고른다."""
+    sticks, rest = rods(rack), rods(rack, [h[0] for h in hooks])
+    reasons = []
+    for flip in flips:
+        for angle in TURNS:
+            for before in BEFORE:
+                found = []
+                spots = points(tool, hooks, rack, before)
+                names, stops, tools = [], [], []
+                for (_, a), (name, b) in zip(spots, spots[1:]):
+                    for t in np.linspace(0, 1, max(2, int(np.linalg.norm(b - a) / 4) + 1))[1:]:
+                        F, T = hand(a + (b - a) * t, tool, rack, angle, flip)
+                        names, stops, tools = names + [name], stops + [F], tools + [T]
+                last = stops[-1]
+                for t in np.linspace(0, 1, 25)[1:]:
+                    F = last.copy()
+                    F[:3, 3] -= last[:3, 2] * AWAY * t
+                    names, stops, tools = names + ["놓고 빠지기"], stops + [F], tools + [tools[-1]]
+                first, T0 = hand(spots[0][1], tool, rack, angle, flip)
+                for name, q in solutions(first):
+                    why, line, start, near = check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, flip)
+                    if why:
+                        reasons.append(why)
+                        continue
+                    steps = [Step("후크 앞으로", p, None, True) for p in start]
+                    steps += [Step(n, p, T, n != "놓고 빠지기") for n, p, T in zip(["후크 앞"] + names, line, [T0] + tools)]
+                    text = f"손을 {abs(angle)}도 틀어서" if angle else "정면으로"
+                    found.append((travel(start) + travel(line), steps, f"{text}, 카메라 {'위' if flip else '아래'}, {name}, {before:.0f}mm 앞에서 진입, "
+                                  f"가는 데 관절 합계 {np.abs(start[-1] - start[0]).sum():.0f}도, 손과 판까지 {near:.0f}mm"))
+                if found:
+                    return min(found, key=lambda f: f[0])[1:]
+    return None, max(set(reasons), key=reasons.count) if reasons else "팔이 닿지 않음"
+
+
+def check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, flip):
+    """한 팔 자세로 걸 수 있는지: (안 되는 이유, 거는 동안의 관절각, 후크 앞까지의 관절각, 손과 판의 거리)"""
+    fail = lambda why: (why, None, None, 0.0)
+    start = between(now, np.add(now, turn(np.array(now, float), q)))
+    if (np.abs(start[-1]) > RANGE - ROOM).any():
+        return fail("관절 범위 밖")
+    why = problem(wrap(start[-1]), table)
+    if why:
+        return fail(why)
+    P, r = solid(tool)
+    lowest = min(TOOL_CLOSE, low_start(now, tool, flip, table))
+    for p in start[::-2]:                                         # 후크에 가까운 쪽이 잘 걸리므로 뒤에서부터 본다
+        T = held(p, tool, flip)
+        if min(tool_gap(T, tool, rack, sticks, others)) < TOOL_CLOSE:
+            return fail("후크 앞까지 가는 길에 공구가 걸림")
+        if (P @ T[2, :3] + T[2, 3]).min() - r - table < lowest:
+            return fail("후크 앞까지 가는 길에 공구가 책상에 닿음")
+        if cramped(p, tool["width"], rack, table, sticks, others):
+            return fail("후크 앞까지 가는 길에 팔의 여유가 없음")
+    line = follow(q, stops)
+    if line is None:
+        return fail("미는 길이 끊김")
+    line = line + (start[-1] - line[0])
+    if (np.abs(line) > RANGE - ROOM).any():
+        return fail("관절 범위 밖")
+    why = next((w for w in (problem(wrap(p), table) for p in line) if w), "")
+    if why:
+        return fail(why)
+    near = min(gap(p, rack, sticks, others) for p in line)
+    if near < CLOSE:
+        return fail(f"손이 걸이판이나 후크, 옆 공구에 닿음({near:.0f}mm)")
+    for name, p, T in zip(names, line[1:], tools):                # 거는 후크에는 가까이 가야 하므로 옆의 것만 본다
+        away = name == "놓고 빠지기"
+        board, side = tool_gap(T, tool, rack, rest, others)
+        if not away and board < SPARE:                            # 손을 틀면 공구의 한쪽이 판으로 다가간다
+            return fail("공구가 걸이판에 닿음")
+        if not away and side < BESIDE:
+            return fail("옆의 후크나 공구에 닿음")
+        for wide in {tool["width"], tool["width"] + OPEN} if name != "밀어 넣기" else {tool["width"]}:
+            board, side = finger_gap(p, wide, rack, sticks, others)
+            if board < 0 or side < BESIDE:
+                return fail("손가락이 걸이판이나 후크, 옆 공구에 닿음")
+    return "", line, start, near
+
+
+def low_start(now, tool, flip, table):
+    """출발할 때 든 공구가 책상에서 떠 있는 높이. 조금 들기만 한 자세에서도 출발할 수 있게 한다."""
+    T, (P, r) = held(np.array(now, float), tool, flip), solid(tool)
+    return float((P @ T[2, :3] + T[2, 3]).min() - r - table) - 1.0
+
+
+def pairs(tool, rack):
+    """그 공구를 걸어 볼 후크들. head는 옆으로 이웃한 두 개"""
+    if tool["way"] == "hole":
+        return [[h] for h in rack.hooks]
+    order = sorted(rack.hooks, key=lambda h: h[1] @ rack.r)
+    return [[a, b] for a, b in zip(order, order[1:]) if abs((a[1] - b[1]) @ rack.u) < 5]
+
+
+def main():
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--scene", default=here if os.path.isdir(here) else "docs/scene")
+    parser.add_argument("--table", type=float, default=11.6, help="책상 면의 높이")
+    a = parser.parse_args()
+    rack, tools = load(a.scene)
+    for name, tool in tools.items():
+        for hooks in pairs(tool, rack):
+            where = " + ".join(f"{h[0]}({'휜' if h[2] == 'bent' else '곧은'} 후크)" for h in hooks)
+            f = fit(tool, hooks)
+            text = (f"여유 ±{f.margin:.1f}mm" if f.margin > 0 else f"{-f.margin:.1f}mm 모자람") + f" ({f.why})"
+            if f.ok:
+                steps, how = plan(tool, hooks, rack, a.table)
+                text += f" | {'팔 됨: ' if steps else '팔 안 됨: '}{how}"
+            log.info(f"{name} -> {where}: {'걸 수 있음' if f.ok else '못 걺'}, {text}")
+
+
+def cli():
+    main()
+
+
+if __name__ == "__main__":
+    cli()

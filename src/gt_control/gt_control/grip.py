@@ -7,8 +7,10 @@
   grip 50 -f 10   10N으로 맞추기
 """
 import argparse
+import contextlib
+import fcntl
+import getpass
 import os
-import shutil
 import sys
 import time
 
@@ -21,7 +23,7 @@ UNIT = 65                  # 그리퍼의 Modbus 번호
 STATUS, WIDTH = 268, 275   # 상태, 손끝을 반영한 폭(0.1mm)
 MOVE = 16                  # 손끝을 반영한 폭으로 움직이라는 명령
 BUSY, GRIPPED, SAFETY = 0b1, 0b10, 0b1111100
-APPROVED = 'GT_GRIP_APPROVED'   # 비상정지 확인을 마치고 다시 실행됐다는 표시
+LOCK = '/run/robot-team/lock'   # robot-run과 같이 쓰는 잠금 파일
 
 
 class GripError(Exception):
@@ -77,7 +79,6 @@ class Rg2:
             raise GripError('그리퍼 안전 스위치가 눌렸거나 안전 회로가 켜져 있어 움직일 수 없습니다.')
         if status & BUSY:
             raise GripError('그리퍼가 이미 움직이는 중입니다. 멈춘 뒤 다시 하세요.')
-        return status
 
     def move(self, width, force):
         values = [round(force * 10), round(width * 10), MOVE]
@@ -120,48 +121,46 @@ def connect():
     return client
 
 
-def approve(argv):
-    """비상정지 버튼을 잡은 사람이 있는지 묻는다. robot-run이 있으면 거기에 맡겨 로봇도 함께 잠근다."""
-    if os.environ.get(APPROVED) == '1':
-        return True
-    if shutil.which('robot-run'):
-        env = dict(os.environ, **{APPROVED: '1'})
-        command = ['robot-run', sys.executable, '-m', 'gt_control.grip', *argv]
-        sys.stdout.flush()
-        os.execvpe(command[0], command, env)
+@contextlib.contextmanager
+def robot_lock():
+    """robot-run과 같은 잠금을 잡아 한 번에 한 명만 로봇을 움직이게 한다. 잠금 파일이 없는 PC에서는 그냥 지나간다."""
     try:
-        return input('로봇 옆에서 비상정지 버튼을 잡은 사람이 있나요? (y) ').strip() == 'y'
-    except EOFError:
-        return False
+        f = open(os.environ.get('ROBOT_LOCK', LOCK), 'r+')
+    except FileNotFoundError:
+        yield
+        return
+    except OSError as e:
+        raise GripError(f'로봇 잠금 파일을 열 수 없습니다: {e}')
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise GripError(f'로봇 사용 중: {f.read().strip()}')
+        f.truncate(0)
+        f.write(f'{getpass.getuser()}, {time.strftime("%H:%M")} 시작 (grip)\n')
+        f.flush()
+        yield
 
 
-def run(args, argv):
+def run(args):
     client = connect()
     try:
         rg = Rg2(client)
-        now = rg.width()
         if args.target is None:
-            print(f'지금 폭: {now:.1f}mm')
+            print(f'지금 폭: {rg.width():.1f}mm')
             return 0
-        status = rg.check_ready()
-        if os.environ.get(APPROVED) != '1':
-            print(f'{now:.1f}mm -> {args.target:g}mm, {args.force:g}N')
-            if status & GRIPPED and args.target > now:
-                print('주의: 지금 무언가를 잡고 있습니다. 벌리면 떨어집니다.')
-        if not approve(argv):
-            print('실행하지 않았습니다.')
-            return 1
-        rg.check_ready()       # 답을 기다리는 동안 상태가 바뀌었을 수 있다
-        rg.move(args.target, args.force)
-        status = rg.wait()
-        print(f'끝. 지금 폭: {rg.width():.1f}mm' + (' (무언가를 잡음)' if status & GRIPPED else ''))
+        with robot_lock():
+            rg.check_ready()
+            print(f'{rg.width():.1f}mm -> {args.target:g}mm, {args.force:g}N')
+            rg.move(args.target, args.force)
+            status = rg.wait()
+            print(f'끝. 지금 폭: {rg.width():.1f}mm' + (' (무언가를 잡음)' if status & GRIPPED else ''))
         return 0
     finally:
         client.close()
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
         prog='grip', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('target', nargs='?', type=parse_target, help=f'open, close, 0~{MAX_WIDTH}(mm)')
@@ -169,7 +168,7 @@ def main(argv=None):
                         help=f'힘 {MIN_FORCE}~{MAX_FORCE}(N), 기본 {FORCE}')
     args = parser.parse_args(argv)
     try:
-        return run(args, argv)
+        return run(args)
     except GripError as e:
         print(e, file=sys.stderr)
         return 1

@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""
+책상에 누운 망치를 카메라로 찾아 집고, 걸이판의 후크에 건다. 시나리오 04 제자리 반납. (두산 M0609 + RG2 + D435I)
+
+  ros2 run gt_control board_return check hammer 2 3     찾아서 걸 때까지의 길을 계산해 보여 준다. 로봇은 움직이지 않는다
+  ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
+  이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
+
+찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
+  1. 볼 자리에서 공구를 찾는다. 넓은 끝을 머리로 보고, 머리 밑면에서 GRIP만큼 떨어진 손잡이를 잡을 곳으로 정한다.
+  2. 집기부터 걸고 돌아오기까지 모두 되는 팔 자세를 고른다. 없으면 집지 않는다.
+  3. 똑바로 내려가 잡고 올라온다 → 후크 앞 → 막대를 따라 밀어 넣기 → 내려 걸기 → 벌리고 뒤로 빠지기 → 홈포즈
+걸이판 쪽은 카메라 지도 밖이라 계산만 믿고 간다. 사람이 보고 Enter를 누른다.
+공구를 든 뒤에는 카메라로 막힘을 보지 않는다(든 공구가 물체로 보인다). 힘(20N)과 손가락 폭은 계속 본다.
+"""
+import argparse
+import os
+import signal
+import sys
+
+import numpy as np
+from rclpy.logging import get_logger
+
+from gt_control import grip, hang, settings
+from gt_control.hang_run import choose, hung_option, read_hung, scene_dir
+from gt_control.robot import Stop
+from gt_control.ruler_hover import start
+from gt_control.scene_scan import SPEED
+from gt_control.space import between
+from gt_control.tool_pick import ABOVE, ROI, Pick, look_pose
+from gt_control.tool_shoot import HOME, Web
+
+log = get_logger("board_return")
+GRIP = 55.0                   # 머리 밑면에서 잡을 곳까지. 46보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다
+TALL = 30.0                   # 머리 끝에서 머리 밑면까지. hang.solid의 머리와 같은 값
+UP = 5.0                      # 계산보다 이만큼 높게 들어가 놓는다. 머리 밑면을 조금 틀리게 봐도 후크를 치지 않게
+LINE = 20.0                   # 후크 앞에서 곧게 움직이는 속도(mm/초)
+QUIT = ("q", "ㅂ")
+
+
+class Return(Pick):
+    from_head = TALL + GRIP
+    up, camera_up, steps = UP, True, None
+
+    def setup(self, name, numbers, scene, hung=()):
+        self.tool, self.hooks, self.rack, self.others, margin = choose(name, numbers, scene, hung)
+        if self.tool["way"] != "head":
+            raise Stop("지금은 머리를 얹는 공구(망치)만 됩니다. 구멍의 위치는 아직 카메라로 찾지 못합니다.")
+        log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
+
+    def aim(self, dep, q):
+        """카메라가 위로 가게 걸 수 있는 팔 자세부터 찾고, 없으면 아래로 가는 것을 찾는다."""
+        for self.camera_up in (True, False):
+            self.steps = None
+            try:
+                return super().aim(dep, q)
+            except Stop as e:
+                why = e
+        raise why
+
+    def fits(self, above, down):
+        """이 팔 자세로 집은 공구를 걸고 홈포즈까지 돌아올 수 있는지"""
+        g, table = self.found.grasp, self.table
+        way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
+        tool = {**self.tool, "width": g.width}
+        under = np.array(g.point) + way * (g.ratio * g.length - TALL)
+        held, camera_up, _ = hang.carry(down, [*under, self.found.floor + tool["thick"] / 2], tool)
+        if camera_up != self.camera_up:
+            return False
+        held["grip"] -= self.up                              # 머리가 실제보다 낮다고 보고 그만큼 높이 든다
+        steps, how = hang.plan(held, self.hooks, self.rack, table, now=above, flips=(camera_up,), others=self.others)
+        if steps is None:
+            log.info(f"이 자세로는 걸 수 없습니다: {how}")
+            return False
+        back, wide = between(steps[-1].q, HOME), g.width + hang.OPEN
+        hung = [*self.others, hang.hung(held, self.hooks, self.rack)]
+        if any(hang.cramped(p, wide, self.rack, table, hang.rods(self.rack), hung) for p in back):
+            log.info("이 자세로는 걸고 돌아올 때 여유가 없습니다.")
+            return False
+        self.steps, self.back, self.wide = steps, back, wide
+        log.info(f"걸기: {how}")
+        return True
+
+    def left(self, goal):
+        def far():
+            self.check_held()
+            return float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0
+        return far
+
+    def joint_to(self, goal, note):
+        turn = float(np.abs(self.robot.posj() - goal).max())
+        self.watch(lambda: self.robot.start_joint(goal, SPEED), self.left(goal), turn / SPEED * 2 + 8, note)
+
+    def follow(self, path, note):
+        """계산한 관절각을 차례로 지난다."""
+        path = np.array(path)
+        if np.abs(self.robot.posj() - path[0]).max() > 0.5:
+            raise Stop(f"{note}: 출발할 자리가 계산과 다릅니다.")
+        hand = np.array([hang.forward(p)[-1][:3, 3] for p in path])
+        seconds = max(np.linalg.norm(np.diff(hand, axis=0), axis=1).sum() / LINE, np.abs(np.diff(path, axis=0)).sum(0).max() / SPEED) + 1.0
+        self.watch(lambda: self.robot.start_spline(path[1:], seconds), self.left(path[-1]), seconds * 2 + 8, note)
+
+    def part(self, *names):
+        return [s.q for s in self.steps if s.name in names]
+
+    def pick_up(self):
+        """집어서 들어 올린다. 못 잡았으면 벌리고 올라온 뒤 Stop."""
+        self.travel(self.path, "이동: 공구 위로")
+        open_to = self.found.grasp.open_to
+        width, _ = self.fingers(open_to)
+        if abs(width - open_to) > 5:
+            raise Stop(f"손가락이 {open_to:.0f}mm로 벌어지지 않았습니다(지금 {width:.0f}mm).")
+        self.line(self.z, "이동: 내려가기")
+        width, gripped = self.fingers(self.found.grasp.close_to)
+        if not self.caught(width, gripped):
+            self.fingers(open_to)
+            self.line(self.z + ABOVE, "이동: 올라가기")
+            raise Stop(f"잡지 못했습니다(오므린 폭 {width:.1f}mm). 다시 실행하세요.")
+        log.info(f"잡았습니다: 폭 {width:.1f}mm")
+        self.held = width
+        self.line(self.z + ABOVE, "이동: 들어 올리기")
+
+    def hang_up(self):
+        front = self.part("후크 앞으로")
+        if np.abs(self.robot.posj() - front[0]).max() > 0.5:
+            raise Stop("들어 올린 자세가 계산과 다릅니다. 공구를 든 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
+        turn = np.abs(front[-1] - front[0])
+        log.info(f"다음은 후크 앞으로 갑니다. 가장 많이 도는 관절은 J{int(turn.argmax()) + 1} {turn.max():.0f}도입니다. 길에 사람과 물건이 없는지 보세요.")
+        if self.ask("  Enter = 후크 앞으로, q = 여기서 멈춤: ", "후크 앞으로 갈까요") in QUIT:
+            raise Stop("공구를 든 채 멈췄습니다. 손으로 받은 뒤 gripopen으로 여세요.")
+        self.joint_to(front[-1], "이동: 후크 앞으로")
+        if self.ask("  머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요. 맞으면 Enter = 걸기, q = 멈춤: ", "후크 앞") in QUIT:
+            raise Stop("걸지 않고 멈췄습니다. 공구를 든 채입니다. 머리가 낮으면 --up을 늘려 다시 하세요.")
+        last = front[-1:]
+        for name, note in (("밀어 넣기", "이동: 막대를 따라 밀어 넣기"), ("내려 걸기", "이동: 내려 걸기"), ("놓고 빠지기", "이동: 뒤로 빠지기")):
+            path = last + self.part(name)
+            self.follow(path, note)
+            last = path[-1:]
+            if name == "내려 걸기":
+                self.held = None
+                width, _ = self.fingers(self.wide)
+                if width < self.wide - 5:
+                    raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
+                log.info(f"놓았습니다: 폭 {width:.1f}mm")
+                if self.ask("  망치가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "걸렸는지 보세요") in QUIT:
+                    raise Stop("후크 앞에서 멈췄습니다. 직접교시로 빼 주세요.")
+        self.joint_to(self.back[-1], "이동: 홈포즈로")
+
+    def search(self, dep, q):
+        """걸 수 있는 공구를 찾을 때까지 다시 본다. 사람이 그만두면 False"""
+        while True:
+            try:
+                self.aim(dep, q)
+                said = "  파란 막대가 잡을 곳, 빨간 화살표가 머리 쪽입니다. Enter = 맞음, r = 다시 찾기, q = 끝내기: "
+            except Stop as e:
+                self.path = None
+                log.info(f"{e}")
+                said = "  공구를 다시 놓고 Enter = 다시 찾기, q = 끝내기: "
+            answer = self.ask(said, "잡을 곳을 보세요")
+            if answer in QUIT:
+                return False
+            if self.path is not None and not answer:
+                spot = self.found.middle
+                _, dep, q = self.look("그대로인지 확인하는 중")   # 기다리는 동안 공구를 옮겼을 수 있다
+                try:
+                    self.aim(dep, q)
+                    if np.linalg.norm(np.subtract(self.found.middle, spot)) < 5:
+                        return True
+                except Stop:
+                    pass
+                log.info("찾은 뒤에 공구가 움직였습니다. 다시 찾습니다.")
+            _, dep, q = self.look("공구 찾는 중")
+
+    def check(self):
+        self.connect_gripper()
+        self.begin()
+        self.search(*self.shots[0][1:])
+        log.info("확인만 했습니다. 로봇은 움직이지 않았습니다.")
+
+    def run(self):
+        self.connect_gripper()
+        back = self.begin()
+        if self.ask("  팔 둘레를 비우고 Enter (홈포즈로 갑니다, 끝내기 q): ", "둘레를 확인하세요") in QUIT:
+            return
+        self.robot.set_mode(1)
+        self.travel(back, "이동: 홈포즈로")
+        self.back_to(look_pose(), "이동: 볼 자리로")
+        _, dep, q = self.look("공구 찾는 중")
+        if not self.search(dep, q):
+            self.back_to(HOME, "이동: 홈포즈로")
+            return
+        self.pick_up()
+        self.hang_up()
+        log.info("다 끝났습니다. 홈포즈에 있습니다.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="board_return", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("what", choices=("check", "run"))
+    parser.add_argument("tool")
+    parser.add_argument("hooks", nargs="+", type=int)
+    hung_option(parser)
+    parser.add_argument("--up", type=float, default=UP, help=f"계산보다 높게 들어가는 거리(mm). 기본 {UP:.0f}")
+    parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
+    parser.add_argument("--scene", default=scene_dir())
+    parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=ROI)
+    parser.add_argument("--web", action="store_true")
+    a = parser.parse_args()
+    if not 0 <= a.up <= 15 or not 0.5 <= a.clear <= 10:
+        parser.error("--up은 0~15, --clear는 0.5~10입니다")
+    if len(a.roi) != 4 or min(a.roi) < 0 or a.roi[2] < 50 or a.roi[3] < 50 or a.roi[0] + a.roi[2] > 1280 or a.roi[1] + a.roi[3] > 720:
+        parser.error("--roi는 1280x720 화면 안의 x,y,너비,높이입니다")
+    for k in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(k, signal.default_int_handler)
+    p = Return(settings.load())
+    p.roi, p.up, p.clear = a.roi, a.up, a.clear
+    try:
+        p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
+        if a.web or os.getenv("SSH_CONNECTION"):
+            p.web = Web()
+        p.check() if a.what == "check" else p.run()
+    except grip.GripError as e:
+        raise Stop(str(e))
+    finally:
+        p.close()
+
+
+def cli():
+    start(main)
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

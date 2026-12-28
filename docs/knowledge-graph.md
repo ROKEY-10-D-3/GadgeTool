@@ -65,6 +65,21 @@ RETURN t.name
 ORDER BY n.priority
 ```
 
+### 걸이와 위치
+
+2026-12-28에 `gt_task/places.py`로 구현했다. 쓰는 법과 이유는 [자리 문서](places.md)에 있다.
+
+| 노드, 관계 | 뜻 |
+|---|---|
+| `Hook {id, no, row, cols, kind, xyz, state, checked_at, active}` | 후크. `id`는 꽂힌 구멍이라 바뀌지 않고, `no`는 사람이 부르는 번호다 |
+| `Rack {scan, normal}`, `(Hook)-[:ON]->(Rack)` | 좌표를 잰 걸이판과 스캔 |
+| `(Tool)-[:HOME]->(Hook)` | 사람이 정한 자리 |
+| `(Tool)-[:HANGS_ON {seen_at, by}]->(Hook)` | 지금 걸린 곳. 언제 무엇으로 확인했는지 함께 둔다 |
+| `(Tool)-[:LIES_ON {seen_at, by}]->(Place)` | 책상처럼 후크가 아닌 곳에서 봄 |
+| `(Tool)-[:CAN_HANG_ON {pair, margin, way}]->(Hook)` | 치수로 계산한 걸 수 있는 곳 |
+
+`BLOCKS`는 아직 없다. 한 후크에 공구 하나만 거는 동안에는 필요하지 않다.
+
 ## 규칙
 
 - 로봇의 현재 상태와 정지는 그래프에 두지 않고 `gt_task`가 관리한다. DB가 끊겨도 정지는 되어야 한다.
