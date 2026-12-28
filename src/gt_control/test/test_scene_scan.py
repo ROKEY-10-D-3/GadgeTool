@@ -199,3 +199,35 @@ def test_SSH가_끊기면_정지_명령을_보냄(kind, monkeypatch):
         for k, handler in old.items():
             signal.signal(k, handler)
     assert sent == ["정지", "닫음"]
+
+
+def test_같은_면에_떨어져_있는_것은_빼고_가장_큰_덩어리만_남김():
+    x, z = np.meshgrid(np.arange(0, 400, 6.0), np.arange(0, 300, 6.0))
+    board = np.stack([x.ravel(), np.zeros(x.size), z.ravel()], 1)
+    person = board[board[:, 0] < 100] - [300, 0, 0]
+    keep = ss.biggest(np.r_[person, board])
+    assert not keep[:len(person)].any() and keep[len(person):].mean() > 0.98
+
+
+def test_고른_자세만_찍어_지난_스캔에_합침(tmp_path, monkeypatch):
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path / "a"))
+    first = Fake(WORLD)
+    first.only = (1, 2, 11, 12)
+    first.run()
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path / "b"))
+    f = Fake(WORLD)
+    f.only, f.before = (21, 22, 23), first.folder
+    f.run()
+    assert f.closest > 40 and len(f.shots) == 1 + len(first.shots) + 3
+    assert ss.calc(f.folder)["rack"]["high"][2] > ss.calc(first.folder)["rack"]["high"][2] + 40
+
+
+def test_뒤의_벽이_더_넓어도_걸이판을_고름():
+    rng = np.random.default_rng(0)
+    bench = np.c_[rng.uniform([100, -350], [900, 400], (8000, 2)), rng.normal(TABLE, 1, 8000)]
+    t = rng.uniform([345, 50], [838, 530], (5000, 2))
+    rack = np.c_[t[:, 0], -350 - t[:, 1] * np.tan(np.radians(12)), t[:, 1]]
+    w = rng.uniform([-300, 60], [1050, 730], (20000, 2))
+    wall = np.c_[w[:, 0], np.full(20000, -710.0), w[:, 1]]
+    found = ss.analyze(np.r_[bench, rack, wall], TABLE)["rack"]
+    assert abs(found["lean"] - 12) < 1 and found["low"][0] > 330 and found["high"][0] < 850

@@ -4,11 +4,13 @@
 
   ros2 run gt_control scene_scan check       연결과 첫 화면을 확인하고, 갈 수 있는 자세를 보여 준다. 로봇은 움직이지 않는다.
   ros2 run gt_control scene_scan run         천천히 움직이며 찍는다.
+  ros2 run gt_control scene_scan run --only 21,22 --with 폴더   그 번호의 자세만 찍어 지난 스캔에 합친다.
   ros2 run gt_control scene_scan calc 폴더   찍어 둔 것으로 계산만 다시 한다. 로봇이 없어도 된다.
 
 카메라로 비어 있는 것을 확인한 곳으로만 손을 보낸다. 책상 위를 먼저 훑고, 그 결과를 보여 준 뒤 걸이판 쪽을 본다.
 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 그리퍼와 TCP는 바꾸지 않는다. 자세한 설명은 docs/scene_scan.md.
 """
+import argparse
 import json
 import os
 import signal
@@ -23,6 +25,7 @@ from scipy.spatial.transform import Rotation
 
 from gt_control import settings
 from gt_control.auto_calib import forward, joints_for
+from gt_control.cloud_view import save_ply
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.space import AROUND, MARGIN, NEAR, TOOL_BALLS, Space, between, body, inside
@@ -34,6 +37,7 @@ SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤�
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
+BEHIND = -600.0               # 이보다 뒤(-y)에 있는 넓은 면은 걸이판이 아니라 벽이다
 GOOD = (300.0, 900.0)         # 지도에 쓰는 깊이의 범위(mm). 멀수록 오차가 커진다
 
 # 찍을 자세: 묶음, 카메라 위치(홈포즈에서 옮기는 양 x, y, z mm), 보는 방향(-y로 기울기, +x로 기울기, 도)
@@ -42,7 +46,12 @@ VIEWS = [("bench", (0, 0, 0), (0, 0)), ("bench", (0, 0, 60), (0, 0)),
          ("bench", (90, 0, 60), (0, 0)), ("bench", (90, 0, 60), (0, 22)), ("bench", (-60, 60, 80), (0, 0)),
          ("bench", (60, 60, 80), (-15, 0)), ("bench", (0, 40, 80), (28, 0)),
          ("rack", (0, 60, 80), (40, 0)), ("rack", (0, 80, 80), (52, 0)), ("rack", (0, 100, 60), (64, 0)),
-         ("rack", (100, 80, 80), (52, 0)), ("rack", (-80, 80, 80), (52, 0)), ("rack", (0, 100, 130), (52, 0))]
+         ("rack", (100, 80, 80), (52, 0)), ("rack", (-80, 80, 80), (52, 0)), ("rack", (0, 100, 130), (52, 0)),
+         # 걸이판을 마주 보고 왼쪽(+x) 끝. 옆으로 더 가면 팔에 여유가 없어 카메라만 돌린다
+         ("rack", (100, 80, 80), (45, 32)), ("rack", (100, 60, 130), (60, 32)), ("rack", (100, 60, 130), (54, 42)),
+         ("rack", (130, 60, 100), (60, 32)),
+         # 오른쪽 위
+         ("rack", (0, 100, 130), (75, 12)), ("rack", (0, 100, 130), (80, 0)), ("rack", (0, 60, 180), (80, 0))]
 
 
 def camera_poses(X):
@@ -156,6 +165,15 @@ def plane(P, ok_normal, near=6.0, tries=400):
     return n, a, np.abs((P - a) @ n) < near
 
 
+def biggest(P, size=20.0):
+    """서로 이어진 점들 가운데 가장 큰 덩어리"""
+    i = np.floor((P - P.min(0)) / size).astype(int)
+    grid = np.zeros(i.max(0) + 1, int)
+    np.add.at(grid, tuple(i.T), 1)
+    of = label(grid > 2, np.ones((3, 3, 3)))[0][tuple(i.T)]
+    return of == np.bincount(of[of > 0]).argmax() if of.any() else np.ones(len(P), bool)
+
+
 def analyze(P, table):
     """책상 면, 걸이판 면, 나머지 물체의 상자"""
     found = {}
@@ -166,10 +184,12 @@ def analyze(P, table):
     found["bench"] = dict(height=round(float(a[2] + (n[0] * (a[0] - 450) + n[1] * a[1]) / n[2]), 1),   # 로봇 앞 45cm에서의 높이
                           tilt=round(float(np.degrees(np.arccos(min(1.0, n[2])))), 2))
     up = P[(P - a) @ n > 25]
-    board = plane(up[up[:, 1] < -150], lambda n: n[1] > 0.4 and abs(n[2]) < 0.9)
+    side = (up[:, 1] < -150) & (up[:, 1] > BEHIND)
+    board = plane(up[side], lambda n: n[1] > 0.4 and abs(n[2]) < 0.9)
     if board is not None and board[2].sum() > 800:
         n, a, on = board
-        Q = up[up[:, 1] < -150][on]
+        Q = up[side][on]
+        Q = Q[biggest(Q)]                                      # 같은 면에 우연히 놓인 사람이나 벽은 뺀다
         lo, hi = np.percentile(Q, [1, 99], axis=0)
         found["rack"] = dict(point=np.round(a, 1).tolist(), normal=np.round(n, 4).tolist(),
                              lean=round(float(np.degrees(np.arcsin(n[2]))), 1),        # 뒤로 누운 각도. 0이면 똑바로 선 것
@@ -233,12 +253,7 @@ def calc(folder):
     found["table_setting"] = round(data["table"], 1)
     with open(f"{folder}/scene.json", "w") as f:
         json.dump(found, f, indent=1)
-    with open(f"{folder}/cloud.ply", "wb") as f:
-        f.write((f"ply\nformat binary_little_endian 1.0\nelement vertex {len(P)}\nproperty float x\nproperty float y\nproperty float z\n"
-                 "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").encode())
-        row = np.zeros(len(P), [("p", "<f4", 3), ("c", "u1", 3)])
-        row["p"], row["c"] = P / 1000, C[:, ::-1]               # 보는 프로그램에 맞춰 m로 저장
-        f.write(row.tobytes())
+    save_ply(f"{folder}/cloud.ply", P, C)
     picture(P, C, found, f"{folder}/scene.png")
     b = found["bench"]
     log.info(f"책상 면: 높이 {b['height']}mm (설정에서 계산한 값 {found['table_setting']}mm), 기울기 {b['tilt']}도")
@@ -261,6 +276,7 @@ class Blocked(Stop):
 class Scan(Shoot):
     """연결, 상태 확인, 이동 감시, 화면은 tool_shoot의 것을 쓴다."""
     space = None
+    only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
 
     def show(self, note, marks=(), draw=None):
@@ -351,6 +367,8 @@ class Scan(Shoot):
         self.load(max_tilt=45, min_tip=100)
         self.space = Space(self.table, self.q_now)
         self.planner = Planner(self.X)
+        if self.only:
+            self.planner.todo = [v for v in self.planner.todo if v[0] in self.only]
         self.shots = [self.look("첫 화면 확인")]
         self.space.add(self.shots[0][1], self.K, self.camera(self.shots[0][2]), self.shots[0][2])
         room = min(self.space.room(self.q_now))
@@ -385,10 +403,14 @@ class Scan(Shoot):
             return
         self.folder = os.path.join(settings.DATA_DIR, time.strftime("scene_%m%d_%H%M%S"))
         os.makedirs(self.folder)
+        if self.before:                                       # 지난 사진은 결과에만 쓴다. 길이 비었는지는 지금 본 것으로만 판단한다
+            with open(f"{self.before}/views.json") as f:
+                self.shots += [(cv2.imread(f"{self.before}/{v['name']}.png"), cv2.imread(f"{self.before}/{v['name']}_depth.png", -1),
+                                np.array(v["joints"])) for v in json.load(f)["views"]]
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
         for group, name in (("bench", "책상 위"), ("rack", "걸이판 쪽")):
-            if group == "rack":
+            if group == "rack" and not self.only:
                 self.save(self.folder)
                 calc(self.folder)
                 if self.ask("  책상 위를 다 봤습니다. 걸이판 쪽을 보려면 Enter, 여기까지면 q: ", "터미널을 보세요") in ("q", "ㅂ"):
@@ -424,7 +446,14 @@ def main():
         sys.exit(__doc__)
     for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨 터미널이 닫혀도 정지 명령을 보내고 끝나게
         signal.signal(k, signal.default_int_handler)
+    more = argparse.ArgumentParser()
+    more.add_argument("--only", type=lambda t: tuple(int(v) for v in t.split(",")), default=())
+    more.add_argument("--with", dest="before", type=os.path.expanduser, default="")
+    more = more.parse_known_args(sys.argv[2:])[0]
+    if more.before and not os.path.exists(f"{more.before}/views.json"):
+        raise Stop(f"지난 스캔이 없습니다: {more.before}")
     s = Scan(settings.load())
+    s.only, s.before = more.only, more.before
     try:
         if "--web" in sys.argv or os.getenv("SSH_CONNECTION"):
             s.web = Web()
