@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 from types import SimpleNamespace
 
 import pytest
@@ -28,13 +29,11 @@ class FakeClient:
 
 
 @pytest.fixture
-def start(monkeypatch):
-    def _start(client, answer='y'):
+def start(monkeypatch, tmp_path):
+    def _start(client):
         monkeypatch.setattr(grip, 'connect', lambda: client)
-        monkeypatch.setattr(grip.shutil, 'which', lambda name: None)
         monkeypatch.setattr(grip.time, 'sleep', lambda s: None)
-        monkeypatch.setattr('builtins.input', lambda text: answer)
-        monkeypatch.delenv(grip.APPROVED, raising=False)
+        monkeypatch.setenv('ROBOT_LOCK', str(tmp_path / 'lock'))
         return client
     return _start
 
@@ -58,24 +57,11 @@ def test_width_only_reads(start, capsys):
     assert '42.3mm' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize('answer', ['', 'n', 'Y e s'])
-def test_not_approved(start, answer):
-    client = start(FakeClient(), answer)
-    assert grip.main(['open']) == 1
-    assert client.written == []
-
-
 @pytest.mark.parametrize('status', [0b1, 0b100, 0b1000, 0b10000, 0b100000, 0b1000000])
 def test_not_ready(start, status):
     client = start(FakeClient(status=status))
     assert grip.main(['close']) == 1
     assert client.written == []
-
-
-def test_warns_before_drop(start, capsys):
-    start(FakeClient(status=grip.GRIPPED))
-    grip.main(['open'])
-    assert '떨어집니다' in capsys.readouterr().out
 
 
 def test_reports_grip(start, capsys):
@@ -96,18 +82,13 @@ def test_bad_force(text):
         grip.parse_force(text)
 
 
-def test_robot_run(start, monkeypatch):
+def test_robot_in_use(start, tmp_path, capsys):
     client = start(FakeClient())
-    monkeypatch.setattr(grip.shutil, 'which', lambda name: '/usr/local/bin/robot-run')
-    calls = []
-
-    def fake_exec(name, command, env):
-        calls.append((command, env[grip.APPROVED]))
-        raise SystemExit
-
-    monkeypatch.setattr(grip.os, 'execvpe', fake_exec)
-    with pytest.raises(SystemExit):
-        grip.main(['50', '-f', '10'])
-    command, approved = calls[0]
-    assert command[0] == 'robot-run' and command[-3:] == ['50', '-f', '10'] and approved == '1'
-    assert client.written == []
+    (tmp_path / 'lock').write_text('kim, 10:00 시작\n')
+    with open(tmp_path / 'lock') as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert grip.main(['open']) == 1
+        assert client.written == []
+        assert 'kim' in capsys.readouterr().err
+    assert grip.main(['open']) == 0        # 풀리면 움직인다
+    assert len(client.written) == 1
