@@ -1,5 +1,6 @@
 """말 해석과 자리 규칙. DB 시험은 GT_TEST_NEO4J(버려도 되는 Neo4j 주소)가 있을 때만 한다."""
 import os
+from unittest.mock import Mock
 
 import pytest
 
@@ -119,6 +120,117 @@ def test_스캔을_남김(places):
         places.record({"at": 150, "tools": {}, "hooks": {LEFT: p.EMPTY}})
 
 
-def test_DB가_꺼져_있으면_이유를_알려_줌():
+def test_DB가_꺼져_있으면_이유를_알려_줌(monkeypatch):
+    monkeypatch.setattr(p.urllib.request, "urlopen", Mock(side_effect=OSError))
     with pytest.raises(p.PlaceError, match="연결하지"):
         p.Places(p.Graph("http://127.0.0.1:9", "x"), BOARD).state()
+
+
+@pytest.fixture
+def rack(monkeypatch):
+    monkeypatch.setattr(p.time, "time", lambda: 1000)
+    out = p.Places(Mock(), BOARD)
+    out.state = Mock(return_value={"hooks": [{"id": i, "tools": [], "state": p.EMPTY} for i in BOARD.order],
+                                   "homes": {}, "lying": []})
+    return out
+
+
+def test_앞뒤를_넣고_풀기(rack):
+    rack.graph.run.return_value = [[["wrench"]]]
+    rack.blocks("wrench", "hammer", "front", "사람", at=0)
+    query, args = rack.graph.run.call_args.args[0]
+    assert "NOT EXISTS" in query and "(b)-[:BLOCKS*1..]->(a)" in query
+    assert args == dict(front="wrench", back="hammer", how="front", by="사람", at=0)
+    rack.graph.run.return_value = [[]]
+    with pytest.raises(p.PlaceError, match="순환"):
+        rack.blocks("hammer", "wrench", "front", "사람")
+    with pytest.raises(p.PlaceError, match="자기"):
+        rack.blocks("hammer", "hammer", "table", "사람")
+    with pytest.raises(p.PlaceError, match="방법"):
+        rack.blocks("hammer", "saw", "bad", "사람")
+    rack.unblock("wrench", "hammer")
+    query, args = rack.graph.run.call_args.args[0]
+    assert "DELETE r" in query and args == {"front": "wrench", "back": "hammer"}
+
+
+def test_앞에_건다고_해야_둘까지(rack):
+    tools = rack.state()["hooks"][1]["tools"]
+    tools.append({"tool": "hammer"})
+    with pytest.raises(p.PlaceError, match="망치"):
+        rack.hung("wrench", [LEFT], "사람")
+    rack.hung("wrench", [LEFT], "사람", front=True)
+    work = dict(rack.graph.run.call_args.args)
+    assert work[p.HANG_ON]["outer"] == [LEFT]
+    assert work[p.BLOCK] == dict(front="wrench", back="hammer", how="hook", by="사람", at=1000)
+    assert p.CLEAR_HANGS in work and "|BLOCKS]-()" in p.CLEAR_HANGS
+    tools.append({"tool": "wrench"})
+    with pytest.raises(p.PlaceError, match="두 개"):
+        rack.hung("saw", [LEFT], "사람", front=True)
+    rack.lies("wrench", "책상", "사람")
+    assert p.CLEAR_HANGS in dict(rack.graph.run.call_args.args)
+
+
+def test_스캔에서_바뀐_가림_지우기(rack):
+    rack.graph.run.return_value = [[[0]], []]
+    seen = {"at": 100, "tools": {"hammer": [LEFT, RIGHT]}, "hooks": {STRAIGHT: p.EMPTY, LEFT: p.FULL, RIGHT: p.FULL}}
+    rack.record(seen)
+    work = rack.graph.run.call_args.args
+    assert any("BLOCKS" in q and args.get("id") == STRAIGHT for q, args in work)
+    assert dict(work)[p.CLEAR_HANGS] == {"tool": "hammer"}
+    seen["tools"]["wrench"] = [LEFT]
+    with pytest.raises(p.PlaceError, match="앞뒤"):
+        rack.record(seen)
+
+
+def test_가려진_망치와_빈_후크(rack):
+    rack.graph.run.return_value = [[["wrench", "hammer"]]]
+    now = rack.state()
+    a, b, c = now["hooks"]
+    for hook in (b, c):
+        hook["tools"].append({"tool": "hammer", "seen_at": 400})
+    b["tools"].append({"tool": "wrench", "seen_at": 999})
+    assert rack.take_plan("hammer") == [{"tool": "wrench", "from": [LEFT], "to": [STRAIGHT]},
+                                        {"tool": "hammer", "from": [LEFT, RIGHT], "to": "table", "recheck": True}]
+    assert "BLOCKS*1.." in rack.graph.run.call_args.args[0][0]
+    a["state"] = p.UNKNOWN
+    assert rack.take_plan("hammer")[0]["to"] == "table"
+    a["state"] = p.EMPTY
+    now["homes"]["saw"] = [STRAIGHT]
+    assert rack.take_plan("hammer")[0]["to"] == "table"
+
+
+def test_책상에서_겹치고_경로가_갈림(rack):
+    rack.graph.run.return_value = [[["wrench", "hammer"], ["scissors", "hammer"], ["saw", "scissors"], ["saw", "wrench"]]]
+    rack.state()["lying"] = [{"tool": t, "place": "책상", "seen_at": 999} for t in ("hammer", "wrench", "scissors", "saw")]
+    plan = rack.take_plan("hammer")
+    names = [s["tool"] for s in plan]
+    assert names[0] == "saw" and names[-1] == "hammer" and set(names[1:3]) == {"wrench", "scissors"}
+    assert plan[names.index("scissors")] == {"tool": "scissors", "from": [], "to": "table"}
+    assert p.NAMES["scissors"] == "가위" and BOARD.fit("scissors", [LEFT])[0] is None
+
+
+@pytest.mark.parametrize("pairs, why", [
+    ([], "망치 위치"), ([["wrench", "hammer"]], "렌치 위치"),
+    ([["wrench", "hammer"], ["saw", "wrench"], ["wrench", "saw"]], "순환"),
+    ([[t, "hammer"] for t in ("saw", "wrench", "cutter", "file")], "4개")])
+def test_순서를_정하지_못한_이유(rack, pairs, why):
+    rack.graph.run.return_value = [pairs]
+    with pytest.raises(p.PlaceError, match=why):
+        rack.take_plan("hammer")
+
+
+def test_깊이와_가림을_함께_읽음():
+    graph = Mock()
+    graph.run.return_value = [[[LEFT, 2, "bent", 3, [16, 17], [], p.FULL, 10]], [],
+                              [["hammer", LEFT, 9, "사람", 0], ["wrench", LEFT, 10, "사람", 1]], [],
+                              [["wrench", "hammer", "hook", 10, "사람"]]]
+    now = p.Places(graph, BOARD).state()
+    assert [(t["tool"], t["depth"]) for t in now["hooks"][0]["tools"]] == [("hammer", 0), ("wrench", 1)]
+    assert now["blocks"] == [dict(front="wrench", back="hammer", how="hook", seen_at=10, by="사람")]
+
+
+def test_한번_고른_후크를_또_쓰지_않음(rack):
+    rack.graph.run.return_value = [[["hammer", "wrench"], ["wrench", "saw"]]]
+    rack.state()["lying"] = [{"tool": t, "place": "table", "seen_at": 999} for t in ("hammer", "wrench", "saw")]
+    rack.state()["hooks"][0]["state"] = p.UNKNOWN
+    assert [s["to"] for s in rack.take_plan("saw")] == [[LEFT, RIGHT], "table", "table"]

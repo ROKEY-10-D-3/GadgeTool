@@ -31,6 +31,20 @@ python3 -m gt_task.places home hammer 2 3
 
 처음 번호는 걸이판을 마주 봤을 때 왼쪽부터다. 지금은 1번이 곧은 후크, 2번과 3번이 휜 후크다. 번호를 바꾸면 쓰던 번호끼리 서로 바뀐다. 후크를 빼면 지우지 않고 `active=false`로 남긴다.
 
+## 겹쳐 걸린 공구
+
+`places`는 `Places` 객체다. 이미 걸린 후크에는 사람이 앞에 걸렸다고 명시해야 하나 더 기록할 수 있다. `HANGS_ON.depth`는 판 쪽이 0, 바깥쪽이 1이다.
+
+```python
+places.hung("hammer", places.ids([2, 3]), "사람")
+places.hung("wrench", places.ids([2]), "사람", front=True)  # 렌치가 망치를 가린다
+plan = places.take_plan("hammer")
+```
+
+다른 후크나 책상에서 가리면 `places.blocks(front, back, how, by, at=None)`로 [가림 관계](knowledge-graph.md)를 남긴다. `places.unblock(front, back)`은 그 관계만 푼다. 공구 위치를 새로 기록하면 그 공구가 가리거나 가려진 관계를 모두 지운다.
+
+계획의 각 단계에는 공구(`tool`), 출발 후크 id 목록(`from`, 책상은 빈 목록), 옮길 후크 id 목록이나 `"table"`(`to`)이 있다. 걸 수 있고 비었다고 확인한 후크 중 다른 공구 자리는 제외한다. 자리가 없거나 목표 공구면 책상으로 둔다. 위치 확인 후 10분이 지나면 `recheck: True`가 붙는다. 위치를 모르거나 목표 포함 4개를 넘거나 순환하면 `PlaceError`로 이유를 알린다. 계획은 이동 명령을 보내지 않는다.
+
 ## 스캔으로 걸린 공구 갱신
 
 1. 로봇 노트북에서 걸이판 쪽을 스캔한다([스캔 문서](scene_scan.md)). **로봇이 움직인다.**
@@ -65,5 +79,5 @@ python3 -m gt_task.places home hammer 2 3
 
 - [ ] 곧은 후크의 길이와 휜 정도를 재서 `hang.py`의 `FLAT`, `BOW` 고치기
 - [ ] 공구를 건 걸이판을 스캔해 위 기준 확인하기
-- [ ] 실제로 거는 동작([걸기 문서](hang.md)의 남은 일)
+- [ ] 실제로 거는 동작 확인([걸기 문서](hang.md)의 남은 일)
 - [ ] 톱, 몽키 등 나머지 공구의 치수를 `hooks.json`에 넣기

@@ -8,6 +8,7 @@
 모양과 좌표는 docs/scene의 파일이 원본이고, 번호와 자리와 걸린 공구는 DB가 원본이다."""
 import argparse
 import base64
+from graphlib import CycleError, TopologicalSorter
 import json
 import os
 import re
@@ -23,7 +24,7 @@ from gt_control import hang
 log = get_logger("places")
 SCENE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
 NAMES = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
-         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자"}
+         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
 
 
@@ -152,10 +153,15 @@ class Graph:
         return [[d["row"] for d in r["data"]] for r in reply["results"]]
 
 
-LEFT = "MATCH (:Tool {name: $tool})-[:HANGS_ON]->(h:Hook) SET h.state = $state, h.checked_at = $at"      # 걸려 있던 후크
-CLEAR_HANGS = "MATCH (t:Tool {name: $tool}) OPTIONAL MATCH (t)-[h:HANGS_ON|LIES_ON]->() DELETE h"
+LEFT = """MATCH (t:Tool {name: $tool})-[:HANGS_ON]->(h:Hook)
+OPTIONAL MATCH (other:Tool)-[r:HANGS_ON]->(h) WHERE other <> t
+SET r.depth = 0, h.state = CASE WHEN r IS NULL THEN $state ELSE $full END, h.checked_at = $at"""
+CLEAR_HANGS = "MATCH (t:Tool {name: $tool})-[r:HANGS_ON|LIES_ON|BLOCKS]-() DELETE r"
 HANG_ON = """MATCH (t:Tool {name: $tool}) UNWIND $ids AS id MATCH (k:Hook {id: id})
-MERGE (t)-[h:HANGS_ON]->(k) SET h.seen_at = $at, h.by = $by"""
+MERGE (t)-[h:HANGS_ON]->(k) SET h.seen_at = $at, h.by = $by, h.depth = CASE WHEN id IN $outer THEN 1 ELSE 0 END"""
+BLOCK = """MATCH (a:Tool {name: $front}), (b:Tool {name: $back})
+WHERE NOT EXISTS { MATCH (b)-[:BLOCKS*1..]->(a) }
+MERGE (a)-[r:BLOCKS]->(b) SET r.how = $how, r.by = $by, r.seen_at = $at RETURN a.name"""
 
 
 class Places:
@@ -185,19 +191,21 @@ class Places:
         return self.state()
 
     def state(self):
-        hooks, homes, hung, lying = self.graph.run(
+        hooks, homes, hung, lying, blocks = self.graph.run(
             ("MATCH (h:Hook) WHERE h.active RETURN h.id, h.no, h.kind, h.row, h.cols, h.xyz, h.state, h.checked_at ORDER BY h.no", {}),
             ("MATCH (t:Tool)-[:HOME]->(h:Hook) RETURN t.name, h.id, h.active, h.no ORDER BY h.no", {}),
-            ("MATCH (t:Tool)-[r:HANGS_ON]->(h:Hook) RETURN t.name, h.id, r.seen_at, r.by", {}),
-            ("MATCH (t:Tool)-[r:LIES_ON]->(p:Place) RETURN t.name, p.name, r.seen_at, r.by", {}))
+            ("MATCH (t:Tool)-[r:HANGS_ON]->(h:Hook) RETURN t.name, h.id, r.seen_at, r.by, coalesce(r.depth, 0) AS depth ORDER BY depth", {}),
+            ("MATCH (t:Tool)-[r:LIES_ON]->(p:Place) RETURN t.name, p.name, r.seen_at, r.by", {}),
+            ("MATCH (a:Tool)-[r:BLOCKS]->(b:Tool) RETURN a.name, b.name, r.how, r.seen_at, r.by", {}))
         out = {"hooks": [dict(zip(("id", "no", "kind", "row", "cols", "xyz", "state", "checked_at"), h), tools=[]) for h in hooks],
+               "blocks": [dict(zip(("front", "back", "how", "seen_at", "by"), r)) for r in blocks],
                "homes": {}, "lost": [], "lying": [dict(zip(("tool", "place", "seen_at", "by"), r)) for r in lying]}
         by = {h["id"]: h for h in out["hooks"]}
         for tool, i, active, _ in homes:
             (out["homes"].setdefault(tool, []) if active else out["lost"]).append(i if active else tool)
-        for tool, i, at, who in hung:
+        for tool, i, at, who, depth in hung:
             if i in by:
-                by[i]["tools"].append({"tool": tool, "seen_at": at, "by": who})
+                by[i]["tools"].append({"tool": tool, "seen_at": at, "by": who, "depth": depth})
         return out
 
     def ids(self, nos):
@@ -255,38 +263,105 @@ class Places:
                 raise PlaceError(f"{by[i]['no']}번에 모르는 물건이 있어요. 먼저 확인해 주세요.")
         return [by[i]["no"] for i in ids]
 
-    def hung(self, tool, ids, by, at=None):
-        """걸린 것을 확인했을 때. ids가 비면 어디에도 걸려 있지 않은 것이다."""
+    def blocks(self, front, back, how, by, at=None):
+        if front not in NAMES or back not in NAMES or how not in ("hook", "front", "table"):
+            raise PlaceError("공구나 가리는 방법이 잘못되었습니다.")
+        if front == back:
+            raise PlaceError("공구가 자기 자신을 가릴 수 없습니다.")
+        [rows] = self.graph.run((BLOCK, {"front": front, "back": back, "how": how, "by": by, "at": time.time() if at is None else at}))
+        if not rows:
+            raise PlaceError("가림 관계가 순환하거나 DB에 공구가 없습니다.")
+
+    def unblock(self, front, back):
+        self.graph.run(("MATCH (:Tool {name: $front})-[r:BLOCKS]->(:Tool {name: $back}) DELETE r", {"front": front, "back": back}))
+
+    def take_plan(self, tool):
+        """목표까지 이어지는 각 경로의 첫 두 공구를 모아 앞 공구부터 정렬한다."""
+        [pairs] = self.graph.run(("""MATCH p = (:Tool)-[:BLOCKS*1..]->(:Tool {name: $tool})
+            RETURN DISTINCT nodes(p)[0].name AS front, nodes(p)[1].name AS back ORDER BY front, back""", {"tool": tool}))
+        order = TopologicalSorter()
+        order.add(tool)
+        for front, back in pairs:
+            order.add(back, front)
+        try:
+            tools = list(order.static_order())
+        except CycleError:
+            raise PlaceError("가림 관계가 순환합니다. 앞뒤를 다시 확인해 주세요.") from None
+        if len(tools) > 4:
+            raise PlaceError("목표까지 공구가 4개를 넘습니다. 앞 공구를 먼저 치워 주세요.")
+
+        now = self.state()
+        free = {h["id"] for h in now["hooks"] if h["state"] == EMPTY and not h["tools"]}
+        plan = []
+        for name in tools:
+            hung = [(h["id"], t["seen_at"]) for h in now["hooks"] for t in h["tools"] if t["tool"] == name]
+            times = [at for _, at in hung] or [r["seen_at"] for r in now["lying"] if r["tool"] == name and r["place"] in ("책상", "table")]
+            if not times:
+                raise PlaceError(f"{NAMES.get(name, name)} 위치를 모릅니다. 다시 확인해 주세요.")
+            step = {"tool": name, "from": [i for i, _ in hung], "to": "table"}
+            if any(at is None or time.time() - at >= 600 for at in times):
+                step["recheck"] = True
+            if name != tool:
+                reserved = {i for t, ids in now["homes"].items() if t != name for i in ids}
+                for ids, _, _ in self.board.choices(name):
+                    if set(ids) <= free - reserved:
+                        step["to"] = ids
+                        free.difference_update(ids)
+                        break
+            plan.append(step)
+        return plan
+
+    def hung(self, tool, ids, by, at=None, *, front=False):
+        """앞에 겹쳐 걸린 것을 사람이 확인했을 때만 front=True. ids가 비면 걸려 있지 않다."""
+        ids = list(dict.fromkeys(ids))
         if tool not in NAMES or len(ids) > 2 or any(i not in self.board.hooks for i in ids):
             raise PlaceError("공구나 후크가 잘못되었습니다. 후크는 두 개까지입니다.")
-        other = [t["tool"] for h in self.state()["hooks"] if h["id"] in ids for t in h["tools"] if t["tool"] != tool]
-        if other:
-            raise PlaceError(f"그 후크에는 {named(other[0], '이가')} 걸려 있습니다. 먼저 {named(other[0], '을를')} 걸려 있지 않다고 해 주세요.")
-        self.graph.run((LEFT, {"tool": tool, "state": EMPTY, "at": at or time.time()}), (CLEAR_HANGS, {"tool": tool}), (HANG_ON, {"tool": tool, "ids": ids, "at": at or time.time(), "by": by}),
-                       ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $full, h.checked_at = $at", {"ids": ids, "full": FULL, "at": at or time.time()}))
+        at = time.time() if at is None else at
+        outer, backs = [], set()
+        for h in self.state()["hooks"]:
+            if h["id"] not in ids:
+                continue
+            other = [t["tool"] for t in h["tools"] if t["tool"] != tool]
+            if len(other) >= 2:
+                raise PlaceError("한 후크에는 공구 두 개까지만 걸 수 있습니다.")
+            if other:
+                if front is not True:
+                    raise PlaceError(f"그 후크에는 {named(other[0], '이가')} 걸려 있습니다. 먼저 {named(other[0], '을를')} 걸려 있지 않다고 해 주세요.")
+                outer.append(h["id"])
+                backs.update(other)
+        self.graph.run((LEFT, {"tool": tool, "state": EMPTY, "full": FULL, "at": at}), (CLEAR_HANGS, {"tool": tool}),
+                       (HANG_ON, {"tool": tool, "ids": ids, "at": at, "by": by, "outer": outer}),
+                       ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $full, h.checked_at = $at", {"ids": ids, "full": FULL, "at": at}),
+                       *((BLOCK, {"front": tool, "back": back, "how": "hook", "by": by, "at": at}) for back in backs))
 
     def lies(self, tool, place, by, at=None):
         """책상처럼 후크가 아닌 곳에서 봤을 때"""
-        self.graph.run((LEFT, {"tool": tool, "state": UNKNOWN, "at": at or time.time()}), (CLEAR_HANGS, {"tool": tool}),
+        at = time.time() if at is None else at
+        self.graph.run((LEFT, {"tool": tool, "state": UNKNOWN, "full": FULL, "at": at}), (CLEAR_HANGS, {"tool": tool}),
                        ("MATCH (t:Tool {name: $tool}) MERGE (p:Place {name: $place}) MERGE (t)-[r:LIES_ON]->(p) SET r.seen_at = $at, r.by = $by",
-                        {"tool": tool, "place": place, "by": by, "at": at or time.time()}))
+                        {"tool": tool, "place": place, "by": by, "at": at}))
 
     def record(self, seen):
         """rack_scan의 결과 {"at": 찍은 시각, "tools": {공구: 후크들}, "hooks": {후크: 상태}}를 한 번에 남긴다.
         확인 못 한 후크는 전에 알던 것을 지우지 않는다. 비어 있는 것을 확인한 후크의 공구만 지운다. 더 새로운 기록은 덮지 않는다."""
         at, by, work = seen["at"], "스캔", []
         changed = {i for i, state in seen["hooks"].items() if state != UNKNOWN}
+        used = [i for ids in seen["tools"].values() for i in ids]
+        if len(used) != len(set(used)):
+            raise PlaceError("겹쳐 걸린 공구는 사람이 앞뒤를 확인해 주세요.")
         newer, locations = self.graph.run(
             ("MATCH (h:Hook) WHERE h.checked_at > $at RETURN count(h)", {"at": at}),
             ("MATCH (t:Tool)-[r:HANGS_ON|LIES_ON]->(h) RETURN t.name, CASE WHEN h:Hook THEN h.id END, r.seen_at", {}))
         if newer[0][0] or any(ts is not None and ts > at and (tool in seen["tools"] or i in changed) for tool, i, ts in locations):
             raise PlaceError("이 스캔보다 나중에 확인한 기록이 있어 덮지 않았습니다.")
+        for tool in seen["tools"]:
+            work.append((LEFT, {"tool": tool, "state": UNKNOWN, "full": FULL, "at": at}))
         for hook, state in seen["hooks"].items():
             if hook in changed:
-                work.append(("MATCH (h:Hook {id: $id}) OPTIONAL MATCH (:Tool)-[r:HANGS_ON]->(h) DELETE r", {"id": hook}))
+                work.append(("MATCH (t:Tool)-[r:HANGS_ON]->(:Hook {id: $id}) OPTIONAL MATCH (t)-[b:BLOCKS]-() DELETE r, b", {"id": hook}))
             work.append(("MATCH (h:Hook {id: $id}) SET h.state = $state, h.checked_at = $at", {"id": hook, "state": state, "at": at}))
         for tool, ids in seen["tools"].items():
-            work += [(CLEAR_HANGS, {"tool": tool}), (HANG_ON, {"tool": tool, "ids": ids, "at": at, "by": by})]
+            work += [(CLEAR_HANGS, {"tool": tool}), (HANG_ON, {"tool": tool, "ids": ids, "at": at, "by": by, "outer": []})]
         self.graph.run(*work)
 
 
