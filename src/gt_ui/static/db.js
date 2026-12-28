@@ -10,7 +10,7 @@ const names = {
   REFERS_TO: "가리킴", NEEDS: "필요한 공구", ACTION: "할 동작", MATERIAL: "쓸 소재",
 };
 const fields = {
-  text: "별명", present: "있을 때", absent: "없을 때",
+  pair: "함께 쓰는 자리", margin: "여유(mm)", text: "별명", present: "있을 때", absent: "없을 때",
   name: "이름", id: "식별자", no: "번호", state: "상태", kind: "모양", row: "행", cols: "열",
   xyz: "좌표", rod: "굵기", reach: "길이", rise: "끝 높이", by: "확인한 사람·장치",
   seen_at: "확인 시각", checked_at: "확인 시각", set_at: "정한 시각", depth: "겹친 순서", how: "가리는 방법",
@@ -22,108 +22,338 @@ const colors = {
   Snapshot: "#ef9dc3", Alias: "#c4d19b", Job: "#c39bff", Material: "#5bd6cc", Action: "#ff9491",
 };
 
-// 새 원만 움직인다. 가까운 원은 밀고 이어진 원은 서로 당긴다.
-function layout(nodes, edges) {
-  const fresh = nodes.filter(n => n.x == null);
-  if (!fresh.length) return;
-  fresh.forEach((n, i) => {
-    const near = edges.find(e => e.a === n || e.b === n);
-    const base = near?.a === n ? near.b : near?.a;
-    const radius = base?.x == null ? 90 * Math.sqrt(i + 1) : 190;
-    n.x = (base?.x ?? 0) + radius * Math.cos(i * 2.4);
-    n.y = (base?.y ?? 0) + radius * Math.sin(i * 2.4);
+const mean = xs => xs.reduce((sum, x) => sum + x, 0) / xs.length;
+const overlaps = (n, nodes) => nodes.some(p => p !== n && Math.hypot(n.x - p.x, n.y - p.y) < n.r + p.r + 16);
+
+function current(items, links, zones, narrow) {
+  const hooks = items.filter(n => n.kind === "Hook").sort((a, b) => a.props.no - b.props.no);
+  const places = items.filter(n => n.kind === "Place");
+  const x = narrow ? [52, 188, 324] : [100, 378, 656];
+  const step = narrow ? 108 : 100;
+  const rack = items.find(n => n.kind === "Rack") ?? {id: "Rack/view", kind: "Rack", r: 40, hooks: hooks.length};
+  if (!items.includes(rack)) items.push(rack);
+  for (const [i, text] of ["공구", "후크·책상", "걸이판"].entries()) zones.push({text, x: x[i], y: 14});
+  for (const h of hooks) {
+    h.title = h.props.no + "번 후크";
+    const hung = links.filter(e => e.b === h && e.rel === "HANGS_ON");
+    h.empty = !hung.length && h.props.state !== "있음";
+    h.unchecked = !hung.length && h.props.state === "확인 못 함";
+    if (hung.length > 1) for (const e of hung) {
+      const front = e.props.depth ?? Number(links.some(l => l.rel === "BLOCKS" && l.a === e.a &&
+        hung.some(other => other.a === l.b)));
+      e.a.order = front ? "앞쪽" : "안쪽";
+    }
+    if (!links.some(e => e.a === h && e.rel === "ON"))
+      links.push({a: h, b: rack, src: h.id, dst: rack.id, rel: "ON", props: {}});
+  }
+
+  const column = [], unknown = [];
+  for (const t of items.filter(n => n.kind === "Tool")) {
+    const here = links.filter(e => e.a === t && ["HANGS_ON", "LIES_ON"].includes(e.rel));
+    const home = links.filter(e => e.a === t && e.rel === "HOME");
+    const near = here.length ? here : home;
+    t.location = near.map(e => e.rel + e.dst + ":" + (e.props.depth ?? 0)).sort().join();
+    if (!near.length && !links.some(e => e.rel === "BLOCKS" && (e.a === t || e.b === t))) {
+      unknown.push(t);
+      continue;
+    }
+    for (const e of here) e.home = home.some(l => l.b === e.b);
+    t.home = here.length > 0 && here.every(e => e.home) && here.length === home.length;
+    t.missing = !here.length;
+    t.x = x[0];
+    t.targets = near.map(e => e.b);
+    column.push(t);
+  }
+  // 한 자리에 공구가 여러 개면 그만큼 줄을 늘린다.
+  const pairs = column.filter(t => t.targets.length > 1);
+  let next = 96, previous, occupied = false;
+  for (const n of [...hooks, ...places]) {
+    const group = column.filter(t => t.targets.length === 1 && t.targets[0] === n);
+    // 두 후크 사이에 공구 한 칸을 남긴다.
+    if (pairs.some(t => t.targets.includes(previous) && t.targets.includes(n)) &&
+        (group.length || occupied)) next += step;
+    occupied = group.length > 0;
+    previous = n;
+    n.x = x[1];
+    n.y = next + Math.max(0, group.length - 1)*step/2;
+    group.forEach((t, i) => { t.y = next + i*step; });
+    next += Math.max(1, group.length)*step;
+  }
+  rack.x = x[2];
+  rack.y = hooks.length ? mean(hooks.map(h => h.y)) : 96;
+  for (const t of pairs) t.y = mean(t.targets.map(n => n.y));
+  // 가림만 있으면 상대 공구 곁에 둔다.
+  for (const t of column) if (t.y == null) {
+    const other = links.find(e => e.rel === "BLOCKS" && (e.a === t || e.b === t));
+    t.y = (other.a === t ? other.b : other.a).y ?? next;
+    while (overlaps(t, column)) t.y += step;
+  }
+  let last = 96 - step;
+  for (const t of column.sort((a, b) => a.y - b.y || Number(a.missing) - Number(b.missing))) {
+    last = t.y = Math.max(t.y, last + step);
+  }
+  if (!unknown.length) return;
+  // 넓은 화면에서는 오른쪽에 두어 처음부터 모두 보이게 한다.
+  const left = narrow ? 0 : x[2] + 100, y = narrow ? Math.max(last, rack.y, next - step) + 68 : 46;
+  const w = narrow ? x[2] + x[0] : 246, columns = Math.floor(w/82);
+  unknown.forEach((n, i) => {
+    n.r = 32;
+    n.x = left + (i % columns + .5)*w/columns;
+    n.y = y + 80 + Math.floor(i/columns)*82;
   });
-  function push(a, b, length, strength) {
-    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
-    const f = (length - d) * strength / d;
-    a.dx -= dx * f;
-    a.dy -= dy * f;
-    b.dx += dx * f;
-    b.dy += dy * f;
+  zones.push({text: "위치 모름", x: left, y, w, h: 48 + 82*Math.ceil(unknown.length/columns)});
+}
+
+function knowledge(items, links, zones, off, narrow) {
+  const jobs = items.filter(n => n.kind === "Job");
+  const group = j => links.find(e => e.a === j && e.rel === "ACTION")?.b;
+  const tools = j => links.filter(e => e.a === j && e.rel === "NEEDS").map(e => e.b.id).sort().join();
+  jobs.sort((a, b) => (group(b)?.id ?? "").localeCompare(group(a)?.id ?? "", "ko") ||
+    tools(a).localeCompare(tools(b)));
+  const x = narrow ? [50, 174, 356] : [100, 378, 760];
+  const aliases = !off.has("Alias") && items.some(n => n.kind === "Alias");
+  const step = aliases ? 144 : 102;
+  const unused = [];
+  let y = 44;
+  for (const [i, text] of ["소재", "작업", "공구"].entries()) zones.push({text, x: x[i], y: 12});
+  for (const action of new Set(jobs.map(group))) {
+    const members = jobs.filter(j => group(j) === action);
+    const h = members.length*step + 40;
+    zones.push({text: action ? title(action) : "기타", id: action?.id, x: x[1] - 60, y, w: 120, h, kind: "Job"});
+    members.forEach((n, i) => { n.x = x[1]; n.y = y + 80 + i*step; });
+    y += h + 14;
   }
-  for (let step = 0; step < 140; step++) {
-    for (const n of nodes) {
-      n.dx = -n.x * .014;
-      n.dy = -n.y * .018;
-    }
-    for (const {a, b} of edges) {
-      push(a, b, a.r + b.r + 124, .14);
-      // 선 가운데의 글자 자리도 비운다.
-      const mid = {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dx: 0, dy: 0};
-      for (const n of nodes) {
-        if (n !== a && n !== b && Math.hypot(mid.x - n.x, mid.y - n.y) < n.r + 62)
-          push(mid, n, n.r + 62, .21);
+  for (const kind of ["Material", "Tool"]) {
+    const column = [];
+    for (const n of items.filter(n => n.kind === kind)) {
+      const near = links.filter(e => e.b === n && e.a.kind === "Job").map(e => e.a.y);
+      if (!near.length) {
+        n.r = 32;
+        unused.push(n);
+        continue;
       }
-      a.dx += mid.dx / 2;
-      b.dx += mid.dx / 2;
-      a.dy += mid.dy / 2;
-      b.dy += mid.dy / 2;
+      n.x = x[kind === "Tool" ? 2 : 0];
+      n.y = mean(near);
+      column.push(n);
     }
-    nodes.forEach((a, i) => {
-      for (let j = 0; j < i; j++) {
-        const b = nodes[j], gap = a.r + b.r + 88;
-        if (Math.hypot(a.x - b.x, a.y - b.y) < gap) push(a, b, gap, .32);
-      }
+    let last = 22;
+    for (const n of column.sort((a, b) => a.y - b.y)) {
+      last = n.y = Math.max(n.y, last + step);
+      y = Math.max(y, last + 64);
+    }
+  }
+  const w = x[2] + x[0], columns = Math.floor(w/(aliases ? 252 : 82)) || 1;
+  if (unused.length) {
+    const gap = aliases ? 144 : 82;
+    unused.forEach((n, i) => {
+      n.x = (i % columns+.5)*w/columns + (aliases ? -65 : 0);
+      n.y = y + gap/2 + 36 + Math.floor(i/columns)*gap;
     });
-    for (const n of fresh) {
-      n.x += n.dx;
-      n.y += n.dy;
-    }
+    zones.push({text: "아직 쓰는 작업 없음", x: 0, y, w, h: 48 + gap*Math.ceil(unused.length/columns)});
   }
-  const placed = nodes.filter(n => !fresh.includes(n));
-  for (const n of fresh) {
-    const {x, y} = n;
-    for (let i = 1; overlaps(n, placed); i++) {
-      n.x = x + 20 * Math.sqrt(i) * Math.cos(i * 2.4);
-      n.y = y + 20 * Math.sqrt(i) * Math.sin(i * 2.4);
-    }
-    placed.push(n);
+  if (!aliases) return;
+  const placed = items.filter(n => n.x != null);
+  for (const n of [...placed]) {
+    const list = links.filter(e => e.rel === "REFERS_TO" && e.b === n && e.a.x == null).map(e => e.a);
+    const dir = n.kind === "Material" && n.r > 32 ? -1 : 1;
+    list.forEach((a, i) => {
+      a.r = 24;
+      a.x = n.x + dir*(92 + 68*Math.floor(i/2));
+      a.y = n.y + (i % 2 ? 34 : -34);
+      while (overlaps(a, placed)) a.x += dir*68;
+      placed.push(a);
+    });
   }
 }
 
-function overlaps(n, nodes) {
-  return nodes.some(p => p !== n && Math.hypot(n.x - p.x, n.y - p.y) < n.r + p.r + 28);
+function structure(items) {
+  const rows = [["Alias", "Material", "Job", "Action"], ["Snapshot", "Tool"], ["Place", "Hook", "Hole", "Rack"]];
+  for (const n of items) {
+    if (!rows.some(row => row.includes(n.kind))) rows[1].push(n.kind);
+    n.r = 43 + Math.min(30, 4*Math.log2(n.count || 1));
+  }
+  rows.forEach((row, i) => {
+    row.forEach((kind, j) => {
+      const n = items.find(p => p.kind === kind);
+      if (n) { n.x = (j - (i ? 1 : 1.5))*284; n.y = i*286; }
+    });
+  });
 }
 
-// 양 끝을 원 둘레에서 자르고, 이름 자리가 비는 쪽으로 선을 휜다.
-function route({a, b, bend, width}, boxes) {
+function layout(mode, all, off = new Set(mode === "knowledge" ? ["Alias"] : []),
+                pins = new Map(), narrow = false) {
+  const items = Object.entries(all.nodes).map(([id, n]) => ({id, ...n, r: 40}));
+  const byId = new Map(items.map(n => [n.id, n]));
+  const links = all.links.map(e => ({...e, a: byId.get(e.src), b: byId.get(e.dst)})).filter(e => e.a && e.b);
+  const zones = [];
+  if (mode === "now") current(items, links, zones, narrow);
+  if (mode === "knowledge") knowledge(items, links, zones, off, narrow);
+  if (mode === "structure") structure(items);
+  const nodes = items.filter(n => n.x != null && !off.has(n.kind));
+  for (const n of nodes) {
+    const pin = pins.get(n.id);
+    if (pin && pin.location === n.location && !overlaps({...n, ...pin}, nodes.filter(p => p !== n)))
+      Object.assign(n, pin);
+  }
+  const edges = [];
+  for (const e of links) {
+    if (!nodes.includes(e.a) || !nodes.includes(e.b)) continue;
+    e.text = "";
+    if (mode === "now") {
+      if (e.rel === "CAN_HANG_ON") continue;
+      if (e.home && !e.a.home) e.text = "✓";
+      if (e.rel === "HOME" && links.some(l => l.home && l.a === e.a && l.b === e.b)) continue;
+    } else if (mode === "knowledge") {
+      if (e.rel === "MATERIAL") [e.a, e.b] = [e.b, e.a];
+      for (const k of ["present", "absent"]) {
+        const tool = e.props?.[k];
+        if (tool) e.text += (byId.get("Tool/"+tool)?.title ?? (tool === "ruler" ? "쇠자" : tool)) +
+          (k === "present" ? " 있음" : " 없음");
+      }
+    } else e.text = names[e.rel] ?? e.rel;
+    edges.push(e);
+  }
+  for (const e of edges) {
+    const pair = edges.filter(p => p.a === e.a && p.b === e.b || p.a === e.b && p.b === e.a);
+    if (mode === "knowledge" && e.text) {
+      const group = edges.filter(p => p.a === e.a && p.text).sort((p, q) => p.b.y - q.b.y);
+      e.offset = (group.indexOf(e) - (group.length - 1)/2)*42;
+    }
+    e.bend = (pair.indexOf(e) - (pair.length - 1)/2)*(e.a.id < e.b.id ? 74 : -74);
+  }
+  return {nodes, edges, zones: zones.filter(z => !off.has(byId.get(z.id)?.kind))};
+}
+
+function clearOf(p, a, b) {
+  const r = p.r + 4;
+  if (p.x + r < Math.min(a.x, b.x) || p.x - r > Math.max(a.x, b.x) ||
+      p.y + r < Math.min(a.y, b.y) || p.y - r > Math.max(a.y, b.y)) return true;
+  const x = b.x - a.x, y = b.y - a.y;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x)*x + (p.y - a.y)*y)/(x*x + y*y || 1)));
+  return (p.x - a.x - t*x)**2 + (p.y - a.y - t*y)**2 >= r*r;
+}
+
+// 직선이 막히면 원 둘레의 점 중 서로 보이는 점을 거쳐 최단 경로를 찾는다.
+function detour(a, b, obstacles) {
+  const clear = (u, v) => obstacles.every(p => clearOf(p, u, v));
+  if (clear(a, b)) return [a, b];
+  const points = [b];
+  for (const p of obstacles) for (let i = 0; i < 12; i++) {
+    const angle = Math.PI*i/6, r = p.r + 8;
+    points.push({x: p.x + r*Math.cos(angle), y: p.y + r*Math.sin(angle)});
+  }
+  const costs = new Map([[a, 0]]), prev = new Map();
+  let u = a;
+  while (u !== b) {
+    let next, best = Infinity;
+    for (const v of points) {
+      const cost = costs.get(u) + Math.hypot(u.x - v.x, u.y - v.y);
+      if (cost < (costs.get(v) ?? Infinity) && clear(u, v)) {
+        costs.set(v, cost);
+        prev.set(v, u);
+      }
+      const score = costs.get(v) + Math.hypot(v.x - b.x, v.y - b.y);
+      if (score < best) { best = score; next = v; }
+    }
+    if (!next) return [];
+    points.splice(points.indexOf(next), 1);
+    u = next;
+  }
+  const path = [b];
+  while (path[0] !== a) path.unshift(prev.get(path[0]));
+  return path;
+}
+
+function route({a, b, bend = 0, offset}, nodes, mode) {
+  const others = nodes.filter(n => n !== a && n !== b);
+  // 두 줄 사이가 비어 있으면 그 안에서만 휜다.
+  const start = a.x + a.r + 3, end = b.x - b.r - 3;
+  if (mode === "now" && start < end && others.every(n =>
+      n.x + n.r + 3 <= start || n.x - n.r - 3 >= end ||
+      n.y + n.r + 3 < Math.min(a.y, b.y) || n.y - n.r - 3 > Math.max(a.y, b.y)))
+    return [{x: start, y: a.y, curve: true}, {x: end, y: b.y}];
   const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
-  function rim(n, x, y) {
-    const k = (n.r + 3) / Math.hypot(x - n.x, y - n.y);
-    return [n.x + (x - n.x) * k, n.y + (y - n.y) * k];
+  let points;
+  if (a === b) {
+    for (let i = 0; i < 16; i++) {
+      const angle = i*Math.PI/8, r = a.r + 78;
+      const loop = [a, ...[-.52, 0, .52].map(t => ({
+        x: a.x + r*Math.cos(angle + t), y: a.y + r*Math.sin(angle + t)
+      })), a];
+      if (loop.slice(1).every((p, j) => others.every(n => clearOf(n, loop[j], p)))) {
+        points = loop;
+        break;
+      }
+    }
+  } else if (offset != null && dx >= 210) {
+    const start = {x: a.x + 52, y: a.y + offset}, end = {x: a.x + 138, y: start.y};
+    const line = [a, start, end, b];
+    if (line.slice(1).every((p, i) => others.every(n => clearOf(n, line[i], p)))) points = line;
+  } else if (bend) {
+    const mid = {x: (a.x + b.x)/2 - dy/d*bend, y: (a.y + b.y)/2 + dx/d*bend};
+    if (nodes.every(n => Math.hypot(mid.x - n.x, mid.y - n.y) >= n.r + 6)) {
+      const first = detour(a, mid, others), last = detour(mid, b, others);
+      if (first.length && last.length) points = first.concat(last.slice(1));
+    }
   }
-  function free(x, y) {
-    const box = {x, y, w: width / 2 + 6, h: 14};
-    if (boxes.some(p => {
-      const dx = Math.abs(x - p.x) - box.w, dy = Math.abs(y - p.y) - box.h;
-      return p.r ? Math.hypot(Math.max(0, dx), Math.max(0, dy)) < p.r : dx < p.w && dy < p.h;
-    })) return false;
-    boxes.push(box);
-    return true;
+  if (!points) points = a === b ? [] : detour(a, b, others);
+  function rim(n, p) {
+    const k = (n.r + 3)/Math.hypot(p.x - n.x, p.y - n.y);
+    return {x: n.x + (p.x - n.x)*k, y: n.y + (p.y - n.y)*k};
   }
-  for (let i = 0; ; i++) {
-    const offset = bend + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 68;
-    const cx = (a.x + b.x) / 2 - dy / d * offset, cy = (a.y + b.y) / 2 + dx / d * offset;
+  if (points.length) {
+    points[0] = rim(a, points[1]);
+    points[points.length - 1] = rim(b, points.at(-2));
+  }
+  return points;
+}
 
-    if (a === b) {
-      const h = a.r + 76 + i * 38, w = a.r + 44;
-      const [sx, sy] = rim(a, a.x - w, a.y - h);
-      const path = `M${sx} ${sy} C${a.x-w} ${a.y-h} ${a.x+w} ${a.y-h} ${2*a.x-sx} ${sy}`;
-      const y = (sy + 3 * (a.y - h)) / 4;
-      if (free(a.x, y)) return {path, x: a.x, y};
-    } else {
-      const [sx, sy] = rim(a, cx, cy), [tx, ty] = rim(b, cx, cy);
-      const path = `M${sx} ${sy} Q${cx} ${cy} ${tx} ${ty}`;
-      for (const t of [.5, .4, .6, .32, .68]) {
-        const k = 1 - t;
-        const x = k*k*sx + 2*k*t*cx + t*t*tx, y = k*k*sy + 2*k*t*cy + t*t*ty;
-        if (free(x, y)) return {path, x, y};
+function pathData(e, nodes, mode) {
+  const {points} = e;
+  if (!points.length) return "";
+  const xy = p => p.x + " " + p.y;
+  if (mode === "knowledge") return "M" + points.map(xy).join(" L");
+  if (points[0].curve) {
+    const [p, q] = points, mid = (p.x + q.x)/2;
+    return `M${xy(p)} C${mid} ${p.y} ${mid} ${q.y} ${xy(q)}`;
+  }
+
+  // 우회하는 선은 모서리를 깎아도 다른 원에 닿지 않는 만큼만 둥글린다.
+  let d = "M" + xy(points[0]);
+  for (let i = 1; i < points.length - 1; i++) {
+    const p = points[i];
+    function toward(q, length) {
+      const k = Math.min(.5, length / Math.hypot(q.x - p.x, q.y - p.y));
+      return {x: p.x + (q.x - p.x)*k, y: p.y + (q.y - p.y)*k};
+    }
+    let length = 60, u, v;
+    do {
+      u = toward(points[i-1], length);
+      v = toward(points[i+1], length);
+      length /= 2;
+    } while (length > 1 && nodes.some(n => !clearOf(n, u, v)));
+    d += " L" + xy(u) + " Q" + xy(p) + " " + xy(v);
+  }
+  return d + " L" + xy(points.at(-1));
+}
+
+function labelPosition(points, width, boxes) {
+  const segments = points.slice(1).map((p, i) => ({p, q: points[i], length: Math.hypot(p.x - points[i].x, p.y - points[i].y)}));
+  segments.sort((a, b) => b.length - a.length);
+  const w = width/2 + 7, h = 14;
+  for (let i = 0; ; i++) {
+    const offset = (i % 2 ? 1 : -1)*Math.ceil(i/2)*16;
+    for (const {p, q} of segments) for (const t of [.5, .32, .68, .2, .8]) {
+      const x = p.x + (q.x - p.x)*t, y = p.y + (q.y - p.y)*t + offset;
+      if (boxes.every(b => Math.abs(x - b.x) >= w + b.w || Math.abs(y - b.y) >= h + b.h)) {
+        boxes.push({x, y, w, h});
+        return {x, y};
       }
     }
   }
 }
 
-let data, mode = "now", view, graph, world, detail, nodes, edges, boxes;
+let data, mode = "now", view, graph, world, detail, nodes, edges, boxes, zones;
 const views = {};
 
 function add(parent, tag, text, style) {
@@ -158,12 +388,31 @@ function inspect() {
   const {chosen} = view, all = data[mode], n = all.nodes[chosen];
   detail.replaceChildren();
   for (const p of nodes) p.el.setAttribute("aria-pressed", p.id === chosen);
+  const rack = nodes.find(p => p.id === chosen && p.hooks != null);
+  if (rack) {
+    add(detail, "p", "후크 " + rack.hooks + "개");
+    highlight();
+    return;
+  }
   if (n) {
     const head = add(detail, "h2", title(n));
-    head.style.setProperty("--color", colors[n.kind]);
+    head.style.setProperty("--color", colors[n.kind] ?? "#b4cabd");
     add(detail, "small", n.kind + (n.count == null ? "" : " · " + n.count + "개"));
+    const aliases = mode !== "knowledge" ? [] : all.links.filter(e => e.rel === "REFERS_TO" && e.dst === chosen);
+    if (aliases.length) add(detail, "p", "이렇게 불러도 됩니다: " +
+      aliases.map(e => title(all.nodes[e.src])).join(", "));
     properties(n);
-    const related = all.links.filter(e => e.src === chosen || e.dst === chosen);
+    const related = all.links.filter(e => (e.src === chosen || e.dst === chosen) && all.nodes[e.src] && all.nodes[e.dst]);
+    if (mode === "now" && n.kind === "Tool") {
+      const pairs = new Map();
+      for (const e of related.filter(e => e.rel === "CAN_HANG_ON")) {
+        const key = e.props.pair ?? e.dst;
+        if (!pairs.has(key)) pairs.set(key, []);
+        pairs.get(key).push(all.nodes[e.dst].props.no);
+      }
+      if (pairs.size) add(detail, "p", "걸 수 있는 후크 · " +
+        [...pairs.values()].map(group => group.join(" + ")+"번").join(", "));
+    }
     add(detail, "h3", "이어진 관계 " + related.length + (mode === "structure" ? "종" : "개"));
     for (const e of related) {
       const other = e.src === chosen ? e.dst : e.src;
@@ -172,7 +421,7 @@ function inspect() {
       add(row, "b", title(all.nodes[other]));
       add(row, "small", e.rel + (e.count == null ? "" : " · " + e.count + "개"));
       row.onclick = () => {
-        const hidden = view.off.delete(all.nodes[other].kind);
+        const hidden = all.nodes[other].kind !== "Alias" && view.off.delete(all.nodes[other].kind);
         view.chosen = other;
         if (hidden) draw(true);
         else inspect();
@@ -181,6 +430,7 @@ function inspect() {
       properties(e);
     }
   } else add(detail, "p", "항목을 누르면 속성과 관계를 볼 수 있어요.");
+  highlight();
   if (mode === "now") add(detail, "small", "인출할 때 계산하는 가림은 빼고 DB에 기록된 가림만 보여 줍니다.");
   if (all.rules?.length) {
     add(detail, "h3", "소재별 공구 선택");
@@ -194,32 +444,60 @@ function inspect() {
 }
 
 function highlight(n) {
-  const near = new Set([n]);
-  for (const {a, b, line, label} of edges) {
-    const dim = !!n && a !== n && b !== n;
-    line.classList.toggle("dim", dim);
-    label.classList.toggle("dim", dim);
-    if (!dim) near.add(a).add(b);
+  const id = n?.id ?? view.chosen;
+  const near = new Set([id]), jobs = new Set();
+  const links = data[mode].links;
+  if (mode === "knowledge") {
+    for (const e of links)
+      if (e.dst === id && data.knowledge.nodes[e.src]?.kind === "Job") jobs.add(e.src);
   }
-  for (const p of nodes) p.el.classList.toggle("dim", !!n && !near.has(p));
+  for (const e of edges) {
+    const lit = e.a.id === id || e.b.id === id || jobs.has(e.src);
+    if (lit) near.add(e.a.id).add(e.b.id);
+    e.line.classList.toggle("dim", !!id && !lit && mode !== "now");
+    e.label?.classList.toggle("dim", !!id && !lit && mode !== "now");
+  }
+  const choices = mode !== "now" ? [] : links.filter(e => e.rel === "CAN_HANG_ON" && e.src === view.chosen);
+  for (const p of nodes) {
+    p.el.classList.toggle("dim", !!id && !near.has(p.id) && mode !== "now");
+    if (!p.badge) continue;
+    const options = choices.filter(e => e.dst === p.id);
+    p.el.classList.toggle("possible", !!options.length);
+    const partners = choices.filter(e => e.dst !== p.id && e.props.pair &&
+      options.some(o => o.props.pair === e.props.pair));
+    p.badge.textContent = partners.map(e => "+" + data.now.nodes[e.dst].props.no).join(" ");
+  }
 }
 
 function circle(n) {
   const el = n.el = add(world, "g", null, "node");
   el.setAttribute("role", "button");
   el.setAttribute("tabindex", "0");
-  el.style.setProperty("--color", colors[n.kind]);
+  el.style.setProperty("--color", colors[n.kind] ?? "#b4cabd");
   add(el, "title", title(n) + " · " + (names[n.kind] ?? n.kind));
   add(el, "circle").setAttribute("r", n.r);
-  const lines = n.count != null ? [title(n), n.count + "개"] :
-    title(n).length > 4 ? title(n).match(/.{1,4}(?: |$)|.{1,4}/gu) : [title(n)];
-  const size = Math.min(17, n.r * 1.42 / Math.max(lines.length * 1.2, ...lines.map(s => s.trim().length)));
+  if (mode === "now" && n.kind === "Hook") {
+    el.classList.toggle("empty", n.empty);
+    el.classList.toggle("unchecked", n.unchecked);
+    n.badge = add(el, "text", "", "badge");
+    n.badge.setAttribute("y", -43);
+  }
+  const lines = n.badge ? [n.props.no + "번", "후크"] : n.count != null ? [title(n), n.count + "개"] :
+    title(n).match(/.{1,4}(?: |$)|.{1,4}/gu) ?? [""];
+  if (n.order) lines.push(n.order);
+  if (n.missing) add(el, "text", "위치 모름", "missing").setAttribute("y", 50);
+  if (n.home) {
+    const mark = add(el, "text", "✓", "badge");
+    mark.setAttribute("x", 28);
+    mark.setAttribute("y", -28);
+  }
+  const size = Math.min(18, n.r * (mode === "now" && lines.length === 1 ? 1.65 : 1.42) / Math.max(lines.length * 1.2, ...lines.map(s => s.trim().length)));
   lines.forEach((s, i) => {
     const t = add(el, "text", s.trim());
     t.setAttribute("y", (i - (lines.length - 1) / 2) * size * 1.2);
     t.style.fontSize = size + "px";
   });
-  el.onpointerenter = () => highlight(n);
+  el.onpointerenter = () => { if (!view.chosen) highlight(n); };
   el.onpointerleave = () => highlight();
   el.onfocus = () => highlight(n);
   el.onblur = () => highlight();
@@ -232,96 +510,124 @@ function circle(n) {
 }
 
 function select(n) {
-  view.chosen = n.id;
+  view.chosen = n?.id;
   inspect();
   detail.scrollTop = 0;
 }
 
-function paint() {
-  boxes = nodes.map(n => ({x: n.x, y: n.y, r: n.r + 6, w: n.r + 6, h: n.r + 6}));
+function paint(moved) {
+  boxes = nodes.map(n => ({x: n.x, y: n.y, w: n.r + 6, h: n.r + 6}));
   for (const n of nodes) n.el.setAttribute("transform", `translate(${n.x} ${n.y})`);
-  for (const edge of edges) {
-    const {path, x, y} = route(edge, boxes);
-    edge.line.setAttribute("d", path);
-    edge.label.setAttribute("transform", `translate(${x} ${y})`);
+  for (const z of zones) boxes.push({x: z.x + (z.w||0)/2, y: z.y + (z.h||0)/2, w: z.w/2||32, h: z.h/2||16});
+  const occupied = boxes.slice(0, nodes.length);
+  for (const z of zones) occupied.push({x: z.w ? z.x + z.w/2 : z.x, y: z.y + (z.w ? 22 : 0), w: 54, h: 16});
+  for (const e of edges) {
+    // 지금 상태는 두 줄 사이의 곡선도 다시 확인한다.
+    if (!moved || mode === "now" || e.a === moved || e.b === moved ||
+        e.points.some((p, i) => i && !clearOf(moved, e.points[i - 1], p))) {
+      e.points = route(e, nodes, mode);
+      e.line.setAttribute("d", pathData(e, nodes, mode));
+    }
+    const points = e.points;
+    for (const {x, y} of points) boxes.push({x, y, w: 4, h: 4});
+    if (e.label && points.length) {
+      const line = e.offset != null && points.length === 4 ? points.slice(1, 3) : points;
+      const {x, y} = labelPosition(line, e.width, occupied);
+      boxes.push(occupied.at(-1));
+      e.label.setAttribute("transform", `translate(${x} ${y})`);
+    }
   }
-  for (const n of nodes) view.positions.set(n.id, {x: n.x, y: n.y});
 }
 
 function transform() {
   world.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.zoom})`);
 }
 
-function fit() {
+function fit(whole = false) {
   if (!boxes?.length || !graph.clientWidth) return;
   const left = Math.min(...boxes.map(p => p.x - p.w)), top = Math.min(...boxes.map(p => p.y - p.h));
   const w = Math.max(...boxes.map(p => p.x + p.w)) - left, h = Math.max(...boxes.map(p => p.y + p.h)) - top;
   view.zoom = Math.max(.05, Math.min(1.45, (graph.clientWidth - 36) / w, (graph.clientHeight - 72) / h));
   view.x = (graph.clientWidth - w * view.zoom) / 2 - left * view.zoom;
   view.y = (graph.clientHeight - h * view.zoom) / 2 - top * view.zoom - 16;
+  const mobile = matchMedia("(max-width: 760px)").matches;
+  if (!whole && (mobile || mode === "now" && view.zoom < .55)) {
+    view.zoom = Math.max(view.zoom, mobile ? (mode === "now" ? 1 : .92) : .55);
+    const tool = mode === "structure" && nodes.find(n => n.kind === "Tool");
+    view.x = graph.clientWidth/2 - (tool ? tool.x : left + w/2)*view.zoom;
+    view.y = 12 - top*view.zoom;
+  }
   transform();
+}
+
+function zone(z) {
+  const el = add(world, "g", null, "zone");
+  if (z.w) {
+    const rect = add(el, "rect");
+    for (const [key, val] of Object.entries({x: z.x, y: z.y, width: z.w, height: z.h, rx: 24}))
+      rect.setAttribute(key, val);
+    if (z.kind) rect.style.fill = "#f3edff";
+  }
+  const text = add(el, "text", z.text);
+  text.setAttribute("transform",`translate(${z.x+(z.w||0)/2} ${z.y+(z.w ? 22 : 0)})`);
+  if (z.id) {
+    text.setAttribute("role", "button");
+    text.setAttribute("tabindex", "0");
+    text.onclick = () => select(z);
+    text.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(z); }
+    };
+  }
 }
 
 function draw(refit = false) {
   const focused = nodes?.find(n => n.el === document.activeElement)?.id;
-  const all = data[mode] ?? {nodes: {}, links: []};
-  $("#empty").textContent = data[mode] ? "보이는 항목이 없습니다." : "화면 서버에서 아직 지식 자료를 보내지 않습니다.";
-  view = views[mode] ??= {off: new Set(mode === "knowledge" ? ["Alias"] : []), positions: new Map()};
-  const filters = $("#filters"), counts = new Map(), linked = new Set(all.links.flatMap(e => [e.src, e.dst]));
+  const all = data[mode];
+  view = views[mode] ??= {off: new Set(mode === "knowledge" ? ["Alias"] : []), pins: new Map()};
+  const filters = $("#filters"), counts = new Map();
   filters.replaceChildren();
   world.replaceChildren();
+  $("#legend").hidden = mode !== "now";
   for (const tab of $("nav").children) tab.setAttribute("aria-pressed", tab.id === mode);
   for (const n of Object.values(all.nodes)) counts.set(n.kind, (counts.get(n.kind) ?? 0) + (n.count ?? 1));
-  function toggle(kind, label) {
-    const button = add(filters, "button", label);
-    if (kind !== "loose") button.style.setProperty("--color", colors[kind]);
+  if (mode === "now" && !counts.has("Rack")) counts.set("Rack", 1);
+  for (const [kind, count] of counts) {
+    const button = add(filters, "button", (names[kind] ?? kind) + " " + count);
+    button.style.setProperty("--color", colors[kind] ?? "#b4cabd");
     button.setAttribute("aria-pressed", !view.off.has(kind));
     button.onclick = () => {
       if (!view.off.delete(kind)) view.off.add(kind);
+      if (view.off.has(all.nodes[view.chosen]?.kind)) view.chosen = null;
       draw(true);
+      [...filters.children][[...counts.keys()].indexOf(kind)].focus();
     };
   }
-  for (const [kind, count] of counts) toggle(kind, (names[kind] ?? kind) + " " + count);
-  const loose = id => mode === "now" && all.nodes[id].kind === "Tool" && !linked.has(id);
-  const ids = Object.keys(all.nodes), alone = ids.filter(loose).length;
-  if (alone) toggle("loose", "연결 없는 공구 " + alone);
-  nodes = [];
-  for (const id of ids) {
-    const n = all.nodes[id];
-    if (view.off.has(n.kind) || (loose(id) && view.off.has("loose"))) continue;
-    const r = n.count == null ? 43 : 43 + Math.min(32, 4 * Math.log2(n.count));
-    const p = {id, ...n, r, ...view.positions.get(id)};
-    if (overlaps(p, nodes)) p.x = null;
-    nodes.push(p);
-  }
-  const byId = new Map(nodes.map(n => [n.id, n]));
-  edges = all.links.filter(e => byId.has(e.src) && byId.has(e.dst)).map(e => ({
-    a: byId.get(e.src), b: byId.get(e.dst), rel: e.rel, line: add(world, "path", null, "edge"),
-  }));
-  for (const e of edges) {
-    const pair = edges.filter(p => p.a === e.a && p.b === e.b || p.a === e.b && p.b === e.a);
-    e.bend = (pair.indexOf(e) - (pair.length - 1) / 2) * (e.a.id < e.b.id ? 108 : -108);
-    e.label = add(world, "text", names[e.rel] ?? e.rel, "label");
+  const narrow = matchMedia("(max-width: 760px)").matches;
+  ({nodes, edges, zones} = layout(mode, all, view.off, view.pins, narrow));
+  for (const z of zones) zone(z);
+  for (const e of edges) e.line = add(world, "path", null, "edge" + (mode === "now" ? " " + e.rel : ""));
+  for (const e of edges) if (e.text) {
+    e.label = add(world, "text", e.text, "label");
     e.width = e.label.getComputedTextLength();
   }
-  const fresh = nodes.filter(n => n.x == null);
-  layout(nodes, edges);
+  if (!all.nodes[view.chosen] && !nodes.some(n => n.id === view.chosen)) view.chosen = null;
   for (const n of nodes) circle(n);
   paint();
   $("#empty").hidden = !!nodes.length;
   if (!view.zoom || refit) fit();
   else transform();
-  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    for (const n of fresh) {
-      n.el.animate([{transform: `translate(${n.x * .91}px, ${n.y * .91}px) scale(.65)`, opacity: 0},
-                    {transform: `translate(${n.x}px, ${n.y}px) scale(1)`, opacity: 1}],
-                   {duration: 460, easing: "ease-out"});
+  for (const n of nodes) {
+    const old = view.last?.get(n.id);
+    if (old && old.location !== n.location) {
+      view.pins.delete(n.id);
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        n.el.animate([old, n].map(p => ({transform:`translate(${p.x}px, ${p.y}px)`})),
+                     {duration: 460, easing: "ease-out"});
     }
   }
-  if (!byId.has(view.chosen)) view.chosen = edges[0]?.a.id ?? nodes[0]?.id;
-  if (focused) byId.get(focused)?.el.focus({preventScroll: true});
-  if (data[mode]) inspect();
-  else detail.replaceChildren();
+  view.last = new Map(nodes.map(n => [n.id, n]));
+  nodes.find(n => n.id === focused)?.el.focus({preventScroll: true});
+  inspect();
 }
 
 function gestures() {
@@ -348,7 +654,7 @@ function gestures() {
     zoom(point(e), point(e), Math.exp(-e.deltaY * (e.deltaMode ? .04 : .0015)));
   };
   graph.onpointerdown = e => {
-    if (e.button !== 0 || !nodes?.length) return;
+    if (e.button !== 0 || !nodes?.length || e.target.closest(".zone text[role]")) return;
     graph.setPointerCapture(e.pointerId);
     start = point(e);
     pointers.set(e.pointerId, start);
@@ -368,11 +674,13 @@ function gestures() {
     target.x = origin.x + (at.x - start.x) / view.zoom;
     target.y = origin.y + (at.y - start.y) / view.zoom;
     if (overlaps(target, nodes)) Object.assign(target, {x, y});
-    paint();
+    view.pins.set(target.id, {x: target.x, y: target.y, location: target.location});
+    paint(target);
   };
   graph.onpointerup = graph.onlostpointercapture = graph.onpointercancel = e => {
     if (!pointers.delete(e.pointerId)) return;
-    if (e.type === "pointerup" && !moved && target) select(target);
+    if (moved && target) paint();
+    if (e.type === "pointerup" && !moved) select(target);
     target = null;
   };
   return pointers;
@@ -411,16 +719,17 @@ async function refresh() {
   }
 }
 
-if (typeof document === "undefined") module.exports = {layout, overlaps, route};
+if (typeof document === "undefined") module.exports = {layout, route, pathData, labelPosition};
 else {
   graph = $("#graph");
   world = $("#world");
   detail = $("aside");
   active = gestures();
-  $("#fit").onclick = fit;
-  window.addEventListener("resize", fit);
+  $("#fit").onclick = () => { view.pins.clear(); view.last = undefined; draw(); fit(true); };
+  matchMedia("(max-width: 760px)").onchange = () => { if (data) draw(true); };
+  window.addEventListener("resize", () => fit());
   for (const tab of $("nav").children) tab.onclick = () => {
-    if (!data) return;
+    if (!data || mode === tab.id) return;
     mode = tab.id;
     draw();
     detail.scrollTop = 0;

@@ -24,7 +24,8 @@ class FakeGraph:
             [["hammer", "HANGS_ON", "Hook", "h", {"by": "스캔", "seen_at": 10, "how": None}],
              ["hammer", "HOME", "Hook", "h", {"set_at": 1}],
              ["wrench", "BLOCKS", "Tool", "hammer", {"how": "front"}],
-             ["wrench", "LIES_ON", "Place", "table", {}]],
+             ["wrench", "LIES_ON", "Place", "table", {}],
+             ["hammer", "CAN_HANG_ON", "Hook", "h", {"pair": "h+k", "margin": 2.5}]],
             [["Hole", 400, [["id", "row"], ["row", "xyz"]]], ["Job", 2, [["name"]]], ["Tool", 3, [["name"]]]],
             [["Job", "NEEDS", "Tool", 2, [["present"], ["absent"]]]],
             [["자르기", "종이", "cutter", "ruler", None], ["자르기", "종이", "scissors", None, "ruler"]],
@@ -69,6 +70,8 @@ def test_read():
     assert now["nodes"]["Hook/h"]["props"]["checked_at"] == 10
     assert now["links"][0]["props"] == {"by": "스캔", "seen_at": 10}
     assert now["links"][2]["dst"] == "Tool/hammer"
+    assert "CAN_HANG_ON" in graph.LINKS and ".pair" in graph.LINKS and ".margin" in graph.LINKS
+    assert now["links"][-1]["props"] == {"pair": "h+k", "margin": 2.5}
     assert all(link[k] in now["nodes"] for link in now["links"] for k in ("src", "dst"))
     assert structure["nodes"]["Hole"] == {"kind": "Hole", "count": 400, "keys": ["id", "row", "xyz"]}
     assert structure["links"][0]["keys"] == ["absent", "present"]
@@ -96,29 +99,180 @@ def test_knowledge():
     assert "r{.present, .absent}" in graph.EDGES
 
 
-def test_layout():
-    script = Path(get("/db").path).with_name("db.js")
-    subprocess.run(["node", "--check", script], check=True)
+SCRIPT = Path(graph.__file__).parents[1] / "static" / "db.js"
+
+
+def test_script():
+    subprocess.run(["node", "--check", SCRIPT], check=True)
+
+
+def check_layout(case):
     subprocess.run(["node", "-e", """
         const assert = require("node:assert/strict");
-        const {layout, route} = require(process.argv[1]);
-        const nodes = Array.from({length: 72}, (_, i) => ({r: i % 6 ? 43 : 75}));
-        const edges = nodes.slice(1).map((b, i) => ({a: nodes[Math.floor(i / 4)], b}));
-        layout(nodes, edges);
-        const before = nodes.map(n => [n.x, n.y]);
-        nodes.push({r: 43});
-        layout(nodes, edges);
-        assert.deepEqual(nodes.slice(0, -1).map(n => [n.x, n.y]), before);
-        for (const a of nodes) for (const b of nodes)
-          if (a !== b) assert(Math.hypot(a.x - b.x, a.y - b.y) >= a.r + b.r);
-        const boxes = nodes.map(n => ({x: n.x, y: n.y, r: n.r}));
-        const paths = [-54, 54].map(bend => route({...edges[0], bend, width: 80}, boxes).path);
-        assert.notEqual(paths[0], paths[1]);
-        route({a: nodes[0], b: nodes[0], bend: 0, width: 60}, boxes);
-        for (const a of boxes.slice(nodes.length)) for (const b of boxes)
-          if (a !== b) {
-            const x = Math.abs(a.x-b.x) - a.w, y = Math.abs(a.y-b.y) - a.h;
-            if (b.r) assert(Math.hypot(Math.max(0, x), Math.max(0, y)) >= b.r);
-            else assert(x >= b.w || y >= b.h);
+        const {layout, route, pathData, labelPosition} = require(process.argv[1]);
+        const nodes = {}, links = [];
+        const add = (id,kind,props={},count) => nodes[id] = {kind,title:id,props,count};
+        const link = (src,rel,dst,props={}) => links.push({src,rel,dst,props});
+        function check(mode="now",off,pins,narrow) {
+          const all = {nodes,links};
+          const before = JSON.stringify(all);
+          const result = layout(mode,all,off,pins,narrow);
+          assert.equal(JSON.stringify(all),before);
+          const list = result.nodes;
+          for (const a of list) for (const b of list) {
+            if (a === b) continue;
+            assert(Math.hypot(a.x-b.x,a.y-b.y) >= a.r+b.r, a.id+" / "+b.id);
+            if (mode === "now" && a.kind === "Hook" && b.kind === "Hook") {
+              assert.equal(a.x,b.x);
+              assert.equal(Math.sign(a.y-b.y), Math.sign(a.props.no-b.props.no));
+            }
           }
-    """, script], check=True, timeout=10)
+          const boxes = list.map(n => ({x:n.x,y:n.y,w:n.r,h:n.r}));
+          for (const e of result.edges) {
+            e.points = route(e,list,mode);
+            const path = pathData(e,list,mode);
+            if (mode==="now" && !pins && e.rel==="ON") assert(path.includes("C"));
+            if (mode==="structure" && e.points.length>2) assert(path.includes("Q"));
+            const line = [];
+            // SVG에 그린 베지에 곡선을 따라 원과의 거리를 잰다.
+            for (const part of path.match(/[MLQC][^MLQC]+/g)) {
+              const coords = part.slice(1).trim().split(" ").map(Number);
+              const points = [line.at(-1)];
+              for (let i=0; i<coords.length; i+=2) points.push({x:coords[i],y:coords[i+1]});
+              if (points.length === 2) line.push(points[1]);
+              else for (let j=1; j<=100; j++) {
+                const t = j/100;
+                let q = points;
+                while (q.length>1) q = q.slice(1).map((p,i)=>({
+                  x:q[i].x*(1-t)+p.x*t, y:q[i].y*(1-t)+p.y*t
+                }));
+                line.push(q[0]);
+              }
+            }
+            assert(line.length >= 2);
+            if (e.text) {
+              labelPosition(e.points, e.text.length*14, boxes);
+              const a = boxes.at(-1);
+              for (const b of boxes.slice(0,-1))
+                assert(Math.abs(a.x-b.x)>=a.w+b.w || Math.abs(a.y-b.y)>=a.h+b.h);
+            }
+            for (const p of list) if (p !== e.a && p !== e.b) {
+              for (let i=1; i<line.length; i++) {
+                const a=line[i-1], b=line[i], x=b.x-a.x, y=b.y-a.y;
+                const t=Math.min(1,Math.max(0,((p.x-a.x)*x+(p.y-a.y)*y)/(x*x+y*y || 1)));
+                assert(Math.hypot(a.x+t*x-p.x,a.y+t*y-p.y) >= p.r+2.99, e.rel+" / "+p.id);
+              }
+            }
+          }
+          return {...result, get:id=>list.find(n=>n.id===id)};
+        }
+    """ + case, SCRIPT], check=True, timeout=20)
+
+
+def test_current_layout():
+    check_layout("""
+        for (const i of [10,2,1,4]) add("h"+i,"Hook",{no:i});
+        const empty = check();
+        assert.equal(empty.edges.filter(e=>e.rel==="ON").length,4);
+        assert(empty.nodes.filter(n=>n.kind==="Hook").every(n=>n.empty && n.r===40));
+        assert.equal(empty.nodes.find(n=>n.kind==="Rack").hooks,4);
+        for (let i=0; i<11; i++) add("t"+i,"Tool");
+        link("t0","CAN_HANG_ON","h1");
+        const unknown = check();
+        const zone = unknown.zones.find(z=>z.text==="위치 모름");
+        assert(unknown.nodes.filter(n=>n.kind==="Tool").every(t=>t.y>zone.y && t.r<40));
+        for (const h of ["h1","h2"]) {
+          link("t0","HANGS_ON",h);
+          link("t0","HOME",h);
+        }
+        link("t1","HANGS_ON","h4",{depth:0});
+        link("t2","HANGS_ON","h4",{depth:1});
+        link("t2","BLOCKS","t1");
+        link("t3","HOME","h10");
+        link("t8","BLOCKS","t9");
+        for (const desk of ["책상1","책상2"]) add(desk,"Place");
+        for (let i=4; i<8; i++) link("t"+i,"LIES_ON",i<6?"책상1":"책상2");
+        for (const mobile of [false,true]) {
+          const {get,edges,nodes:list}=check("now",undefined,undefined,mobile);
+          assert.equal(get("t0").y,(get("h1").y+get("h2").y)/2);
+          assert(get("t0").home && !get("h1").empty && get("h10").empty);
+          assert(get("t1").order==="안쪽" && get("t2").order==="앞쪽");
+          assert(get("t3").missing && get("t3").x===get("t0").x);
+          assert.equal(get("t8").x,get("t9").x);
+          assert.equal(get("t8").x,get("t0").x);
+          assert.equal(edges.filter(e=>e.rel==="HOME").length,1);
+          assert(!edges.some(e=>e.rel==="CAN_HANG_ON"));
+          assert(get("책상1").y>get("h10").y && get("책상2").x===get("h1").x);
+          assert(get("t0").x<get("h1").x && get("h1").x<list.find(n=>n.kind==="Rack").x);
+        }
+        link("t8","HOME","h1");
+        const mixed = check();
+        assert.equal(mixed.get("t0").y,(mixed.get("h1").y+mixed.get("h2").y)/2);
+        const moved = new Map([["t10",{x:517,y:mixed.get("h4").y,location:""}]]);
+        assert.equal(check("now",undefined,moved).get("t10").x,517);
+        add("rack","Rack");
+        link("h1","ON","rack");
+        assert.equal(check().edges.filter(e=>e.rel==="ON").length,4);
+        assert(!check("now",new Set(["Hook"])).get("h1"));
+        const pins = new Map([["t10",{x:10,y:-100,location:""}]]);
+        assert.equal(check("now",undefined,pins).get("t10").y,-100);
+        link("t10","HANGS_ON","h10");
+        assert(check("now",undefined,pins).get("t10").y>0);
+    """)
+
+
+def test_many_hooks():
+    check_layout("""
+        for(let i=10;i>=0;i--) {
+          add("h"+i,"Hook",{no:i+1});
+          add("t"+i,"Tool");
+          link("t"+i,"HANGS_ON","h"+i);
+        }
+        const {get}=check();
+        for(let i=0;i<11;i++) assert.equal(get("t"+i).y,get("h"+i).y);
+        for(let i=11;i<30;i++) add("h"+i,"Hook",{no:i+1});
+        for(let i=0;i<11;i++) link("t"+i,"HOME","h"+(29-i));
+        for(const mobile of [false,true]) check("now",undefined,undefined,mobile);
+    """)
+
+
+def test_knowledge_layout():
+    check_layout("""
+        add("자르기","Action");
+        for (const t of ["커터칼","가위","쇠자"]) add(t,"Tool");
+        for (const m of ["종이","필름","폼보드"]) {
+          const j=m+" 자르기";
+          add(m,"Material");
+          add(j,"Job");
+          link(j,"ACTION","자르기");
+          link(j,"MATERIAL",m);
+          link(j,"NEEDS","커터칼",{present:"ruler"});
+          link(j,"NEEDS","가위",{absent:"ruler"});
+          for(let i=0;i<5;i++) {
+            add(m+i,"Alias");
+            link(m+i,"REFERS_TO",m);
+          }
+        }
+        for (const mobile of [true,false]) {
+          const {get,edges,zones}=check("knowledge",undefined,undefined,mobile);
+          assert(!get("종이0") && !get("자르기"));
+          assert(get("종이").x < get("종이 자르기").x && get("종이 자르기").x < get("가위").x);
+          assert(edges.some(e=>e.text==="쇠자 있음") && edges.some(e=>e.text==="쇠자 없음"));
+          assert(zones.some(z=>z.text==="자르기") && get("쇠자").y>get("가위").y);
+          assert(check("knowledge",new Set(),undefined,mobile).get("종이0"));
+        }
+    """)
+
+
+def test_structure_layout():
+    check_layout("""
+        for(const k of ["Alias","Material","Job","Action","Tool","Hook","Place","Hole","Rack","Extra"])
+          add(k,k,{},k==="Hole"?400:5);
+        link("Tool","BLOCKS","Tool");
+        link("Hook","ON","Rack");
+        for(const r of ["HOME","HANGS_ON","CAN_HANG_ON"]) link("Tool",r,"Hook");
+        const {get,edges,nodes:list}=check("structure");
+        assert(get("Extra") && get("Job").y<get("Tool").y && get("Tool").y<get("Rack").y);
+        assert(get("Hole").r>get("Hook").r);
+        assert.equal(new Set(edges.map(e=>JSON.stringify(route(e,list)))).size,5);
+    """)

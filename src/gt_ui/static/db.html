@@ -20,11 +20,15 @@
 <main hidden>
   <section aria-label="DB 관계도">
     <div id="filters" role="group" aria-label="보일 종류"></div>
+    <div id="legend"><span>걸려 있음·놓여 있음</span><span>정한 자리</span><span>가림</span><span>달려 있음</span><span>✓ 제자리</span></div>
     <div id="map">
       <svg id="graph" aria-label="공구와 관계">
         <defs>
           <marker id="tip" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0 0L10 5L0 10Z" fill="#55736d"/>
+          </marker>
+          <marker id="red" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+            <path d="M0 0L10 5L0 10Z" fill="#c3231c"/>
           </marker>
         </defs>
         <g id="world"></g>

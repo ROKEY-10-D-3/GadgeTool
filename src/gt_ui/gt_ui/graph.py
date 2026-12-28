@@ -11,11 +11,11 @@ NODES = """MATCH (n) WHERE n:Tool OR n:Place OR (n:Hook AND n.active)
 RETURN labels(n)[0] AS kind, coalesce(n.id, n.name) AS key,
        n{.name, .id, .no, .kind, .row, .cols, .xyz, .state, .checked_at, .rod, .reach, .rise} AS props
 ORDER BY kind, n.no, key"""
-LINKS = """MATCH (t:Tool)-[r:HANGS_ON|HOME|BLOCKS|LIES_ON]->(n)
+LINKS = """MATCH (t:Tool)-[r:HANGS_ON|HOME|BLOCKS|LIES_ON|CAN_HANG_ON]->(n)
 WHERE n:Tool OR n:Place OR (n:Hook AND n.active)
 RETURN t.name, type(r), labels(n)[0], coalesce(n.id, n.name),
-       r{.seen_at, .by, .set_at, .depth, .how}
-ORDER BY t.name, type(r), n.no, n.name"""
+       r{.seen_at, .by, .set_at, .depth, .how, .pair, .margin}
+ORDER BY t.name, type(r), n.no, n.name, r.pair"""
 KNOWLEDGE = """MATCH (n) WHERE n:Job OR n:Material OR n:Action OR n:Alias OR n:Tool
 RETURN labels(n)[0] AS kind, coalesce(n.text, n.name) AS key ORDER BY kind, key"""
 EDGES = """MATCH (a)-[r:ACTION|MATERIAL|NEEDS|REFERS_TO]->(b)

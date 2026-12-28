@@ -35,7 +35,7 @@ section { display: flex; flex-direction: column; }
 .node circle { fill: var(--color, var(--enamel)); stroke: #17332c40; stroke-width: 2; }
 .node[aria-pressed=true] circle { stroke: var(--ink); stroke-width: 4; filter: drop-shadow(0 0 3px #17332c50); }
 .node:hover circle, .node:focus-visible circle { stroke: var(--ink); }
-.dim { opacity: .14; }
+.dim { opacity: .2; }
 aside { overflow: auto; padding: 18px; overflow-wrap: anywhere; font-size: 15px; }
 .row { display: grid; grid-template-columns: 1fr 1fr; width: 100%; text-align: left; background: var(--plate); gap: 2px; }
 .row b { text-align: right; }
@@ -46,7 +46,7 @@ dd { margin: 0; }
 aside p { padding: 8px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 760px) {
   body { padding: 7px; gap: 7px; }
-  main { grid-template-columns: 100%; grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); gap: 7px; }
+  main { grid-template-columns: 100%; flex: none; grid-template-rows: max(95dvh, 740px) auto; gap: 7px; }
   aside { padding: 12px; }
   header { gap: 6px; }
   h1 { font-size: 17px; }
@@ -54,4 +54,25 @@ aside p { padding: 8px 0; border-bottom: 1px solid var(--line); }
   nav button { flex: 1; padding: 4px; min-height: 34px; }
   #filters { flex-wrap: nowrap; overflow-x: auto; padding: 6px; }
   #filters button { flex: none; padding: 5px 9px; }
+}
+#legend { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 7px 15px; color: var(--shadow); font-size: 13px; }
+#legend span::before { content: ""; display: inline-block; width: 24px; margin-right: 6px; vertical-align: middle; border-top: 5px solid #357661; }
+#legend span:nth-child(2)::before { border-top: 2px dashed #55736d; }
+#legend span:nth-child(3)::before { border-top: 3px solid var(--stop); }
+.zone rect { fill: #edf4f0; stroke: var(--line); stroke-width: 2; }
+#graph .zone text { font-size: 19px; fill: var(--shadow); }
+#graph .zone text[role] { cursor: pointer; pointer-events: auto; }
+#legend span:nth-child(4)::before { border-top: 1.5px solid #a4bbb3; }
+#legend span:last-child::before { display: none; }
+#graph .missing { font-size: 14px; fill: var(--soft); }
+.node.empty circle { fill: #fff1df; }
+.node.unchecked circle { fill: #eef2f0; stroke-dasharray: 5 4; }
+.ON { stroke: #a4bbb3; stroke-width: 1.5; marker-end: none; }
+.HANGS_ON, .LIES_ON { stroke: #357661; stroke-width: 6; marker-end: none; }
+.HOME { stroke-width: 2.5; stroke-dasharray: 8 6; }
+.BLOCKS { stroke: var(--stop); stroke-width: 3.5; marker-end: url(#red); }
+.node.possible circle { stroke: #00634e; stroke-width: 5; }
+#graph .badge { fill: #00634e; font-size: 19px; stroke: white; stroke-width: 6; paint-order: stroke; }
+@media (max-width: 760px) {
+  #legend { gap: 5px 12px; padding: 6px 10px; }
 }
