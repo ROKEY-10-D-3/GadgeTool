@@ -1,0 +1,163 @@
+"""가상 작업장에서 스캔 전체를 돌려 본다. 진짜 로봇과 카메라는 쓰지 않는다."""
+import cv2
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from gt_control import scene_scan as ss
+from gt_control import space as sp
+from gt_control.auto_calib import forward
+from gt_control.robot import Stop
+
+K = np.array([[910.0, 0, 640], [0, 910, 360], [0, 0, 1]])
+X = np.array([[-1, 0, 0, 32.2], [0, -1, 0, 78.0], [0, 0, 1, -183.3], [0, 0, 0, 1.0]])
+TABLE = 11.6
+
+
+def box(center, size, lean=0.0):
+    """상자: 가운데, 크기, x축 둘레로 기운 각도"""
+    return np.array(center, float), Rotation.from_euler("x", lean, degrees=True).as_matrix(), np.array(size, float) / 2
+
+
+BENCH = box((450, 0, TABLE - 100), (1400, 1400, 200))
+RACK = box((500, -480, 260), (440, 20, 480), lean=20)        # 위쪽이 -y로 20도 누운 걸이판
+PEGS = [box((760, y, 60), (12, 12, 100)) for y in (60, 110, 160)]
+WORLD = [BENCH, RACK, *PEGS]
+
+
+def render(C, world, step=8):
+    """카메라 자세 C에서 본 깊이(mm)"""
+    v, u = np.mgrid[step // 2:720:step, step // 2:1280:step]
+    ray = np.stack([(u - 640) / 910, (v - 360) / 910, np.ones(u.shape)], -1).reshape(-1, 3) @ C[:3, :3].T
+    best = np.full(len(ray), np.inf)
+    for c, R, half in world:
+        o, d = (C[:3, 3] - c) @ R, ray @ R
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a, b = (-half - o) / d, (half - o) / d
+        near, far = np.minimum(a, b).max(1), np.maximum(a, b).min(1)
+        hit = (near < far) & (near > 0)
+        best[hit] = np.minimum(best[hit], near[hit])
+    best[~np.isfinite(best) | (best < 280) | (best > 3000)] = 0
+    best += np.random.default_rng(0).normal(0, 1.5, len(best)) * (best > 0) * (best / 590) ** 2
+    return cv2.resize(best.reshape(u.shape).clip(0).astype(np.uint16), (1280, 720), interpolation=cv2.INTER_NEAREST)
+
+
+def gap(q, world):
+    """로봇 몸에서 물체까지 실제 거리. 책상과 받침은 뺀다."""
+    out = []
+    for which in (sp.TOOL_BALLS, sp.ARM_BALLS):
+        c, r = sp.body(q, which)
+        for center, R, half in world:
+            d = np.linalg.norm(np.maximum(np.abs((c - center) @ R) - half, 0), axis=1) - r
+            out.append(d[which[0] > 1].min())
+    return min(out)
+
+
+class Fake(ss.Scan):
+    """로봇 대신 관절각을 기억하고, 카메라 대신 가상 작업장을 그린다."""
+
+    def __init__(self, world, q=ss.HOME, answers=("", "")):
+        self.world, self.q, self.answers = world, np.array(q, float), list(answers)
+        self.X, self.K, self.table, self.length, self.web = X, K, TABLE, ss.TCP_LENGTH, None
+        self.closest, self.moves = np.inf, 0
+        self.robot = self
+        self.set_mode = lambda m: None
+
+    def posj(self):
+        return self.q.copy()
+
+    def load(self, **_):
+        self.q_now = self.q.copy()
+
+    def look(self, note):
+        return np.full((720, 1280, 3), 200, np.uint8), render(self.camera(self.q), self.world), self.q.copy()
+
+    def ask(self, *_):
+        return self.answers.pop(0)
+
+    def start_joint(self, goal, vel):
+        for q in sp.between(self.q, goal, 1.0):
+            self.closest = min(self.closest, gap(q, self.world))
+            self.q = q
+        self.moves += 1
+
+    def watch(self, go, left, limit, note):
+        go()
+        assert left()[0] < 0.5
+
+
+def test_부딪히지_않고_책상과_걸이판을_찾음(tmp_path, monkeypatch):
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path))
+    f = Fake(WORLD)
+    f.run()
+    assert f.closest > 40 and len(f.shots) >= 10
+    assert np.abs(f.q - ss.HOME).max() < 0.1
+    found = ss.calc(f.folder)
+    assert abs(found["bench"]["height"] - TABLE) < 3 and found["bench"]["tilt"] < 0.5
+    assert abs(found["rack"]["lean"] - 20) < 1.5
+    n = np.array(found["rack"]["normal"])
+    c, R, half = RACK
+    assert abs((np.array(found["rack"]["point"]) - c) @ n - half[1]) < 6        # 앞면의 위치
+    assert found["rack"]["high"][0] - found["rack"]["low"][0] > 330
+    assert any(o["low"][0] > 730 and o["low"][1] > 20 for o in found["objects"])
+
+
+@pytest.mark.parametrize("rack_y", [-330, -260])
+def test_걸이판이_가까우면_덜_가고_닿지_않음(rack_y, tmp_path, monkeypatch):
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path))
+    f = Fake([BENCH, box((500, rack_y, 260), (440, 20, 480), lean=20), *PEGS])
+    try:
+        f.run()
+    except Stop:
+        assert f.moves == 0
+    assert f.closest > 25
+
+
+def test_화면에_없던_기둥이_나타나도_길을_막음():
+    s = sp.Space(TABLE, ss.HOME)
+    C = Fake(WORLD).camera(ss.HOME)
+    s.add(render(C, [BENCH]), K, C, ss.HOME)
+    goal = np.array(ss.HOME, float) + [15, 0, 0, 0, 0, 0]
+    assert s.clear(sp.between(ss.HOME, goal))
+    tip = sp.body(goal, sp.TOOL_BALLS)[0][5]
+    s.add(render(C, [BENCH, box((tip[0], tip[1], 50), (60, 60, 100))]), K, C, ss.HOME)
+    assert not s.clear(sp.between(ss.HOME, goal))
+
+
+def test_본_적_없는_곳으로는_손을_보내지_않음():
+    s = sp.Space(TABLE, ss.HOME)
+    assert not s.clear(sp.between(ss.HOME, np.array(ss.HOME, float) + [60, 0, 0, 0, 0, 0]))
+
+
+def test_가는_길에_손이_들어오면_알아챔():
+    f = Fake(WORLD)
+    goal = np.array(ss.HOME, float) + [15, 10, 0, 0, 0, 0]     # 옆으로 가며 6cm쯤 내려간다
+    swept = [sp.body(q, sp.TOOL_BALLS) for q in sp.between(ss.HOME, goal, 6.0)]
+    f.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
+    C = f.camera(ss.HOME)
+    assert not f.blocked(render(C, WORLD))
+    assert not f.blocked(render(C, [*WORLD, box((400, 150, 40), (120, 80, 20))]))      # 길 아래의 낮은 물건은 괜찮다
+    for z in (90, 200):                                       # 200은 카메라에서 28cm보다 가까워 깊이가 빈다
+        dep = render(C, [*WORLD, box((400, 150, z), (120, 80, 40))])
+        assert ((dep == 0).mean() > 0.03) == (z == 200)
+        assert f.blocked(dep), z
+
+
+def test_막히면_멈추고_치우면_이어_감():
+    f, goal, tried = Fake(WORLD, answers=[""]), np.array(ss.HOME, float) + [5, 0, 0, 0, 0, 0], []
+
+    def watch(go, left, limit, note):
+        tried.append(1)
+        if len(tried) == 1:
+            raise ss.Blocked("막힘")
+        go()
+    f.watch = watch
+    f.travel(sp.between(f.q, goal), "이동")
+    assert len(tried) == 2 and np.allclose(f.q, goal)
+
+
+def test_길의_꺾이는_점():
+    a, b, c = np.zeros(6), np.full(6, 10.0), np.r_[20.0, np.zeros(5)]
+    got = ss.corners_of(np.r_[sp.between(a, b), sp.between(b, c)[1:]])
+    assert len(got) == 2 and np.allclose(got[0], b) and np.allclose(got[1], c)
+    assert len(forward(got[1])) == 6
