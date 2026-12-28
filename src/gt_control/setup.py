@@ -27,6 +27,7 @@ setup(
             'ruler_views = gt_control.ruler_views:cli',
             'scene_scan = gt_control.scene_scan:cli',
             'tool_pick = gt_control.tool_pick:cli',
+            'tool_tilt = gt_control.tool_tilt:cli',
             'tool_shoot = gt_control.tool_shoot:cli',
             'torque_log = gt_control.torque_log:cli',
             'shake_report = gt_control.shake_report:cli',
