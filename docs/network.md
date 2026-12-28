@@ -54,6 +54,8 @@ ros2 run gt_bringup camera_share --ros-args -p fps:=10.0 -p mbps:=15.0    # 줄�
 ros2 run rqt_image_view rqt_image_view /camera_view/compressed
 ```
 
+3D 점과 로봇 모양은 `cloud_share`가 `/scan/live`, `/scan/map`, `/scan/robot`으로 보낸다. 쓰는 법은 [scene_scan.md](scene_scan.md)에 있다.
+
 - **보는 사람이 없으면** 압축도 전송도 하지 않는다.
 - **상한은 보는 사람 모두의 합이다.** 상한에 가까워지면 화질을 80에서 25까지 먼저 낮추고, 그래도 넘칠 때만 프레임을 거른다.
 - 늦게 도착한 옛 화면은 쌓지 않고 버린다.

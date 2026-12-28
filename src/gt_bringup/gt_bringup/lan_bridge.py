@@ -62,8 +62,8 @@ def run(name, work, inside, lan, address):
         executor.add_node(node)
     try:
         while True:
-            for executor in executors:
-                executor.spin_once(timeout_sec=0.01)
+            executors[0].spin_once(timeout_sec=0.01)
+            executors[1].spin_once(timeout_sec=0)      # 조용한 랜 쪽을 기다리느라 로봇 쪽 토픽이 밀리지 않게
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
