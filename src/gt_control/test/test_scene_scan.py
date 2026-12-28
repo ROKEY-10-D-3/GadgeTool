@@ -1,4 +1,9 @@
 """가상 작업장에서 스캔 전체를 돌려 본다. 진짜 로봇과 카메라는 쓰지 않는다."""
+import os
+import signal
+import time
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -161,3 +166,36 @@ def test_길의_꺾이는_점():
     got = ss.corners_of(np.r_[sp.between(a, b), sp.between(b, c)[1:]])
     assert len(got) == 2 and np.allclose(got[0], b) and np.allclose(got[1], c)
     assert len(forward(got[1])) == 6
+
+
+@pytest.mark.parametrize("kind", [signal.SIGHUP, signal.SIGTERM])
+def test_SSH가_끊기면_정지_명령을_보냄(kind, monkeypatch):
+    sent = []
+
+    class Moving(ss.Scan):
+        """이동 중에 터미널이 닫히는 상황. 이동 감시는 진짜 watch를 쓴다."""
+
+        def __init__(self, _):
+            self.web = None
+            self.robot = SimpleNamespace(push=lambda: np.zeros(3), stop=lambda: sent.append("정지"))
+
+        def show(self, *_):
+            os.kill(os.getpid(), kind)
+            time.sleep(1)
+
+        def run(self):
+            self.watch(lambda: None, lambda: (100.0, 0.0), 5, "이동")
+
+        def close(self):
+            sent.append("닫음")
+    monkeypatch.setattr(ss, "Scan", Moving)
+    monkeypatch.setattr(ss.settings, "load", dict)
+    monkeypatch.setattr(ss.sys, "argv", ["scene_scan", "run"])
+    old = {k: signal.getsignal(k) for k in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            ss.main()
+    finally:
+        for k, handler in old.items():
+            signal.signal(k, handler)
+    assert sent == ["정지", "닫음"]

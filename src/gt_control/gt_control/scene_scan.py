@@ -11,6 +11,7 @@
 """
 import json
 import os
+import signal
 import sys
 import time
 
@@ -421,6 +422,8 @@ def main():
         return
     if what not in ("check", "run"):
         sys.exit(__doc__)
+    for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨 터미널이 닫혀도 정지 명령을 보내고 끝나게
+        signal.signal(k, signal.default_int_handler)
     s = Scan(settings.load())
     try:
         if "--web" in sys.argv or os.getenv("SSH_CONNECTION"):
