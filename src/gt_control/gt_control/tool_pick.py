@@ -36,6 +36,7 @@ log = get_logger("tool_pick")
 ROI = (160, 60, 960, 580)     # 공구를 찾을 상자: x, y, 너비, 높이(픽셀)
 LOWEST, TALLEST = 8.0, 120.0  # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
 SMALLEST = 600.0              # 이보다 작은 덩어리(mm2)는 버린다
+HOLE_MISS = 0.35              # 찾은 구멍의 지름이 등록한 지름과 이 비율까지 달라도 받는다. 깊이 가장자리가 번져 작게 보인다
 FLOOR_GAP = 15.0              # 카메라로 본 바닥과 설정한 책상 높이의 허용 차이
 UP = 150.0                    # 홈포즈에서 이만큼 올라가 바닥을 본다. 홈포즈에서는 19cm 망치가 화면에 겨우 들어온다
 ABOVE = 150.0                 # 잡을 높이보다 이만큼 위에서 똑바로 내려간다
@@ -57,11 +58,27 @@ class Found(NamedTuple):
     top: float                # 바닥에서 잡을 곳의 윗면까지
     floor: float              # 잡을 곳의 바닥 높이(로봇 좌표)
     middle: tuple             # 공구 길이의 가운데(로봇 좌표). 공구가 움직였는지 볼 때 쓴다
+    hole: tuple = None        # 찾은 구멍 (x, y, 지름 mm). 구멍에 거는 공구만
 
 
-def find(dep, K, T, table, q, roi=ROI, from_head=None):
+def holes(me, K, T, z, x0=0, y0=0):
+    """덩어리 안에 뚫린 구멍들 [(x, y, 지름 mm)]. 구멍 너머로 바닥이 보이는 곳이다. 열린 입(스패너 끝)은 막혀 있지 않아 빠진다"""
+    contours, tree = cv2.findContours(me.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    out = []
+    for c, (_, _, _, parent) in zip(contours, tree[0] if tree is not None else []):
+        if parent < 0 or len(c) < 8:
+            continue
+        flat = to_plane(c[:, 0] + [x0, y0], K, T, z)
+        area = abs(cv2.contourArea(flat.astype(np.float32)))
+        if area > 10:
+            out.append((*map(float, flat.mean(0)), float(2 * np.sqrt(area / np.pi))))
+    return out
+
+
+def find(dep, K, T, table, q, roi=ROI, from_head=None, hole=None):
     """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 잡을 점을 정한다.
-    가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다. from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다."""
+    가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다. from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다.
+    hole(지름 size, 구멍에서 잡을 곳까지 grip, mm)이 있으면 그 지름에 가까운 구멍을 찾아 구멍에서 grip만큼 떨어진 손잡이를 잡는다."""
     x0, y0, w, h = roi
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
@@ -94,9 +111,17 @@ def find(dep, K, T, table, q, roi=ROI, from_head=None):
 
     outline = max(cv2.findContours(me.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0] + [x0, y0]
     base = float(np.median(P[me & up][:, 2]))                # 윤곽을 이 높이의 면에 놓고 mm로 바꾼다
+    spot = None
     try:
         flat_outline = to_plane(outline, K, T, base)
-        if from_head:
+        if hole:
+            near = [h for h in holes(me, K, T, base, x0, y0) if abs(h[2] - hole["size"]) <= HOLE_MISS * hole["size"]]
+            if not near:
+                seen_holes = ", ".join(f"{h[2]:.0f}" for h in holes(me, K, T, base, x0, y0)) or "없음"
+                raise Stop(f"지름 {hole['size']:.0f}mm쯤인 구멍을 찾지 못했습니다(본 구멍: {seen_holes}). 구멍이 위로 뚫려 보이게 눕혀 주세요.")
+            spot = min(near, key=lambda h: abs(h[2] - hole["size"]))
+            g = plan(flat_outline, hole=spot[:2], grip=hole["grip"])
+        elif from_head:
             g = plan(flat_outline)
             if not g.head:
                 raise Stop("어느 쪽이 머리인지 가리지 못했습니다. 공구 전체가 상자 안에 보이게 놓아 주세요.")
@@ -118,7 +143,7 @@ def find(dep, K, T, table, q, roi=ROI, from_head=None):
     finger = (along < 15) & (across > g.width / 2) & (across < g.open_to / 2 + 25)
     if (other & finger & (height > LOWEST)).sum() > 30 or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
         raise Stop("손가락이 내려갈 자리에 다른 물건이 있습니다. 치워 주세요.")
-    return Found(g, outline, float(np.percentile(height[here], 90)), float(flat[2] + np.dot(g.point, flat[:2])), middle)
+    return Found(g, outline, float(np.percentile(height[here], 90)), float(flat[2] + np.dot(g.point, flat[:2])), middle, spot)
 
 
 def look_pose():
@@ -135,6 +160,7 @@ class Pick(Scan):
     """연결, 지도, 이동 감시는 scene_scan의 것을 쓴다."""
     roi, found = ROI, None
     from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
+    hole = None               # 구멍에 거는 공구면 {"size": 지름, "grip": 구멍에서 잡을 곳까지}(mm)
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
     held = None               # 공구를 들고 있으면 처음 잡은 폭(mm). 이동하고 재는 내내 이 폭을 확인한다
@@ -164,7 +190,7 @@ class Pick(Scan):
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
         T = self.camera(q)
-        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head)
+        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head, self.hole)
         g, gap = found.grasp, found.floor - self.table
         log.info(f"공구: x {g.point[0]:.0f}, y {g.point[1]:.0f}, x축 {g.handle_deg:.0f}도, 길이 {g.length:.0f}, 가운데에서 {np.hypot(*np.subtract(g.point, found.middle)):.0f} 옆, 잡을 폭 {g.width:.0f}, 높이 {found.top:.0f}mm")
         if abs(gap) > FLOOR_GAP:
@@ -318,7 +344,7 @@ class Pick(Scan):
                 continue
             _, dep, q = self.look("그대로인지 확인하는 중")    # 기다리는 동안 공구를 옮겼을 수 있다
             try:
-                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi, self.from_head).middle, self.found.middle))
+                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi, self.from_head, self.hole).middle, self.found.middle))
             except Stop:
                 moved = np.inf
             if moved > 5:

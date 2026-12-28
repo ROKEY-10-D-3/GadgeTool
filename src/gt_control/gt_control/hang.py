@@ -27,7 +27,8 @@ log = get_logger("hang")
 
 # 후크 치수. 자를 댄 사진 6장에서 쟀다(1mm쯤 오차). FLAT, REACH는 걸이판 면에서 잰 길이라 반달판 두께가 들어 있다.
 # 곧은 후크는 휜 후크를 꺾이기 전에서 자른 것이다. 자른 길이를 재면 고친다
-ROD, FLAT, REACH, RISE, PLATE = 5.5, 43.5, 54.5, 8.0, 4.0
+# 휜 끝은 45도로 꺾여 있다(2026-12-28 옆에서 찍은 사진으로 43~45도를 재고 45도로 정함). 꺾인 부분의 길이 13.6mm는 그대로다
+ROD, FLAT, REACH, RISE, PLATE = 5.5, 43.5, 53.1, 9.6, 4.0
 BOW = 2.0                     # 곧은 후크도 조금 휘어 있어서 끝이 이만큼 높을 수 있다고 본다. 사진으로는 0~2.5도였다
 ERROR = 4.0                   # 구멍이 한쪽으로 이만큼 빗나가도 들어가야 한다. 실기로 재서 고친다
 BEFORE = (20.0, 60.0, 100.0)  # 후크 끝에서 이만큼 앞까지 한 번에 간다. 공구가 걸릴 것 같으면 더 멀리서 곧게 들어간다
@@ -68,7 +69,9 @@ class Step(NamedTuple):
 
 
 def load(folder):
-    with open(os.path.join(folder, "scene.json")) as f:
+    """(걸이판, 공구 치수). folder에 scene.json이 없으면 위 폴더의 것을 쓴다. docs/scene/layout1처럼 후크 배치만 따로 둔 폴더"""
+    where = folder if os.path.exists(os.path.join(folder, "scene.json")) else os.path.dirname(os.path.normpath(folder))
+    with open(os.path.join(where, "scene.json")) as f:
         scene = json.load(f)
     with open(os.path.join(folder, "hooks.json")) as f:
         setup = json.load(f)
@@ -352,8 +355,11 @@ def pairs(tool, rack):
     """그 공구를 걸어 볼 후크들. head는 옆으로 이웃한 두 개"""
     if tool["way"] == "hole":
         return [[h] for h in rack.hooks]
-    order = sorted(rack.hooks, key=lambda h: h[1] @ rack.r)
-    return [[a, b] for a, b in zip(order, order[1:]) if abs((a[1] - b[1]) @ rack.u) < 5]
+    out = []                                                 # 같은 높이(행)끼리 따로 줄 세운다. 다른 행의 후크가 끼어들어도 끊기지 않게
+    for h in rack.hooks:
+        row = sorted((k for k in rack.hooks if abs((k[1] - h[1]) @ rack.u) < 5), key=lambda k: k[1] @ rack.r)
+        out += [[a, b] for a, b in zip(row, row[1:]) if a is h]
+    return sorted(out, key=lambda p: (-(p[0][1] @ rack.u), p[0][1] @ rack.r))
 
 
 def main():

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-책상에 누운 망치를 카메라로 찾아 집고, 걸이판의 후크에 건다. 시나리오 04 제자리 반납. (두산 M0609 + RG2 + D435I)
+책상에 누운 망치나 렌치를 카메라로 찾아 집고, 걸이판의 후크에 건다. 시나리오 04 제자리 반납. (두산 M0609 + RG2 + D435I)
 
   ros2 run gt_control board_return check hammer 2 3     찾아서 걸 때까지의 길을 계산해 보여 준다. 로봇은 움직이지 않는다
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
+  ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
 
 찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
-  1. 볼 자리에서 공구를 찾는다. 넓은 끝을 머리로 보고, 머리 밑면에서 GRIP만큼 떨어진 손잡이를 잡을 곳으로 정한다.
+  1. 볼 자리에서 공구를 찾는다. 망치는 넓은 끝을 머리로 보고, 머리 밑면에서 GRIP만큼 떨어진 손잡이를 잡는다.
+     렌치는 등록한 지름(hooks.json의 hole)에 가까운 구멍을 찾고, 구멍 가운데에서 grip만큼 떨어진 손잡이를 잡는다.
   2. 집기부터 걸고 돌아오기까지 모두 되는 팔 자세를 고른다. 없으면 집지 않는다.
   3. 똑바로 내려가 잡고 올라온다 → 후크 앞 → 막대를 따라 밀어 넣기 → 내려 걸기 → 벌리고 뒤로 빠지기 → 홈포즈
 걸이판 쪽은 카메라 지도 밖이라 계산만 믿고 간다. 사람이 보고 Enter를 누른다.
@@ -44,8 +46,12 @@ class Return(Pick):
 
     def setup(self, name, numbers, scene, hung=()):
         self.tool, self.hooks, self.rack, self.others, margin = choose(name, numbers, scene, hung)
-        if self.tool["way"] != "head":
-            raise Stop("지금은 머리를 얹는 공구(망치)만 됩니다. 구멍의 위치는 아직 카메라로 찾지 못합니다.")
+        if self.tool["way"] == "hole":                       # 렌치: 구멍 가운데가 거는 점이다
+            self.from_head, self.hole = None, {"size": self.tool["hole"], "grip": self.tool["grip"]}
+        elif self.tool["way"] == "head":                     # 망치: 머리 밑면이 거는 점이다
+            self.from_head, self.hole = TALL + GRIP, None
+        else:
+            raise Stop(f"{name}: 거는 방법({self.tool['way']})을 모릅니다. 망치(head)와 렌치(hole)만 됩니다.")
         log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
 
     def aim(self, dep, q):
@@ -53,7 +59,11 @@ class Return(Pick):
         for self.camera_up in (True, False):
             self.steps = None
             try:
-                return super().aim(dep, q)
+                super().aim(dep, q)
+                if self.found.hole:
+                    x, y, d = self.found.hole
+                    log.info(f"구멍: x {x:.0f}, y {y:.0f}, 지름 {d:.1f}mm (등록 {self.hole['size']:.1f}mm)")
+                return
             except Stop as e:
                 why = e
         raise why
@@ -63,8 +73,12 @@ class Return(Pick):
         g, table = self.found.grasp, self.table
         way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
         tool = {**self.tool, "width": g.width}
-        under = np.array(g.point) + way * (g.ratio * g.length - TALL)
-        held, camera_up, _ = hang.carry(down, [*under, self.found.floor + tool["thick"] / 2], tool)
+        if self.found.hole:                                  # 렌치: 구멍 가운데
+            under = np.array(self.found.hole[:2])
+        else:                                                # 망치: 머리 끝에서 TALL 들어간 머리 밑면
+            under = np.array(g.point) + way * (g.ratio * g.length - TALL)
+        mid = self.found.floor + (self.found.top - tool["thick"] / 2 if self.found.hole else tool["thick"] / 2)   # 렌치는 받침에 얹혀 있을 수 있어 윗면에서 잰다
+        held, camera_up, _ = hang.carry(down, [*under, mid], tool)
         if camera_up != self.camera_up:
             return False
         real = dict(held)
@@ -224,7 +238,7 @@ def main():
     hung_option(parser)
     parser.add_argument("--up", type=float, default=UP, help=f"계산보다 높게 들어가는 거리(mm). 기본 {UP:.0f}")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
-    parser.add_argument("--scene", default=scene_dir())
+    parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
     parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=ROI)
     parser.add_argument("--web", action="store_true")
     a = parser.parse_args()
