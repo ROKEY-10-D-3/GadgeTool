@@ -6,8 +6,9 @@ from test_scene_scan import BENCH, K, TABLE, X, Fake, box, render
 from gt_control import grip, posture
 from gt_control import tool_pick as tp
 from gt_control.auto_calib import forward, mat_to_pose
-from gt_control.grasp import CLEAR, middle_height, tip_length
+from gt_control.grasp import CLEAR, PAD, grip_height, tip_length
 from gt_control.robot import Stop, pose_to_mat
+from gt_control.tool_shoot import Shoot
 
 CFG = dict(table_z=TABLE + 31, table_width=1.0)
 SPOT = np.array([370.0, 60.0])
@@ -78,6 +79,78 @@ class Sim(tp.Pick, Fake):
     def width(self):
         return self.opening if self.status() or not self.got else 0.0
 
+    def busy(self):
+        return False
+
+
+class Slips:
+    """들고 있던 공구를 when에서 놓친다. stuck이면 다 오므라들어도 그리퍼가 계속 '잡음'이라고 알린다."""
+    when, stuck, left_width, lost, stops = "", True, 0.7, False, 0
+
+    def lose(self):
+        self.lost, self.opening = True, self.left_width
+
+    def start_line(self, pose, vel):
+        here = self.posx()[2]
+        holding = self.got and not self.lost
+        if holding and self.when == ("들기" if pose[2] > here else "내려놓기"):
+            pose = [*pose[:2], (here + pose[2]) / 2, *pose[3:]]    # 가는 길의 절반에서 놓친다
+            super().start_line(pose, vel)
+            return self.lose()
+        super().start_line(pose, vel)
+
+    def move(self, width, force):
+        super().move(width, force)
+        self.lost = False
+
+    def status(self):
+        return (grip.GRIPPED if self.stuck else 0) if self.lost else super().status()
+
+    def width(self):
+        return self.opening if self.lost else super().width()
+
+    def stop(self):
+        self.stops += 1
+
+    # 진짜 watch를 쓴다
+    def push(self):
+        return np.zeros(3)
+
+    def state(self):
+        return 1
+
+    def watch(self, *a):
+        return Shoot.watch(self, *a)
+
+
+class PickSlips(Slips, Sim):
+    def show(self, note, *_):
+        if "들고 있는지" in note and self.when == "버티기" and not self.lost:
+            self.lose()
+        return 255
+
+
+@pytest.mark.parametrize("stuck", [True, False])
+@pytest.mark.parametrize("when, log", [("들기", [-150, 15, 135]), ("버티기", [-150, 30, 120]), ("내려놓기", [-150, 30, -15, 135])])
+def test_놓치면_내려가지_않고_올라감(monkeypatch, when, log, stuck):
+    said = []
+    monkeypatch.setattr(tp, "note", said.append)
+    f = PickSlips([BENCH, *hammer()], ["", ""])
+    f.when, f.stuck = when, stuck
+    f.run(1)
+    assert f.log == log and f.opening < 1                    # 그 자리에서 벌리지도 않는다
+    assert f.stops == (when != "버티기")
+    assert "실패" in said[0] and "놓쳤" in said[0]
+    assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_미끄러졌지만_아직_물고_있으면_그_자리에서_멈춤():
+    f = PickSlips([BENCH, *hammer()], ["", ""])
+    f.when, f.left_width = "들기", 15.0
+    with pytest.raises(Stop, match="받치고"):
+        f.run(1)
+    assert f.log == [-150, 15]
+
 
 @pytest.fixture(autouse=True)
 def folder(tmp_path, monkeypatch):
@@ -120,21 +193,54 @@ def test_드는_동안_떨어지면_실패(monkeypatch):
 @pytest.mark.parametrize("width", [5, 15, 24, 40, 65])
 @pytest.mark.parametrize("top", [6, 10, 15, 24, 40])
 @pytest.mark.parametrize("floor", [0, 8])
-def test_높이는_가운데이고_다_오므려도_바닥에_안_닿음(width, top, floor):
-    got = middle_height(CFG["table_z"], 1.0, width, top, floor)
+def test_고무_면이_가운데에_오고_놓쳐도_바닥에_안_닿음(width, top, floor):
+    close_to = max(width - 10, 0)
+    got = grip_height(CFG["table_z"], 1.0, width, close_to, top, floor)
     if got is None:
         return
     z, tip, raised = got
     ground = TABLE + floor
-    assert min(z - tip_length(w, 1.0) for w in np.linspace(0, 100, 50)) >= ground + CLEAR - 1e-6
+    assert min(z - tip_length(w, 1.0) for w in np.linspace(close_to, 100, 50)) >= ground + CLEAR - 1e-6
     assert np.isclose(z - tip_length(width, 1.0) - ground, tip) and tip <= top - 4
-    assert raised or np.isclose(tip, top / 2)
+    assert raised or np.isclose(tip + PAD, top / 2)
 
 
-def test_얇으면_올려_잡고_너무_얇으면_거절():
-    assert middle_height(42.6, 1.0, 24, 40)[2] is False
-    assert middle_height(42.6, 1.0, 50, 18)[2] is True
-    assert middle_height(42.6, 1.0, 24, 5) is None
+def test_바닥_여유를_줄이면_그만큼_깊게_물고_놓쳐도_닿지_않음():
+    args = TABLE + tp.TIP, 1.0, 31.5, 21.5, 17.9
+    usual, deep = grip_height(*args), grip_height(*args, clear=0.5)
+    assert usual[1] - deep[1] == pytest.approx(CLEAR - 0.5)
+    assert deep[0] - tip_length(21.5, 1.0) - TABLE == pytest.approx(0.5)
+
+
+def test_얇으면_바닥_가까이까지_내려가고_너무_얇으면_거절():
+    assert grip_height(42.6, 1.0, 24, 14, 40)[2] is False
+    z, tip, raised = grip_height(42.6, 1.0, 24, 14, 11)      # 2026-12-28에 미끄러진 몽키스패너
+    assert raised and 3 < tip < 4.5
+    assert grip_height(42.6, 1.0, 24, 14, 5) is None
+
+
+@pytest.mark.parametrize("cls", ["pick", "tilt"])
+def test_헛집으면_잡음_신호가_켜져도_들지_않음(cls, monkeypatch, tmp_path):
+    from gt_control import tool_tilt as tt
+
+    class Misses:
+        def move(self, width, force):
+            self.opening, self.got = width, width < 40
+
+        def status(self):
+            return grip.GRIPPED if self.got else 0
+
+        def measure(self, text):
+            return np.zeros((5, 13))
+    f = type("F", (Misses, Sim, tt.Tilt) if cls == "tilt" else (Misses, Sim), {"connect_torque": lambda self: None})(
+        [BENCH, *hammer()], ["", ""])
+    f.run(1)
+    assert f.log == ([-150, 60, -60, 150] if cls == "tilt" else [-150, 150])
+
+
+def test_손끝이_내려오는_길이는_OnRobot_도면과_같음():
+    from gt_control.robot import finger_reach
+    assert abs(finger_reach(0) - finger_reach(110) - (213 - 174)) < 1
 
 
 @pytest.mark.parametrize("world, word", [
@@ -168,6 +274,25 @@ def test_찾은_뒤_옮기면_다시_찾음():
     f.look = look
     f.run(1)
     assert f.log == [] and sum("그대로" in c for c in count) == 1
+
+
+def test_팔이_움직여도_윤곽이_공구를_따라가고_오므리면_사라짐():
+    f = Sim([BENCH, *hammer()])
+    f.q = tp.look_pose()
+    f.shots = [("bench", f.look("")[1], f.q.copy())]
+    f.aim(f.look("")[1], f.q)
+
+    def green():
+        img = f.paint(np.zeros((720, 1280, 3), np.uint8))
+        return np.argwhere((img == (0, 220, 0)).all(-1))[:, ::-1]
+    before = green().mean(0)
+    f.q = f.q + [4, 3, -2, 0, 3, 8]
+    now, real = green(), tp.find(f.look("")[1], K, f.camera(f.q), TABLE, f.q).outline
+    assert np.linalg.norm(now.mean(0) - before) > 40         # 화면에서는 많이 움직였다
+    away = np.linalg.norm(now[:, None] - real[None], axis=2).min(1)
+    assert np.percentile(away, 95) < 12                      # 새 자리에서 다시 찾은 윤곽과 겹친다(픽셀)
+    f.caught(24.0, True)
+    assert not len(green())
 
 
 def test_팔의_케이블이_가까이_보여도_멀어지는_길은_감():

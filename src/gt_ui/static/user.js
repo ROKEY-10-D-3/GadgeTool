@@ -1,0 +1,102 @@
+import { $, camera, connect, ear_text, notice } from "./common.js";
+import { board } from "./board.js";
+import { overlay } from "./seen.js";
+import { three } from "./view.js";
+import { drawing } from "./tools.js";
+
+const MODES = { fake: "연습용이라 로봇은 움직이지 않아요", virtual: "가상 로봇", remote: "", real: "" };
+const HOLES = 24;
+const MARK = 14;                  // 이 구멍부터 말소리로 듣는다
+const holes = Array.from({ length: HOLES }, (_, i) => {
+  const hole = document.createElement("i");
+  if (i === MARK) hole.className = "mark";
+  return hole;
+});
+$("meter").append(...holes);
+
+let voice = {};
+let seen = 0;
+const show = camera($("image"), $("empty"));
+const mark = overlay($("image"));
+three();
+const send = connect("/ws/user", {
+  state(now) {
+    $("mode").textContent = MODES[now.mode];
+    $("state").textContent = now.state_name;
+    $("state").classList.toggle("bad", !now.connected || (now.state !== null && ![1, 2].includes(now.state)));
+    $("task").textContent = now.task;
+    show(now.camera);
+    mark(now.seen, now.mode === "fake");
+    rack.show(now.shelf);
+    for (const turn of now.turns) if (turn.id > seen) { seen = turn.id; add(turn); }
+  },
+  voice(now) {
+    voice = now;
+    const [title, hint] = ear_text(now);
+    if ($("title").textContent !== title) $("title").textContent = title;
+    if ($("hint").textContent !== hint) $("hint").textContent = hint;
+    const quiet = !now.mic || now.muted;
+    $("ear").className = `ear ${quiet ? "quiet" : now.state}`;
+    $("speak").disabled = quiet || now.state !== "waiting";
+    $("mute").hidden = !now.mic;
+    $("speak").hidden = !now.mic;
+    $("mute").textContent = now.muted ? "마이크 켜기" : "마이크 끄기";
+    const full = Math.min(HOLES, Math.round(now.level * MARK));
+    holes.forEach((hole, i) => hole.classList.toggle("on", i < full));
+  },
+  done(data) { if (data.of === "stop") notice("멈춤을 보냈습니다."); },
+});
+
+function add(turn) {
+  $("first")?.remove();
+  const item = document.createElement("li");
+  item.className = turn.kind;
+  if (turn.heard) {
+    const said = document.createElement("div");
+    const words = document.createElement("q");
+    const note = document.createElement("small");
+    said.className = "said";
+    words.textContent = turn.heard;
+    note.textContent = `${turn.how === "말" ? "들은 말" : "쓴 글"}, ${turn.time}`;
+    said.append(words, note);
+    item.append(said);
+  }
+  const reply = document.createElement("div");
+  reply.className = "reply";
+  if (turn.tool) reply.innerHTML = drawing(turn.tool);
+  const answer = document.createElement("span");
+  answer.textContent = turn.heard || turn.kind === "miss" ? turn.answer : `${turn.how}: ${turn.answer}`;
+  reply.append(answer);
+  item.append(reply);
+  $("turns").append(item);
+  while ($("turns").children.length > 60) $("turns").firstChild.remove();
+  $("turns").scrollTop = $("turns").scrollHeight;
+  for (const button of $("tools").children) button.classList.toggle("on", button.dataset.name === turn.tool);
+}
+
+const rack = board(send, (text) => write(text));
+const write = (text) => send({ type: "write", text });
+$("write").onsubmit = (event) => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (text && write(text)) $("text").value = "";
+  $("write").classList.remove("ready");
+};
+for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
+$("speak").onclick = () => send({ type: "talk" });
+$("mute").onclick = () => send({ type: "mute", on: !voice.muted });
+$("stop").onpointerdown = () => send({ type: "stop" });
+$("stop").onclick = (event) => { if (event.detail === 0) send({ type: "stop" }); };      // 키보드로 누를 때
+
+const { tools } = await (await fetch("/setup")).json();
+rack.names(tools);
+for (const [name, label] of Object.entries(tools)) {
+  const button = document.createElement("button");
+  button.dataset.name = name;
+  button.innerHTML = `${drawing(name)}<span>${label}</span>`;
+  button.onclick = () => {
+    if ($("view").classList.contains("racked")) return rack.pick(name);
+    $("text").value = `${label} 가져다줘`; $("write").classList.add("ready");
+  };
+  $("tools").append(button);
+}

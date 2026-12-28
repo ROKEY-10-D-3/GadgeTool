@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 사용자 화면과 관리자 화면을 켠다. 음성에 필요한 .env와 .venv까지 챙긴다. 사용법: gt-ui -h (docs/ui.md)
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+home="$root"
+if [ ! -d "$root/.venv" ] && [ -d "$HOME/ws_gadgetool" ]; then
+    home="$HOME/ws_gadgetool"
+fi
+source "$home/env.bash"                                              # 빌드해 둔 gt_interfaces
+[ "$home" = "$root" ] || source "$root/env.bash"
+case " $* " in *" remote "*|*"=remote "*) source "$root/lan.bash" ;; esac
+if [ -r "$home/.env" ]; then set -a; source "$home/.env"; set +a; fi
+export GT_RULER_CONFIG="${GT_RULER_CONFIG:-$root/src/gt_bringup/config/ruler_hold.yaml}"
+shared="$root"; [ -f "$root/src/gt_task/gt_task/places.py" ] || shared="$home"      # 걸이 관리가 아직 합쳐지지 않은 폴더에서 켤 때
+export PYTHONPATH="$root/src/gt_ui:$shared/src/gt_control:$shared/src/gt_task:$shared/src/gt_vision:$root/src/gt_voice${PYTHONPATH:+:$PYTHONPATH}"
+python="$home/.venv/bin/python"; [ -x "$python" ] || python=python3
+exec "$python" -m gt_ui.server "$@"

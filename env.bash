@@ -33,10 +33,13 @@ if [ -r "$_gt_dsr/install/local_setup.bash" ]; then
 fi
 if [ -r "$_gt_root/install/local_setup.bash" ]; then source "$_gt_root/install/local_setup.bash"; fi
 
-_gt_prepend PATH "$_gt_root/bin"    # grip, gripopen, gripclose
+_gt_prepend PATH "$_gt_root/bin"    # grip, gripopen, gripclose, gt-ui
 
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$HOME/.config/cyclonedds/cyclonedds.xml"
+if [ ! -f "$HOME/.config/cyclonedds/cyclonedds.xml" ]; then
+    echo "[가제툴] ~/.config/cyclonedds/cyclonedds.xml이 없습니다. docs/setup.md에 따라 파일을 만든 뒤 다시 실행하세요." >&2
+fi
 export ROS_DOMAIN_ID=70
 
 unset -f _gt_prepend

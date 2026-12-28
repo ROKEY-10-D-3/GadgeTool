@@ -1,0 +1,13 @@
+record,position,baseline,weight_g,fore_mm,left_mm,distance_mm
+115438,center,before,268,21.1,7.7,22.4
+115438,center,after,256,11.5,-11.4,16.3
+115503,center,before,270,17.2,7.3,18.7
+115503,center,after,258,7.6,-11.7,13.9
+120030,far,before,287,1.6,9.7,9.8
+120030,far,after,275,-8.1,-8.0,11.4
+120138,far,before,291,0.5,9.0,9.0
+120138,far,after,279,-9.1,-8.5,12.4
+120420,near,before,304,-17.9,-5.5,18.7
+120420,near,after,292,-27.8,-22.9,36.0
+120442,near,before,314,-16.7,-5.1,17.4
+120442,near,after,302,-26.2,-21.8,34.1

@@ -17,11 +17,12 @@ from rclpy.logging import get_logger
 
 from gt_control import hang, settings
 from gt_control.auto_calib import forward
-from gt_control.grasp import THIN, middle_height, tcp_height, tip_length
+from gt_control.grasp import THIN, grip_height, tcp_height, tip_length
 from gt_control.posture import candidates, follow
 from gt_control.robot import Robot, Ros, Stop
 from gt_control.space import between
 from gt_control.tool_shoot import HOME, TIP
+from gt_vision.grasp import SQUEEZE
 
 log = get_logger("hang_run")
 ABOVE = 100.0                 # 집을 높이보다 이만큼 위에서 똑바로 내려가고, 집은 뒤 이만큼 든다
@@ -51,7 +52,7 @@ def grab(tool, at, head, table, table_width, now, rest=0.0):
         if z - tip_length(tool["width"], table_width) > table + rest + tool["thick"] - THIN:
             raise Stop("받침이 낮아 얕게 물립니다. 받침을 더 높여 주세요.")
     else:
-        got = middle_height(table + TIP, table_width, tool["width"], tool["thick"])
+        got = grip_height(table + TIP, table_width, tool["width"], max(tool["width"] - SQUEEZE, 0.0), tool["thick"])
         z = got and got[0]
     if z is None:
         raise Stop(f"두께가 {tool['thick']:.0f}mm라, 바닥에 닿지 않고는 잡을 수 없습니다. 공구 양 끝에 받침을 두고 --rest로 높이를 적어 주세요.")
@@ -196,9 +197,9 @@ def is_virtual(ros):
     return wait.done() and wait.result().success and wait.result().robot_system == 1
 
 
-def prepare(name, numbers, at, head, scene, now=HOME, rest=0.0, hung=()):
-    """hung: 이미 걸려 있는 것 [(공구, [후크 번호])]. 아는 것을 모두 넘겨야 옆 공구와의 부딪힘을 본다."""
-    cfg = settings.load()
+def choose(name, numbers, scene, hung=()):
+    """(공구, 후크들, 걸이판, 걸려 있는 공구들, 여유). hung: 이미 걸려 있는 것 [(공구, [후크 번호])].
+    아는 것을 모두 넘겨야 옆 공구와의 부딪힘을 본다."""
     rack, tools = hang.load(scene)
     order = sorted(rack.hooks, key=lambda h: [int(n) for n in re.findall(r"\d+", h[0])])       # 이름이 "3행 10-11열"이다
     if name not in tools or not all(1 <= n <= len(order) for n in numbers):
@@ -216,24 +217,42 @@ def prepare(name, numbers, at, head, scene, now=HOME, rest=0.0, hung=()):
         if set(nos) & set(numbers):
             raise Stop(f"{sorted(set(nos) & set(numbers))[0]}번 후크에는 이미 {other}가 걸려 있습니다.")
         others.append(hang.hung(tools[other], [order[n - 1] for n in sorted(set(nos))], rack))
-    moves, how = plan(tools[name], hooks, rack, at, head, cfg["table_z"] - TIP, cfg["table_width"], now, others, rest)
-    return moves, f"여유 ±{fit.margin:.1f}mm, {how}"
+    return tools[name], hooks, rack, others, fit.margin
+
+
+def prepare(name, numbers, at, head, scene, now=HOME, rest=0.0, hung=()):
+    cfg = settings.load()
+    tool, hooks, rack, others, margin = choose(name, numbers, scene, hung)
+    moves, how = plan(tool, hooks, rack, at, head, cfg["table_z"] - TIP, cfg["table_width"], now, others, rest)
+    return moves, f"여유 ±{margin:.1f}mm, {how}"
+
+
+def scene_dir():
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
+    return here if os.path.isdir(here) else "docs/scene"
+
+
+def hung_option(parser):
+    parser.add_argument("--hung", nargs="+", action="append", default=[], metavar=("공구", "번호"), help="이미 걸려 있는 공구와 후크 번호. 여러 번 적을 수 있다")
+
+
+def read_hung(parser, a):
+    if any(not n.isdigit() for _, *nos in a.hung for n in nos):
+        parser.error("--hung은 'hammer 2 3'처럼 적으세요.")
+    return [(tool, [int(n) for n in nos]) for tool, *nos in a.hung]
 
 
 def main():
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     parser.add_argument("--at", nargs=3, type=float, required=True, metavar=("X", "Y", "방향"))
     parser.add_argument("--rest", type=float, default=0.0, help="공구를 받친 높이(mm). 받침은 양 끝에만 두고 손잡이 가운데는 비운다")
-    parser.add_argument("--hung", nargs="+", action="append", default=[], metavar=("공구", "번호"), help="이미 걸려 있는 공구와 후크 번호. 여러 번 적을 수 있다")
+    hung_option(parser)
     parser.add_argument("--move", action="store_true")
-    parser.add_argument("--scene", default=here if os.path.isdir(here) else "docs/scene")
+    parser.add_argument("--scene", default=scene_dir())
     a = parser.parse_args()
-    if any(not n.isdigit() for _, *nos in a.hung for n in nos):
-        parser.error("--hung은 'hammer 2 3'처럼 적으세요.")
-    hung = [(tool, [int(n) for n in nos]) for tool, *nos in a.hung]
+    hung = read_hung(parser, a)
     if not a.move:
         moves, how = prepare(a.tool, a.hooks, a.at[:2], a.at[2], a.scene, rest=a.rest, hung=hung)
         log.info(how)

@@ -22,7 +22,7 @@ from gt_vision.grasp import CannotGrasp, plan, to_plane
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings
-from gt_control.grasp import middle_height
+from gt_control.grasp import CLEAR, grip_height, tip_length
 from gt_control.posture import candidates, follow
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
@@ -47,15 +47,21 @@ EMPTY = 4.0                   # 오므린 폭이 이보다 작으면 못 잡은 
 SLIP = 3.0                    # 드는 동안 폭이 이만큼 변하면 미끄러진 것이다
 
 
+class Dropped(Stop):
+    """들고 있던 공구를 놓쳤다. 닫힌 손가락으로 내려가면 떨어진 공구를 누른다."""
+
+
 class Found(NamedTuple):
     grasp: object             # gt_vision의 Grasp
     outline: np.ndarray       # 화면 속 윤곽(픽셀)
     top: float                # 바닥에서 잡을 곳의 윗면까지
     floor: float              # 잡을 곳의 바닥 높이(로봇 좌표)
+    middle: tuple             # 공구 길이의 가운데(로봇 좌표). 공구가 움직였는지 볼 때 쓴다
 
 
-def find(dep, K, T, table, q, roi=ROI):
-    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 가운데를 잡을 점으로 정한다."""
+def find(dep, K, T, table, q, roi=ROI, from_head=None):
+    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 잡을 점을 정한다.
+    가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다. from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다."""
     x0, y0, w, h = roi
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
@@ -89,9 +95,19 @@ def find(dep, K, T, table, q, roi=ROI):
     outline = max(cv2.findContours(me.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0] + [x0, y0]
     base = float(np.median(P[me & up][:, 2]))                # 윤곽을 이 높이의 면에 놓고 mm로 바꾼다
     try:
-        g = plan(to_plane(outline, K, T, base), 0.5)
+        flat_outline = to_plane(outline, K, T, base)
+        if from_head:
+            g = plan(flat_outline)
+            if not g.head:
+                raise Stop("어느 쪽이 머리인지 가리지 못했습니다. 공구 전체가 상자 안에 보이게 놓아 주세요.")
+            g = plan(flat_outline, from_head / g.length)
+        else:
+            g = plan(flat_outline, tops=np.c_[P[me & up][:, :2], height[me & up]])
     except CannotGrasp as e:
         raise Stop(f"{e}.")
+    way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
+    ends = (flat_outline - g.point) @ way
+    middle = tuple(g.point + way * (ends.min() + ends.max()) / 2)
     a, off = np.radians(g.close_deg), P[..., :2] - g.point
     across = np.abs(off @ [np.cos(a), np.sin(a)])
     along = np.abs(off @ [-np.sin(a), np.cos(a)])
@@ -102,7 +118,7 @@ def find(dep, K, T, table, q, roi=ROI):
     finger = (along < 15) & (across > g.width / 2) & (across < g.open_to / 2 + 25)
     if (other & finger & (height > LOWEST)).sum() > 30 or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
         raise Stop("손가락이 내려갈 자리에 다른 물건이 있습니다. 치워 주세요.")
-    return Found(g, outline, float(np.percentile(height[here], 90)), float(flat[2] + np.dot(g.point, flat[:2])))
+    return Found(g, outline, float(np.percentile(height[here], 90)), float(flat[2] + np.dot(g.point, flat[:2])), middle)
 
 
 def look_pose():
@@ -118,6 +134,10 @@ def look_pose():
 class Pick(Scan):
     """연결, 지도, 이동 감시는 scene_scan의 것을 쓴다."""
     roi, found = ROI, None
+    from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
+    marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
+    clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
+    held = None               # 공구를 들고 있으면 처음 잡은 폭(mm). 이동하고 재는 내내 이 폭을 확인한다
 
     def connect_gripper(self):
         os.environ.setdefault("GT_RULER_CONFIG", settings.config_file())
@@ -130,57 +150,91 @@ class Pick(Scan):
     def paint(self, img):
         x, y, w, h = self.roi
         cv2.rectangle(img, (x, y), (x + w, y + h), (0, 220, 255), 2)
-        if self.found:                                       # 찾았을 때의 화면 위치라, 팔이 움직이기 전에만 맞다
-            cv2.polylines(img, [np.int32(self.found.outline)], True, (0, 220, 0), 2)
-            cv2.polylines(img, [np.int32(self.bar)], False, (255, 80, 0), 5)
-            cv2.arrowedLine(img, *[tuple(int(t) for t in p) for p in self.long], (0, 0, 255), 3, tipLength=0.2)
-            cv2.circle(img, tuple(int(t) for t in self.bar.mean(0)), 7, (0, 140, 255), -1)
+        if self.found and self.marks:                        # 팔이 움직여도 공구를 따라가게 지금 카메라 자리에서 다시 그린다
+            T = self.camera(self.robot.posj())
+            if min(((P - T[:3, 3]) @ T[:3, 2]).min() for P in self.marks) < 50:
+                return img                                   # 카메라 옆이나 뒤에 있어 그릴 수 없다
+            outline, bar, long = (np.clip(self.project(T, P), -5000, 5000) for P in self.marks)
+            cv2.polylines(img, [np.int32(outline)], True, (0, 220, 0), 2)
+            cv2.polylines(img, [np.int32(bar)], False, (255, 80, 0), 5)
+            cv2.arrowedLine(img, *[tuple(int(t) for t in p) for p in long], (0, 0, 255), 3, tipLength=0.2)
+            cv2.circle(img, tuple(int(t) for t in bar.mean(0)), 7, (0, 140, 255), -1)
         return img
 
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
         T = self.camera(q)
-        found = find(dep, self.K, T, self.table, q, self.roi)
+        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head)
         g, gap = found.grasp, found.floor - self.table
-        log.info(f"공구: x {g.point[0]:.0f}, y {g.point[1]:.0f}, x축 {g.handle_deg:.0f}도, 길이 {g.length:.0f}, 잡을 폭 {g.width:.0f}, 높이 {found.top:.0f}mm")
+        log.info(f"공구: x {g.point[0]:.0f}, y {g.point[1]:.0f}, x축 {g.handle_deg:.0f}도, 길이 {g.length:.0f}, 가운데에서 {np.hypot(*np.subtract(g.point, found.middle)):.0f} 옆, 잡을 폭 {g.width:.0f}, 높이 {found.top:.0f}mm")
         if abs(gap) > FLOOR_GAP:
             raise Stop(f"카메라로 본 바닥이 설정한 책상 높이와 {gap:+.0f}mm 다릅니다. 판을 깔았으면 table_z를 다시 재세요.")
-        got = middle_height(self.cfg["table_z"], self.cfg["table_width"], g.width, found.top, max(gap, 0.0))   # 둘 중 높은 바닥을 믿는다
+        got = grip_height(self.cfg["table_z"], self.cfg["table_width"], g.width, g.close_to, found.top, max(gap, 0.0), self.clear)   # 둘 중 높은 바닥을 믿는다
         if got is None:
             raise Stop(f"높이가 {found.top:.0f}mm뿐이라, 바닥에 닿지 않고는 잡을 수 없습니다.")
         z, tip, raised = got
-        log.info(f"손끝을 바닥에서 {tip:.0f}mm 높이에 맞춥니다" + (" (가운데로 가면 닫을 때 바닥에 닿아서 올렸습니다)." if raised else " (공구 높이의 가운데)."))
+        opened = tip + tip_length(g.width, self.cfg["table_width"]) - tip_length(g.open_to, self.cfg["table_width"])
+        log.info(f"손끝 높이(바닥에서): 벌리고 내려가면 {opened:.0f}mm, 오므리면 {tip:.1f}mm. 공구를 위에서 {found.top - tip:.1f}mm 깊이로 뭅니다"
+                 + (" (더 내려가면 놓쳤을 때 바닥에 닿습니다)." if raised else "."))
         first = self.shots[0]                                # 처음 자리 둘레는 사람이 비었다고 확인한 곳이다
         self.space = Space(self.table, first[2])
         for d, j in ((first[1], first[2]), (dep, q)):
             self.space.add(d, self.K, self.camera(j), j)
         self.space.stand(q)
-        self.path = None
+        self.path, self.found, self.z = None, found, z
         ways = candidates(*g.point, g.close_deg, self.table, q, (0,), z - TIP - self.table, ABOVE)
-        for _, name, above, _, why in ways:
+        for _, name, above, down, why in ways:
             path = between(q, above)
-            if not why and self.space.clear(path):
+            if not why and self.fits(above, down) and self.space.clear(path):
                 self.path = path
                 break
         a = np.radians(g.close_deg)
         ends = [[*(np.array(g.point) + s * g.open_to / 2 * np.array([np.cos(a), np.sin(a)])), found.floor + found.top] for s in (-1, 1)]
         b = np.radians(g.handle_deg)                         # 물체의 x축: 긴 방향, 머리 쪽이 +
         long = [[*(np.array(g.point) + d * np.array([np.cos(b), np.sin(b)])), found.floor + found.top] for d in (0, 50)]
-        self.long = self.project(T, np.array(long))
-        self.found, self.z, self.bar = found, z, self.project(T, np.array(ends))
+        flat = to_plane(found.outline, self.K, T, found.floor + found.top)
+        self.marks = np.c_[flat, np.full(len(flat), found.floor + found.top)], np.array(ends), np.array(long)
         if self.path is None:
             why = next((w for *_, w in ways if w), "") if all(w[4] for w in ways) else "가는 길이 비어 있는지 확인하지 못했습니다"
             raise Stop(f"그 자리까지 안전하게 갈 수 없습니다({why}). 공구를 상자 가운데 가까이 옮겨 주세요.")
         log.info(f"팔 자세: {name}, 가장 많이 도는 관절 {np.abs(self.path[-1] - q).max():.0f}도")
 
+    def fits(self, above, down):
+        """이 팔 자세로 하려는 일을 다 할 수 있는지. 잡은 뒤 더 움직이는 프로그램이 바꿔 쓴다."""
+        return True
+
+    def check_held(self):
+        """들고 있어야 하는데 놓쳤으면 Dropped. '잡음' 신호는 손가락끼리 닿아도 켜질 수 있어 폭도 본다."""
+        if self.held is None:
+            return
+        gripped, now = bool(self.rg.status() & grip.GRIPPED), self.rg.width()
+        if not gripped or now <= EMPTY or abs(now - self.held) >= SLIP:
+            raise Dropped(f"공구를 놓쳤습니다(폭 {self.held:.1f}mm -> {now:.1f}mm).")
+
+    def rise_empty(self):
+        """놓친 뒤에 닫힌 채로 올라간다. 내려가거나 그 자리에서 벌리면 떨어진 공구를 건드린다."""
+        status, now = self.rg.wait(), self.rg.width()        # 놓친 직후에는 아직 오므라드는 중일 수 있다
+        end = time.monotonic() + 3.0
+        while self.robot.busy():                             # 정지 명령을 받은 팔이 다 멈춘 뒤에 올라간다
+            if time.monotonic() > end:
+                raise Stop("공구를 놓쳤는데 팔이 멈추지 않습니다. 비상정지 버튼을 누르세요.")
+            time.sleep(0.05)
+        self.held = None
+        if status & grip.GRIPPED and now > EMPTY:            # 높이 들었다가 떨어뜨릴 수 있으니 사람에게 맡긴다
+            raise Stop(f"공구가 손가락에서 미끄러져 멈췄습니다(지금 폭 {now:.1f}mm). 공구를 받치고 그리퍼를 벌려 주세요.")
+        self.line(self.z + ABOVE, "이동: 올라가기")
+
     def line(self, z, text):
-        """그 자리에서 수직으로 z까지"""
+        """그 자리에서 수직으로 z까지. 공구를 들고 있으면 가는 동안 놓쳤는지도 본다."""
         pose = self.robot.posx()
         pose[2] = float(z)
         far = abs(self.robot.posx()[2] - z)
+
+        def left():
+            self.check_held()
+            return float(np.linalg.norm(np.subtract(self.robot.posx()[:3], pose[:3]))), 0.0
         if far > 0.3:
-            self.watch(lambda: self.robot.start_line(pose, DOWN),
-                       lambda: (float(np.linalg.norm(np.subtract(self.robot.posx()[:3], pose[:3]))), 0.0), far / DOWN * 2 + 8, text)
+            self.watch(lambda: self.robot.start_line(pose, DOWN), left, far / DOWN * 2 + 8, text)
 
     def fingers(self, width):
         """(움직인 뒤의 폭, 무언가를 잡았는지)"""
@@ -188,6 +242,11 @@ class Pick(Scan):
         self.rg.move(width, FORCE)
         status = self.rg.wait()
         return self.rg.width(), bool(status & grip.GRIPPED)
+
+    def caught(self, width, gripped):
+        """잡았는지. '잡음' 신호가 켜져도 오므리라고 한 폭까지 다 닫혔으면 못 잡은 것이다."""
+        self.marks = None                                    # 오므리면 공구가 움직이므로 찾은 자리를 더는 그리지 않는다
+        return gripped and width > max(EMPTY, self.found.grasp.close_to + 2)
 
     def back_to(self, goal, text):
         path = between(self.robot.posj(), goal)
@@ -203,17 +262,22 @@ class Pick(Scan):
         if abs(width - open_to) > 5:
             raise Stop(f"손가락이 {open_to:.0f}mm로 벌어지지 않았습니다(지금 {width:.0f}mm).")
         self.line(self.z, "이동: 내려가기")
-        width, gripped = self.fingers(0)
-        ok, why = gripped and width > EMPTY, f"오므린 폭 {width:.1f}mm"
+        width, gripped = self.fingers(self.found.grasp.close_to)     # 다 오므리지 않아 더 낮게 잡을 수 있다
+        ok, why = self.caught(width, gripped), f"오므린 폭 {width:.1f}mm"
         if ok:
-            self.line(self.z + RAISE, "이동: 들기")
-            end = time.monotonic() + HOLD
-            while ok and time.monotonic() < end:
-                self.show("들고 있는지 확인하는 중")
-                now = self.rg.width()
-                ok = abs(now - width) < SLIP and bool(self.rg.status() & grip.GRIPPED)
-            why += f", 든 뒤 {now:.1f}mm"
-            self.line(self.z, "이동: 내려놓기")
+            self.held = width
+            try:
+                self.line(self.z + RAISE, "이동: 들기")
+                end = time.monotonic() + HOLD
+                while time.monotonic() < end:
+                    self.show("들고 있는지 확인하는 중")
+                    self.check_held()
+                why += f", 든 뒤 {self.rg.width():.1f}mm"
+                self.line(self.z, "이동: 내려놓기")
+            except Dropped as e:
+                self.rise_empty()
+                return False, f"{why}, {e}"
+            self.held = None
         self.fingers(open_to)
         self.line(self.z + ABOVE, "이동: 올라가기")
         return ok, why
@@ -254,7 +318,7 @@ class Pick(Scan):
                 continue
             _, dep, q = self.look("그대로인지 확인하는 중")    # 기다리는 동안 공구를 옮겼을 수 있다
             try:
-                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi).grasp.point, self.found.grasp.point))
+                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi, self.from_head).middle, self.found.middle))
             except Stop:
                 moved = np.inf
             if moved > 5:
