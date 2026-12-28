@@ -1,0 +1,66 @@
+import numpy as np
+import pytest
+
+from gt_vision.grasp import CannotGrasp, holding, plan, to_plane
+
+# 길이 300, 손잡이 폭 30, 머리 25 x 110인 망치. 머리는 +x 쪽이고 한쪽(장도리)이 더 길다
+HAMMER = np.array([[0, -15], [275, -15], [275, -45], [300, -45], [300, 65], [275, 65], [275, 15], [0, 15]], float)
+STICK = np.array([[0, -13], [328, -13], [328, 13], [0, 13]], float)
+
+
+def place(shape, deg, at=(400, 50)):
+    a = np.radians(deg)
+    return shape @ np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]]) + at
+
+
+def off(a, b, turn):
+    return abs((a - b + turn / 2) % turn - turn / 2)
+
+
+@pytest.mark.parametrize('deg', range(0, 360, 15))
+def test_어떻게_놓여도_같은_곳을_잡음(deg):
+    g = plan(place(HAMMER, deg))
+    assert off(g.handle_deg, deg, 360) < 1.5
+    assert off(g.close_deg, deg + 90, 180) < 1.5
+    assert abs(g.width - 30) < 2 and abs(g.length - 300) < 4
+    assert np.linalg.norm(np.array(g.point) - place(np.array([[255, 0]]), deg)[0]) < 4
+
+
+@pytest.mark.parametrize('deg', [10, 130, 250])
+def test_저장한_비율로_잡음(deg):
+    g = plan(place(HAMMER, deg), ratio=0.4)
+    assert np.linalg.norm(np.array(g.point) - place(np.array([[180, 0]]), deg)[0]) < 4
+
+
+def test_윤곽이_거칠어도_크게_벗어나지_않음():
+    rng = np.random.default_rng(0)
+    corners = np.vstack([HAMMER, HAMMER[:1]])
+    line = np.vstack([np.linspace(p, q, 40, endpoint=False) for p, q in zip(corners, corners[1:])])
+    for deg in (20, 200):
+        g = plan(place(line + rng.normal(0, 1, line.shape), deg), ratio=0.3)
+        assert np.linalg.norm(np.array(g.point) - place(np.array([[210, 0]]), deg)[0]) < 5
+
+
+def test_머리가_없으면_가운데만_잡음():
+    assert np.allclose(plan(place(STICK, 30)).point, place(np.array([[164, 0]]), 30)[0], atol=2)
+    with pytest.raises(CannotGrasp):
+        plan(STICK, ratio=0.2)
+
+
+def test_못_잡을_것은_거절():
+    with pytest.raises(CannotGrasp):
+        plan(HAMMER, ratio=0.04)             # 머리는 폭이 110이라 들어가지 않는다
+    with pytest.raises(CannotGrasp):
+        plan(np.array([[0, 0], [50, 0], [50, 50], [0, 50]]))
+
+
+def test_폭으로_잡았는지_판단():
+    g = plan(HAMMER)
+    assert holding(29, g) and not holding(g.close_to, g) and not holding(60, g)
+
+
+def test_픽셀을_책상_좌표로():
+    K = np.array([[600, 0, 320], [0, 600, 240], [0, 0, 1.0]])
+    T = np.diag([1.0, -1, -1, 1])            # 500mm 위에서 똑바로 내려다봄
+    T[:3, 3] = 400, 0, 500
+    assert np.allclose(to_plane([[320, 240], [440, 240], [320, 360]], K, T, 20), [[400, 0], [496, 0], [400, -96]])
