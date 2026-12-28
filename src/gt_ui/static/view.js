@@ -19,14 +19,14 @@ void main() {
   float light = .45 + .55 * max(0., dot(vec3(d.x, -d.y, h), normalize(vec3(-.4, .7, .6))));
   o = vec4((kind > 3.5 ? vec3(.98, .93, .82) : kind > 2.5 ? vec3(.45, .85, .4) : kind > 1.5 ? vec3(1., .45, .2) : kind > .5 ? vec3(.96, .74, .12) : vec3(.93, .95, .94)) * light, a);
 }`;
-// 로봇의 실제 겉모양. 부분마다 자리(u)를 곱하고, 면의 방향은 화면에서 구한다.
+// 로봇의 실제 겉모양. 부분마다 자리(u)를 곱한다.
 const SHELL = `#version 300 es
-in vec3 p; in vec3 c; in float part; uniform mat4 m; uniform mat4 u[13]; out vec3 at; flat out vec3 v;
-void main() { vec4 q = u[int(part + .5)] * vec4(p, 1.); at = q.xyz; v = c; gl_Position = m * q; }`;
+in vec3 p; in vec3 c; in float part; in vec3 n; uniform mat4 m; uniform mat4 u[13]; out vec3 at; out vec3 side; flat out vec3 v;
+void main() { mat4 t = u[int(part + .5)]; vec4 q = t * vec4(p, 1.); at = q.xyz; side = mat3(t) * n; v = c; gl_Position = m * q; }`;
 const FACE = `#version 300 es
-precision highp float; in vec3 at; flat in vec3 v; out vec4 o; uniform vec3 eye;
+precision highp float; in vec3 at; in vec3 side; flat in vec3 v; out vec4 o; uniform vec3 eye;
 void main() {
-  vec3 n = normalize(cross(dFdx(at), dFdy(at))), e = normalize(eye - at); if (dot(n, e) < 0.) n = -n;
+  vec3 n = normalize(side), e = normalize(eye - at); if (dot(n, e) < 0.) n = -n;
   float light = .38 + .5 * max(0., dot(n, normalize(vec3(-.3, .5, .8)))) + .2 * max(0., dot(n, e));
   o = vec4(v * light, 1.);
 }`;
@@ -77,7 +77,7 @@ function scene(canvas) {
   const map = thing(points, 16, cloud), live = thing(points, 16, cloud), grid = thing(points, 16, cloud);
   const ball = [["p", 3, g.FLOAT, 0], ["k", 2, g.FLOAT, 12]];
   const robot = thing(round, 20, ball), hooks = thing(round, 20, ball);
-  const shell = thing(face, 16, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15]]);
+  const shell = thing(face, 20, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15], ["n", 3, g.BYTE, 16]]);
   let bones = null, bubbles = false;
   let tags = [];
 
