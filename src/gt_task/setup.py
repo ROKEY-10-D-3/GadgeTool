@@ -17,6 +17,8 @@ setup(
     description='작업 순서 결정과 명령 변경 대응',
     license='TODO: License declaration',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'ruler_task = gt_task.ruler_task:cli',
+        ],
     },
 )

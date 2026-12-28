@@ -1,0 +1,10 @@
+# 자 고정에 쓰는 값. 길이는 mm. 상대 경로는 이 파일이 있는 폴더 기준이다.
+# 로봇, 카메라, 그리퍼의 위치나 책상 받침이 바뀌면 다시 재야 한다.
+
+calibration: T_gripper2camera.npy   # TCP에서 본 카메라 위치(4x4). 2026-12-24에 auto_calib로 구함
+tcp: GripperDA_v1                   # 아래 값을 잴 때의 TCP 이름
+table_z: 42.639                     # 닫힌 손끝이 책상에 닿을 때의 TCP 높이. 스펀지 없이 2026-12-24에 잼
+table_width: 1.0                    # 그때 그리퍼가 알려 준 폭
+
+gripper_ip: 192.168.1.1
+onrobot_dir: ~/corecode/Calibration_Tutorial   # 수업의 onrobot.py가 있는 곳. 저장소에는 넣지 않는다
