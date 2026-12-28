@@ -1,9 +1,10 @@
-"""버튼(Enter)이나 시동어로 듣기를 시작하고, 이어지는 한 문장을 명령으로 바꾼다."""
+"""버튼(Enter)이나 시동어로 듣기를 시작하고, 이어지는 한 문장을 명령으로 바꾼다. 말 대신 글로 쳐도 된다."""
 
 import io
 import os
 import select
 import sys
+import time
 import wave
 
 import rclpy
@@ -31,18 +32,22 @@ def to_wav(audio):
 
 
 class Button:
-    """터미널의 Enter를 버튼으로 쓴다."""
+    """터미널의 Enter를 버튼으로 쓴다. 글을 치고 Enter를 누르면 말 대신 그 글을 명령으로 쓴다."""
+
+    muted = False  # True면 마이크를 듣지 않고 글만 받는다
 
     def __init__(self):
         self._open = True
 
-    def pressed(self):
+    def read(self):
+        """입력이 없으면 None, Enter만 누르면 '', 글을 쳤으면 그 글."""
         if not self._open or not select.select([sys.stdin], [], [], 0)[0]:
-            return False
-        if sys.stdin.readline() == '':  # 입력이 닫힘
+            return None
+        line = sys.stdin.readline()
+        if line == '':  # 입력이 닫힘
             self._open = False
-            return False
-        return True
+            return None
+        return line.strip()
 
 
 class ListenNode(Node):
@@ -104,13 +109,25 @@ class ListenNode(Node):
                               blocksize=FRAME, device=device)
 
     def run(self):
-        with self.open_mic() as mic:
+        try:
+            mic = self.open_mic()
+        except Exception as error:  # 마이크가 없어도 글로는 쓸 수 있어야 한다
+            self.get_logger().error(f'마이크를 열지 못해 글만 받음: {error}')
+            self._notify('no_mic')
+            self.run_typed()
+            return
+        with mic:
             called = False
             while rclpy.ok():
                 audio = self.listen_once(lambda: mic.read(FRAME)[0].flatten(), called)
                 if not rclpy.ok():
                     break
                 mic.stop()  # 변환하는 동안 쌓인 소리는 버린다
+                if isinstance(audio, str):  # 글로 친 명령
+                    called = False
+                    self.take_typed(audio)
+                    mic.start()
+                    continue
                 text = self.transcribe(audio) if audio is not None else None
                 # 반응이 늦어 시동어만 또 말했으면, 다시 부르지 않아도 이어서 듣는다
                 called = bool(text) and not called and not WAKE.sub('', text).strip(' ,.!?')
@@ -118,21 +135,45 @@ class ListenNode(Node):
                     self.interpret(WAKE.sub('', text).strip())
                 mic.start()
 
+    def run_typed(self):
+        while rclpy.ok():
+            self._notify('waiting')
+            text = None
+            while not text and rclpy.ok():
+                time.sleep(0.05)
+                text = self._button.read()
+            if text:
+                self.take_typed(text)
+
+    def take_typed(self, text):
+        self.get_logger().info(f'글로 입력: "{text}"')
+        self._notify('text', text)
+        self.interpret(WAKE.sub('', text).strip())
+
     def listen_once(self, read, called=False):
-        """시동을 기다렸다가 한 문장을 녹음한다. 말이 없거나 종료하면 None. called면 시동은 건너뛴다."""
+        """시동을 기다렸다가 한 문장을 녹음한다. 말이 없거나 종료하면 None. called면 시동은 건너뛴다.
+        글을 치면 녹음하지 않고 그 글을 돌려준다."""
         noise = NoiseFloor()
         ignore_sec = 0.0
         if self._wake:
             self._wake.reset()
-        self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter'))
+        self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter') + ' (글로 쳐도 됩니다)')
         self._notify('waiting', self._wake.phrase if self._wake else None)
         while not called:
             if not rclpy.ok():
                 return None
             frame = read()
+            typed = self._button.read()
+            if typed:
+                return typed
+            if self._button.muted:
+                if self._wake:
+                    self._wake.reset()  # 끄기 전의 소리가 다시 켠 뒤에 이어지지 않게 한다
+                self._notify('level', (0.0, noise.threshold))
+                continue
             noise.add(frame)
             self._notify('level', (rms(frame), noise.threshold))
-            if self._button.pressed():
+            if typed == '':
                 self.get_logger().info('버튼으로 시동')
                 break
             if not self._wake:
@@ -154,6 +195,11 @@ class ListenNode(Node):
         utterance = Utterance(threshold, ignore_sec=ignore_sec)
         while rclpy.ok():
             frame = read()
+            typed = self._button.read()
+            if typed:
+                return typed
+            if self._button.muted:
+                return None
             self._notify('level', (rms(frame), threshold))
             state = utterance.feed(frame)
             if state == DONE:
