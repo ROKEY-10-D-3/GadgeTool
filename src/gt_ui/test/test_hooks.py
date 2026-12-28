@@ -15,7 +15,7 @@ def folder(tmp_path):
 
 def write(folder, **change):
     data = json.loads((folder / "hooks.json").read_text())
-    data["hooks"] = [{"type": "bent", "row": 3, "cols": [16, 17], **change}]
+    data["hooks"] = [{"type": "bent", "row": 2, "cols": [15, 16], **change}]
     (folder / "hooks.json").write_text(json.dumps(data))
 
 
@@ -32,7 +32,7 @@ def test_shape(folder):
     assert np.linalg.norm(np.cross(straight.tip - straight.base, bent.bend - bent.base)) == pytest.approx(0, abs=1e-6)
 
 
-@pytest.mark.parametrize("change", [{"cols": [16, 18]}, {"cols": [16]}, {"cols": [20, 21]}, {"type": "x"}, {"row": 21}])
+@pytest.mark.parametrize("change", [{"cols": [15, 17]}, {"cols": [15]}, {"cols": [19, 20]}, {"cols": [-1, 0]}, {"type": "x"}, {"row": 20}])
 def test_wrong_file(folder, change):
     write(folder, **change)
     with pytest.raises(ValueError):

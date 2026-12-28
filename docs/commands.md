@@ -34,8 +34,8 @@
 
 - `hold`와 `release`는 정해 둔 말이면 바로, 그 밖의 말이면 GPT에 물어 판단한다(`judge_model` 파라미터, 비우면 묻지 않음). 확실하지 않으면 발행하지 않는다.
 - 지금은 `listen`이 `deliver`, `hold`, `release`를, [화면](ui.md)이 `return`, `stop`, `cancel`까지 발행한다. `hold`, `release`는 `ruler_task`가 받는다. `stop`은 로봇에 직접 연결한 화면도 바로 처리한다.
-- `ros2 run gt_task tool_task`는 `voice_command`에서 `return`을 받는다. 화면에서 "망치 갖다 놔"라고 하면 `return hammer`가 온다. **실제 로봇이 움직인다.** 단계를 진행할 때마다 노드를 켠 터미널에서 Enter로 확인한다. 화면의 "로봇은 움직이지 않아요" 문구는 아직 남아 있다.
-- `tool_task`는 이동 중이거나 Enter를 기다릴 때 `stop`, `cancel`을 받으면 작업을 끝낸다. 공구를 따로 내려놓거나 이어서 하지 않는다. 작업 중 다른 요청은 거절한다. `deliver`는 걸이에서 빼는 동작이 없어 알리기만 한다.
+- `ros2 run gt_task tool_task`는 `voice_command`에서 `return`을 받는다. 화면에서 "망치 갖다 놔"라고 하면 `return hammer`가 온다. **실제 로봇이 움직인다.** 단계를 진행할 때마다 노드를 켠 터미널에서 Enter로 확인한다. 비었는지 모르는 후크가 있으면 움직이기 전에 먼저 묻는다.
+- `tool_task`는 이동 중이거나 Enter를 기다릴 때 `stop`, `cancel`을 받으면 작업을 끝낸다. 이동 중이면 바로 정지한다. 공구를 따로 내려놓거나 이어서 하지 않는다. **공구를 쥔 뒤에 멈추면 다음 명령을 받지 않는다.** 공구를 빼고 팔을 홈포즈로 옮긴 뒤 `tool_task`를 다시 켠다. DB에는 그 공구의 위치를 모른다고 남긴다. 작업 중 다른 요청은 거절한다. `deliver`는 걸이에서 빼는 동작이 없어 알리기만 한다.
 - `tool_task`는 작업 중 `robot-run`과 같은 잠금을 쓴다. 잠금 파일이 없으면 적용되지 않고 `ruler_task`는 직접 잠그지 않으므로 **두 노드를 함께 켜지 않는다.**
 
 ## 상태별 행동 (계획)

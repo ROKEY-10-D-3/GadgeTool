@@ -27,7 +27,7 @@ def test_구멍_크기로_후크를_고름():
 
 def test_머리는_이웃한_두_후크에만_얹음():
     good = [p for p in h.pairs(TOOLS["hammer"], RACK) if h.fit(TOOLS["hammer"], p).ok]
-    assert [[k[0] for k in p] for p in good] == [["3행 16-17열", "3행 18-19열"]]
+    assert [[k[0] for k in p] for p in good] == [["2행 15-16열", "2행 17-18열"]]
     assert not h.fit({**TOOLS["hammer"], "right": 28.0}, good[0]).ok
 
 

@@ -1,8 +1,8 @@
 {
  "hooks": [
-  {"row": 3, "cols": [18, 19], "type": "bent"},
-  {"row": 3, "cols": [16, 17], "type": "bent"},
-  {"row": 3, "cols": [10, 11], "type": "straight"}
+  {"row": 2, "cols": [17, 18], "type": "bent"},
+  {"row": 2, "cols": [15, 16], "type": "bent"},
+  {"row": 2, "cols": [9, 10], "type": "straight"}
  ],
  "tools": {
   "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0},

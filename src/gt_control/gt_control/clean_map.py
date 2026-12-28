@@ -63,7 +63,7 @@ def rack_frame(rack):
 
 
 def find_holes(img, seen):
-    """구멍 격자. (행, 열, 가로 mm, 세로 mm)의 목록과 간격. 왼쪽 위가 1행 1열이다."""
+    """구멍 격자. (행, 열, 가로 mm, 세로 mm)의 목록과 간격. 왼쪽 위가 0행 0열이다."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     dark = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
     dark[~cv2.erode(seen.astype(np.uint8), np.ones((15, 15))).astype(bool)] = 0
@@ -90,7 +90,7 @@ def find_holes(img, seen):
     use = np.linalg.norm(P - o - ij @ A, axis=1) < 3
     ij = ij[use]
     keep = [[v for v in range(ij[:, k].min(), ij[:, k].max() + 1) if (ij[:, k] == v).sum() >= 5] for k in (0, 1)]
-    holes = [(r + 1, c + 1, *(o + np.array([i, j]) @ A)) for r, j in enumerate(keep[1]) for c, i in enumerate(keep[0])]
+    holes = [(r, c, *(o + np.array([i, j]) @ A)) for r, j in enumerate(keep[1]) for c, i in enumerate(keep[0])]
     error = np.linalg.norm(P[use] - o - ij @ A, axis=1)
     return holes, float(np.linalg.norm(A[0])), float(np.sqrt((error ** 2).mean())), int(use.sum())
 
@@ -111,7 +111,7 @@ def make(source, target):
     for r, c, x, y in holes:
         at = (int(x / MM), int(y / MM))
         cv2.circle(note, at, 9, (0, 200, 0), 1, cv2.LINE_AA)
-        for show, text, p in ((r == 1, c, (at[0] - 8, at[1] - 14)), (c == 1, r, (at[0] - 34, at[1] + 5))):
+        for show, text, p in ((r == 0, c, (at[0] - 8, at[1] - 14)), (c == 0, r, (at[0] - 34, at[1] + 5))):
             if show:
                 cv2.putText(note, str(text), p, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 255), 1, cv2.LINE_AA)
     cv2.imwrite(f"{target}/rack_holes.png", note)
@@ -148,5 +148,5 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     got = make(*map(os.path.expanduser, sys.argv[1:]))
     n = got["holes"]
-    rows, cols = (max((t[k] for t in n["list"]), default=0) for k in ("row", "col"))
+    rows, cols = (max((t[k] + 1 for t in n["list"]), default=0) for k in ("row", "col"))
     sys.stdout.write(f"구멍 {rows}행 {cols}열, 간격 {n['pitch']}mm, 실제로 본 구멍 {n['seen']}개, 격자와의 차이 {n['error']}mm\n")
