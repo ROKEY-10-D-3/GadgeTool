@@ -20,8 +20,8 @@ from gt_interfaces.msg import VoiceCommand
 from gt_voice.advice import Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import Result, parse
-from gt_voice.ruler_voice import ANSWER, EARS_ENV, WAKE, beep, mend
+from gt_voice.command import WAKE, Result, parse, stop_action
+from gt_voice.ruler_voice import ANSWER, EARS_ENV, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
 from gt_voice.wake import LocalEar, ModelWake, SpeechWake
@@ -318,6 +318,11 @@ class ListenNode(Node):
                 return
             dialog = self._dialog
             self._work = self._dialog = None
+            action = stop_action(text)
+            if action:
+                if hasattr(self, '_publisher'):
+                    ListenNode.reply(self, Result(action=action), request)
+                return
             if STOP.search(re.sub(r'[\W_]', '', text)):
                 return
             deadline = time.monotonic() + LIMIT

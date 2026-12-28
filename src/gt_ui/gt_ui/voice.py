@@ -2,22 +2,18 @@
 
 마이크를 못 써도 글은 받는다. 그때는 같은 해석 함수(parse)를 여기서 부른다."""
 import queue
-import re
 import threading
 import time
 from collections import deque
 from contextvars import ContextVar
 
 from gt_voice.advice import Advisor
-from gt_voice.command import parse
+from gt_voice.command import parse, stop_action
 from gt_voice.tool_db import ToolDB, ToolDBError
 from rclpy.logging import get_logger
 
 TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
          "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
-# ListenNode가 아직 모르는 말. 문장 전체가 이 말일 때만 받는다
-STOP = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
-CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
 READY = ("waiting", "listening", "transcribing", "typed")
 log = get_logger("ui_voice")
 
@@ -40,7 +36,7 @@ class Keys:
 
     @staticmethod
     def is_stop(text):
-        return STOP.fullmatch(re.sub(r"[\W_]", "", text))
+        return stop_action(text) == "stop"
 
     def press(self, text="", request=None):
         self.inputs.put((request or self.generation, text))
@@ -178,8 +174,7 @@ class Voice:
         return shelf.deliver(how, text, stops, "deliver", tool) is True
 
     def special(self, how, text, request=None):
-        whole = re.sub(r"[\W_]", "", text)
-        action = "stop" if STOP.fullmatch(whole) else "cancel" if CANCEL.fullmatch(whole) else ""
+        action = stop_action(text)
         if action:
             if action == "cancel":
                 self.invalidate()
@@ -207,8 +202,8 @@ class Voice:
             node.forget()
         return True
 
-    def write(self, text):
-        request = self.keys.generation
+    def write(self, text, request=None):
+        request = request or self.keys.generation
         text = str(text or "").strip()[:200]
         if not text:
             return

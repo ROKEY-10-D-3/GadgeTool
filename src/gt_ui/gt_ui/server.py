@@ -155,6 +155,8 @@ class Desk:
                 self.turn("작업", "", "error", "작업 노드가 받지 않았어요. 담당자를 불러 주세요.", action, tool)
 
     def others(self, action, tool):
+        if action in ("stop", "cancel"):
+            self.voice.forget()
         if not self.voice.alive:                             # 이 서버의 음성 노드가 보낸 것은 accepted가 보여 준다
             self.turn("다른 화면", "", "command", understood(action, tool), action, tool)
 
@@ -236,32 +238,41 @@ class Desk:
         self.voice.invalidate()
         count = None
 
-        def stop_task():
+        def publish():
             nonlocal count
             try:
                 with self.voice.keys.publishing:
                     count = self.link.send("stop", "")
             except Exception as error:
                 log.error(f"작업 노드 멈춤 실패: {error!r}")
+
+        def clear():
             try:
                 self.voice.forget()
             except Exception as error:
                 log.error(f"멈춘 뒤 대화를 지우지 못했습니다: {error!r}")
+
+        def stop_task():
+            publish()
+            clear()
 
         try:
             worker = threading.Thread(target=stop_task, daemon=True)
             worker.start()
         except RuntimeError:
             worker = None
+            publish()
         try:
             done = self.robot is None or self.pendant.halt()
         except Exception as error:
             log.error(f"직접 정지 실패: {error!r}")
             done = False
         if worker:
-            worker.join()
+            worker.join(timeout=2.0)
+            if worker.is_alive():
+                raise Refused("작업 노드에 멈춤이 전달됐는지 확인할 수 없습니다. 비상정지 버튼을 누르세요.")
         else:
-            stop_task()
+            clear()
         if count is None:
             raise Refused("작업 노드에 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")
         self.say("warn", f"{who}: 멈춤")
@@ -429,12 +440,16 @@ def make_app(desk):
         pushing, jobs = asyncio.create_task(push()), set()
         try:
             while True:
-                message = json.loads(await socket.receive_text())
+                raw = await socket.receive_text()
+                request = desk.voice.keys.generation
+                message = json.loads(raw)
                 if not isinstance(message, dict):
                     message = {}
                 if message.get("type") == "beat":
                     desk.pendant.beat(id(socket))
                 elif message.get("type") in ("stop", "grip", "command", "write", *EDITS):      # 앞의 명령을 기다리지 않는다
+                    if message.get("type") == "write":
+                        message["request"] = request
                     job = asyncio.create_task(answer(message))
                     jobs.add(job)
                     job.add_done_callback(jobs.discard)
@@ -464,7 +479,7 @@ def make_app(desk):
             if kind == "stop":
                 desk.stop("사용자")
             elif kind == "write":
-                desk.voice.write(message["text"])
+                desk.voice.write(message["text"], message["request"])
             elif kind == "talk":
                 desk.voice.talk()
             elif kind in ("hooks", "retry_hooks"):

@@ -78,3 +78,15 @@ def parse(text, aliases):
     if len(sides) > 1:
         return Result(ask='왼쪽과 오른쪽 중 어디에 드릴까요?')
     return Result(action='_'.join(['deliver', *sides]), tool=tools.pop())
+
+
+# 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 있으면 받지 않는다(로봇이 움직이므로)
+WAKE = re.compile(r"(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트][\s,.!?야아]*", re.I)
+HALT = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
+CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
+
+
+def stop_action(text):
+    """시동어를 뺀 문장 전체가 멈춤이나 취소일 때만 보낸다."""
+    whole = re.sub(r'[\W_]', '', WAKE.sub('', text))
+    return 'stop' if HALT.fullmatch(whole) else 'cancel' if CANCEL.fullmatch(whole) else ''

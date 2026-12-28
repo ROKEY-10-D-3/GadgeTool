@@ -138,7 +138,7 @@ class RosLink(Link):
         self.tasks = {}
         self.pending, self.reply = deque(), object()       # 발행 전과 같은 표시면 아직 답이 없다
         self.offset, self.first_stamp = None, 0
-        self.mine, self.scan_subs = [], []
+        self.mine, self.scan_subs = deque(maxlen=10), []
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
         node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
         node.create_subscription(String, "task_state", self.state, 10)
@@ -150,9 +150,9 @@ class RosLink(Link):
     def hear(self, message):
         """내가 보낸 명령도 되돌아온다. 그것을 뺀 나머지만 알린다."""
         command = (message.action, message.tool)
-        if command in self.mine:
+        try:
             self.mine.remove(command)
-        else:
+        except ValueError:
             if message.action in ("stop", "cancel"):
                 self.reply = object()
             self.other(*command)
@@ -201,9 +201,18 @@ class RosLink(Link):
     def send(self, action, tool):
         """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
         count = self.listeners()
-        self.mine = [*self.mine[-9:], (action, tool)]
+        command = (action, tool)
+        self.mine.append(command)
         before = self.reply
-        self.pub.publish(self.kind(action=action, tool=tool))
+        try:
+            self.pub.publish(self.kind(action=action, tool=tool))
+        except Exception:
+            # 보내지 못한 명령 때문에 다른 화면의 멈춤을 메아리로 보지 않는다.
+            try:
+                self.mine.remove(command)
+            except ValueError:
+                pass
+            raise
         self.sent(action, tool, before)
         return count
 
