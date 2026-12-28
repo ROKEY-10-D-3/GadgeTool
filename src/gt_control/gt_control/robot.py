@@ -123,6 +123,7 @@ class Robot:
                           ("motion/check_motion", srv.CheckMotion),
                           ("motion/move_joint", srv.MoveJoint),
                           ("motion/move_line", srv.MoveLine),
+                          ("motion/move_spline_joint", srv.MoveSplineJoint),
                           ("motion/move_stop", srv.MoveStop)):
             c = ros.node.create_client(typ, PREFIX + name)
             if not c.wait_for_service(timeout_sec=5.0):
@@ -179,6 +180,14 @@ class Robot:
     def start_line(self, pose, vel, turn=20.0):
         self.call("motion/move_line", pos=[float(v) for v in pose], vel=[float(vel), float(turn)],
                   acc=[float(vel), float(turn)], time=0.0, radius=0.0, ref=0, mode=0, blend_type=0, sync_type=1)
+
+    def start_spline(self, path, seconds):
+        """관절각들을 멈추지 않고 차례로 지난다. 곧게 가는 이동과 달리 손목을 푸는 방법이 계산과 달라지지 않는다."""
+        from std_msgs.msg import Float64MultiArray
+        if not 2 <= len(path) <= 100:
+            raise Stop(f"한 번에 지날 수 있는 자세는 2~100개입니다({len(path)}개).")
+        self.call("motion/move_spline_joint", pos=[Float64MultiArray(data=[float(v) for v in q]) for q in path], pos_cnt=len(path),
+                  vel=[30.0] * 6, acc=[60.0] * 6, time=float(seconds), mode=0, sync_type=1)
 
     def stop(self):
         try:

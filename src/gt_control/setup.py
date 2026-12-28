@@ -19,6 +19,8 @@ setup(
     entry_points={
         'console_scripts': [
             'auto_calib = gt_control.auto_calib:cli',
+            'hang = gt_control.hang:cli',
+            'hang_run = gt_control.hang_run:cli',
             'posture = gt_control.posture:cli',
             'ruler_hover = gt_control.ruler_hover:cli',
             'ruler_touch = gt_control.ruler_touch:cli',
