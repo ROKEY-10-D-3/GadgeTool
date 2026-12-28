@@ -52,7 +52,8 @@ class Button:
 
 class ListenNode(Node):
     def __init__(self, button=None, on_event=None):
-        """화면을 붙일 때 button(시작 버튼)과 on_event(종류, 값)를 넘긴다."""
+        """화면을 붙일 때 button(시작 버튼)과 on_event(종류, 값)를 넘긴다.
+        on_event('text', 글)이 True를 돌려주면 화면이 이미 처리한 말이라, 여기서 다시 해석하거나 발행하지 않는다."""
         super().__init__('listen')
         self._notify = on_event or (lambda kind, value=None: None)
         # auto: "하이 가제툴" 인식기가 있으면 쓰고, 없으면 model. speech, model, button으로 고정할 수 있다
@@ -131,7 +132,7 @@ class ListenNode(Node):
                 text = self.transcribe(audio) if audio is not None else None
                 # 반응이 늦어 시동어만 또 말했으면, 다시 부르지 않아도 이어서 듣는다
                 called = bool(text) and not called and not WAKE.sub('', text).strip(' ,.!?')
-                if text and not called:
+                if text and not called and not self._taken:
                     self.interpret(WAKE.sub('', text).strip())
                 mic.start()
 
@@ -147,8 +148,8 @@ class ListenNode(Node):
 
     def take_typed(self, text):
         self.get_logger().info(f'글로 입력: "{text}"')
-        self._notify('text', text)
-        self.interpret(WAKE.sub('', text).strip())
+        if not self._notify('text', text):
+            self.interpret(WAKE.sub('', text).strip())
 
     def listen_once(self, read, called=False):
         """시동을 기다렸다가 한 문장을 녹음한다. 말이 없거나 종료하면 None. called면 시동은 건너뛴다.
@@ -222,7 +223,7 @@ class ListenNode(Node):
             return None
         text = result.text.strip()
         self.get_logger().info(f'인식 결과: "{text}"')
-        self._notify('text', text)
+        self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
         return text
 
     def judge(self, text):

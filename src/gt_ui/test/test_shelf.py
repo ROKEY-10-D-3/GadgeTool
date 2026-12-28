@@ -5,7 +5,7 @@ import pytest
 from gt_task.places import EMPTY, FULL, Board, PlaceError, Places
 from gt_ui import hooks, shelf
 from gt_ui.links import FakeLink
-from gt_ui.voice import TOOLS
+from gt_ui.voice import TOOLS, Voice
 
 NAMES = {label: {tool} for tool, label in TOOLS.items()}
 A, B, C = "r3c10-11", "r3c16-17", "r3c18-19"
@@ -52,6 +52,11 @@ def hear(desk, text):
     return done, desk.turns[-1][2:4] if done else None
 
 
+def test_DB에_별명이_없으면_기본_이름을_씀(desk, monkeypatch):
+    monkeypatch.setattr("gt_ui.voice.ToolDB.tool_aliases", lambda self: {})
+    assert Voice(desk).names() == NAMES
+
+
 def test_자리를_정한_뒤에_걸어_달라고_함(desk):
     assert hear(desk, "망치 걸어놔")[1][0] == "error" and desk.sent == []
     assert hear(desk, "망치는 23번 사이에 걸어놔")[1] == ("command", "2, 3번을 자리로 정했어요.")
@@ -81,7 +86,10 @@ def test_DB가_꺼지면_이유를_보이고_살아나면_다시_됨(desk):
     desk.shelf.places.on = False
     desk.shelf.look()
     assert desk.shelf.now == {"ok": False, "note": "DB에 연결하지 못했습니다."}
-    assert hear(desk, "망치 걸어놔")[1][0] == "error"
+    for text in ("망치 걸어놔", "렌치는 2번에 걸어놔"):
+        assert hear(desk, text) == (True, ("error", "DB에 연결하지 못했습니다."))
+    assert hear(desk, "망치 줘") == (False, None)
+    assert desk.sent == []
     with pytest.raises(PlaceError):
         desk.shelf.home("hammer", [B, C])
     desk.shelf.places.on = True

@@ -13,8 +13,8 @@ from rclpy.logging import get_logger
 TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
          "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자"}
 # ListenNode가 아직 모르는 말. 문장 전체가 이 말일 때만 받는다
-STOP = re.compile(r"(?:로봇)?(?:멈춰|정지|스톱|잠깐만?)(?:줘|요|해|해줘)*")
-CANCEL = re.compile(r"(?:취소|됐어)(?:요|해|해줘|해주세요)*")
+STOP = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
+CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
 READY = ("waiting", "listening", "transcribing", "typed")
 log = get_logger("ui_voice")
 
@@ -48,7 +48,7 @@ class Voice:
         self.desk, self.keys = desk, Keys()
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
-        self.need, self.said, self.how, self.typed, self.skip = None, "", "말", [], False
+        self.need, self.said, self.how, self.typed = None, "", "말", []
 
     @property
     def alive(self):
@@ -81,10 +81,10 @@ class Voice:
         self.state, self.note = "off", why
 
     def event(self, kind, value=None):
-        """ListenNode가 알려 주는 일. 뜻은 gt_voice/voice_ui.py와 같다."""
+        """ListenNode가 알려 주는 일. 뜻은 gt_voice/voice_ui.py와 같다. 여기서 처리한 말이면 True를 돌려줘 다시 해석하지 않게 한다."""
         if kind in ("waiting", "listening", "transcribing"):
             if kind == "waiting":
-                self.phrase, self.skip = value, False
+                self.phrase = value
             self.state = kind
         elif kind == "no_mic":
             self.mic, self.note = False, "마이크를 찾지 못했습니다. 글로 써 주세요."
@@ -100,16 +100,15 @@ class Voice:
             self.said, self.how = value, how
             if not value:
                 self.desk.turn(how, "", "miss", "말을 글로 바꾸지 못했어요. 조금 더 크게 말해 주세요.")
-            elif self.special(how, value):
-                self.skip = True                             # 곧 올 "못 알아들었어요"는 보여 주지 않는다
+            else:
+                return self.special(how, value)
         elif kind == "command":
             self.desk.accepted(self.how, self.said, *value)
         elif kind in ("ask", "error"):
-            if not self.skip:
-                self.desk.turn(self.how, self.said, kind, value)
-            self.skip = False
+            self.desk.turn(self.how, self.said, kind, value)
         elif kind == "no_speech":
             self.desk.turn("말", "", "miss", "말소리를 듣지 못했어요.")
+        return False
 
     # 화면에서 온 것 -------------------------------------------------------------
     def special(self, how, text):
@@ -134,11 +133,12 @@ class Voice:
             self.desk.say_command("글", text, result.action, result.tool)
 
     def names(self):
-        """{별명: 공구}. DB가 꺼져 있으면 화면에 있는 이름만 안다."""
+        """{별명: 공구}. DB에서 별명을 얻지 못하면 화면의 기본 이름을 쓴다."""
         try:
-            return ToolDB().tool_aliases()
+            aliases = ToolDB().tool_aliases()
         except ToolDBError:
-            return {label: {name} for name, label in TOOLS.items()}
+            aliases = {}
+        return aliases or {label: {name} for name, label in TOOLS.items()}
 
     def talk(self):
         """시동어 없이 바로 듣기"""

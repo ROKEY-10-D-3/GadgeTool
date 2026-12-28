@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # 사용자 화면과 관리자 화면을 켠다. 음성에 필요한 .env와 .venv까지 챙긴다. 사용법: gt-ui -h (docs/ui.md)
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-home="$root"; [ -d "$home/.venv" ] || home="$HOME/ws_gadgetool"      # 따로 받은 폴더에 없으면 원래 폴더의 것을 쓴다
+home="$root"
+if [ ! -d "$root/.venv" ] && [ -d "$HOME/ws_gadgetool" ]; then
+    home="$HOME/ws_gadgetool"
+fi
 source "$home/env.bash"                                              # 빌드해 둔 gt_interfaces
 [ "$home" = "$root" ] || source "$root/env.bash"
 case " $* " in *" remote "*|*"=remote "*) source "$root/lan.bash" ;; esac

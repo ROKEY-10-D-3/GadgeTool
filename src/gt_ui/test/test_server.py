@@ -156,8 +156,8 @@ class Listener:
             if text == "":                                    # 바로 말하기
                 self.tell("listening")
                 self.tell("transcribing")
-                self.tell("text", "멈춰")
-                self.tell("ask", "잘 못 알아들었어요.")
+                if self.tell("text", "멈춰") is not True:     # ListenNode는 이때 GPT에 물어 놓기로 알아들을 수 있다
+                    self.tell("command", ("release", ""))
                 self.tell("waiting", "하이 가제툴")
             elif text:
                 self.tell("text", text)
@@ -191,6 +191,18 @@ def test_microphone(site, monkeypatch):
     talk(port, "/ws/user", work)
     ears[0].gone.set()
     assert said(desk) == [("글", "망치 줘", "command", "deliver", "hammer"), ("말", "멈춰", "command", "stop", "")]
+
+
+@pytest.mark.parametrize("text, action", [
+    ("멈춰!", "stop"), ("멈추세요", "stop"), ("멈춰 주세요", "stop"), ("그만", "stop"), ("그만해 주세요", "stop"), ("빨리 멈춰", "stop"),
+    ("멈춰 멈춰!", "stop"), ("잠깐만요", "stop"), ("취소할게", "cancel"), ("작업 취소", "cancel"), ("됐어요", "cancel"),
+    ("망치 그만 줘", ""), ("멈추지 마", ""), ("그만 놔줘", ""), ("취소하지 마", "")])
+def test_stop_and_cancel_words(site, no_db, text, action):
+    _, desk, _ = site
+    got = []
+    desk.say_command = lambda how, said, action, tool: got.append(action)
+    desk.shelf.hear = lambda *_: False
+    assert desk.voice.event("text", text) is bool(action) and got == [action] * bool(action)
 
 
 def test_microphone_failure_leaves_typing(site, no_db):

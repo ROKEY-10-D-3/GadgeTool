@@ -56,9 +56,13 @@ class Shelf:
         """걸이에 관한 말이면 처리하고 True. names는 {별명: 공구 집합}을 주는 함수"""
         if self.places is None:
             return False
-        got = understand(text, names(), {h["no"] for h in self.now.get("hooks", [])})
+        state = self.now
+        got = understand(text, names(), {h["no"] for h in state.get("hooks", [])})
         if got is None:
             return False
+        if not state["ok"]:
+            self.desk.turn(how, text, "error", state["note"])
+            return True
         kind, tool, nos = got
         if kind == "ask":
             self.desk.turn(how, text, "ask", tool)
@@ -68,8 +72,6 @@ class Shelf:
                 self.home(tool, self.places.ids(nos))
                 self.desk.turn(how, text, "command", f"{told(self.names(tool))}을 자리로 정했어요.", kind, tool)
             else:
-                if not self.now["ok"]:
-                    raise PlaceError(self.now["note"])
                 nos = self.places.ready(tool)
                 self.desk.link.send("return", tool)
                 later = "연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else NOT_YET
