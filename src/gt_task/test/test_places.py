@@ -234,3 +234,10 @@ def test_한번_고른_후크를_또_쓰지_않음(rack):
     rack.state()["lying"] = [{"tool": t, "place": "table", "seen_at": 999} for t in ("hammer", "wrench", "saw")]
     rack.state()["hooks"][0]["state"] = p.UNKNOWN
     assert [s["to"] for s in rack.take_plan("saw")] == [[LEFT, RIGHT], "table", "table"]
+
+
+def test_잃어버린_공구(places):
+    places.hung("hammer", [LEFT, RIGHT], "사람")
+    places.lost("hammer", [STRAIGHT])
+    now = places.state()
+    assert not any(h["tools"] for h in now["hooks"]) and {h["state"] for h in now["hooks"]} == {p.UNKNOWN}

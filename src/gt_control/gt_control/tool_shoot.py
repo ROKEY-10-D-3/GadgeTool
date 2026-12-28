@@ -194,9 +194,11 @@ class Shoot:
         self.K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
 
     def close(self):
-        if not self.web:
-            cv2.destroyAllWindows()
-        self.ros.close()
+        try:
+            if not self.web:
+                cv2.destroyAllWindows()
+        finally:
+            self.ros.close()
 
     # ---- 확인
     def state(self):

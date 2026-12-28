@@ -334,6 +334,12 @@ class Places:
                        ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $full, h.checked_at = $at", {"ids": ids, "full": FULL, "at": at}),
                        *((BLOCK, {"front": tool, "back": back, "how": "hook", "by": by, "at": at}) for back in backs))
 
+    def lost(self, tool, ids):
+        """옮기다 실패해 공구가 어디 있는지 모를 때. 걸려던 후크도 비었다고 하지 않는다."""
+        at = time.time()
+        self.graph.run((LEFT, {"tool": tool, "state": UNKNOWN, "full": FULL, "at": at}), (CLEAR_HANGS, {"tool": tool}),
+                       ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $unknown, h.checked_at = $at", {"ids": ids, "unknown": UNKNOWN, "at": at}))
+
     def lies(self, tool, place, by, at=None):
         """책상처럼 후크가 아닌 곳에서 봤을 때"""
         at = time.time() if at is None else at
