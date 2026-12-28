@@ -37,7 +37,7 @@ from gt_ui.pendant import Pendant
 from gt_ui.points import Points
 from gt_ui.robots import RECOVER, FakeGripper, FakeRobot, RealGripper, RosRobot
 from gt_ui.shelf import Shelf
-from gt_ui.space3d import Space3D
+from gt_ui.space3d import Space3D, latest_parts, read_parts
 from gt_ui.voice import TOOLS, Voice, understood
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
@@ -190,9 +190,15 @@ class Desk:
 
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
-        done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
-        self.shelf.forget()
-        count = self.link.send("stop", "")
+        try:
+            done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
+            self.shelf.forget()                                  # DB를 기다리던 명령이 멈춤 뒤에 나가지 않게 한다
+            count = self.link.send("stop", "")
+        finally:
+            try:
+                self.voice.forget()
+            except Exception as error:
+                log.error(f"멈춘 뒤 대화를 지우지 못했습니다: {error!r}")
         self.say("warn", f"{who}: 멈춤")
         if self.robot is None and not count:
             raise Refused("로봇 노트북과 연결되지 않아 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")
@@ -457,7 +463,7 @@ def make_app(desk):
 
     @app.websocket("/ws/space")
     async def space_socket(socket: WebSocket):
-        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=저장한 맵 1=지금 보이는 점 2=로봇 공 3=후크 면 4=겉모양의 자리 5=작업장 면 6=쌓이는 지도"""
+        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=저장한 맵 1=지금 보이는 점 2=로봇 공 3=후크 면 4=겉모양의 자리 5=작업장 면 6=쌓이는 지도 7=구분한 점"""
         if not same_site(socket.headers):
             return await socket.close(1008)
         await socket.accept()
@@ -466,8 +472,13 @@ def make_app(desk):
 
         async def push():
             sent, told = [b""] * 7, None
+            check = 0
             while True:
+                if time.monotonic() >= check:
+                    file = await asyncio.to_thread(latest_parts)
+                    check = time.monotonic() + 2
                 parts, about = desk.space.parts()
+                about = dict(about, classified=file is not None, folder=str(settings.DATA_DIR))
                 if about != told or about["live"]:
                     told = about
                     await socket.send_text(json.dumps({**about, "floor": (desk.table or 0.0) / 1000}, ensure_ascii=False))
@@ -481,7 +492,15 @@ def make_app(desk):
         pushing = asyncio.create_task(push())
         try:
             while True:
-                await socket.receive_text()
+                if await socket.receive_text() == "parts":
+                    file = await asyncio.to_thread(latest_parts)
+                    if not file:
+                        await socket.send_text(json.dumps({"split": {"error": "구분한 스캔이 없음"}}))
+                        continue
+                    info, points = await asyncio.to_thread(read_parts, file)
+                    await socket.send_text(json.dumps({"split": info}))
+                    if points:
+                        await socket.send_bytes((7).to_bytes(4, "little") + points)
         except (WebSocketDisconnect, RuntimeError, KeyError):
             pass
         finally:

@@ -2,10 +2,16 @@
 
 점은 cloud_share가 보내는 모양 그대로 하나에 16바이트다: x, y, z(m, float32)와 파랑, 초록, 빨강, 빈칸."""
 import json
+import zlib
+from datetime import datetime
+from functools import lru_cache
+from math import ceil
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 
+from gt_control import settings
 from gt_control.clean_map import DOT
 from gt_control.hook_find import HOLE
 from gt_control.space import ARM_BALLS, TOOL_BALLS, body
@@ -16,6 +22,101 @@ ROW = np.dtype([("p", "<f4", 3), ("c", "u1", 4)])
 MOST = 200_000                          # 맵이 이보다 크면 솎아 보낸다
 # 사람이 없게 정리한 맵(docs/scene/README.md). 원본 스캔에는 사람이 찍혔을 수 있어 화면에 쓰지 않는다
 MAP = Path(__file__).resolve().parents[3] / "docs/scene/cloud.ply"
+KINDS = {"table": ("책상", "#9db6cc"), "mat": ("깔판", "#64deab"), "rack": ("걸이판", "#589aff"),
+         "hook": ("후크", "#ffdf52"), "tool": ("공구", "#e498ff"), "stand": ("받침", "#ef9953"),
+         "object": ("물건·장애물", "#ff586b")}
+
+
+def stamp(file):
+    return file.stat().st_ctime_ns, file.with_suffix(".json").stat().st_ctime_ns
+
+
+def latest_parts():
+    """두 파일 중 하나라도 바뀌면 스캔 시각 순으로 다시 살핀다."""
+    files = []
+    try:
+        for file in Path(settings.DATA_DIR).glob("scene_*/parts.npz"):
+            try:
+                files.append((file, stamp(file)))
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return newest(tuple(sorted(files)))
+
+
+@lru_cache(maxsize=1)
+def newest(files):
+    scans = []
+    for file, when in files:
+        try:
+            at = json.loads(file.with_suffix(".json").read_text())["at"]
+            if isinstance(at, str):
+                at = datetime.fromisoformat(at).timestamp()
+            if type(at) in (int, float):
+                datetime.fromtimestamp(at)
+                scans.append((at, file, when))
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            continue
+    for _, file, when in sorted(scans, reverse=True):
+        if "error" not in load_parts(file, when, MOST)[0]:
+            return file
+
+
+def read_parts(file):
+    try:
+        return load_parts(file, stamp(file), MOST)
+    except OSError:
+        return {"error": "구분한 스캔을 읽지 못했습니다"}, b""
+
+
+@lru_cache(maxsize=2)
+def load_parts(file, when, limit):
+    """덩어리마다 점을 모아 둔다. 화면에서 종류를 껐다 켜도 다시 보낼 필요가 없다."""
+    try:
+        info = json.loads(file.with_suffix(".json").read_text())
+        with np.load(file, allow_pickle=False) as data:
+            xyz, ids = data["points"], data["part"]
+        items = info["parts"]
+        at = info["at"]
+        if isinstance(at, (float, int)):
+            at = datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+        if (info["source"] != file.parent.name or not isinstance(at, str) or not at
+                or ids.ndim != 1 or ids.dtype != np.uint16 or xyz.shape != (ids.size, 3)
+                or xyz.dtype != np.float32 or not np.isfinite(xyz).all() or not items
+                or ids.max() > len(items)):
+            raise ValueError
+        order = np.argsort(ids, kind="stable")
+        ends = np.bincount(ids, minlength=len(items) + 1).cumsum()
+        # 작은 후크도 한 점 이상 남긴다.
+        count = len(ids) - ends[0]
+        step = 1 if count <= limit else ceil(count / max(1, limit - len(items)))
+        groups = {key: dict(title=name, color=color, parts=[]) for key, (name, color) in KINDS.items()}
+        rows, start = [], 0
+        for i, item in enumerate(items, 1):
+            bounds = np.asarray([item["low"], item["high"]], np.float32).astype(float)
+            take = order[ends[i - 1]:ends[i]:step]
+            if (item["id"] != i or item["points"] != ends[i] - ends[i - 1]
+                    or bounds.shape != (2, 3) or not np.isfinite(bounds).all()
+                    or (bounds[1] < bounds[0]).any() or not isinstance(item["sure"], bool)
+                    or not all(isinstance(item[k], str) for k in ("kind", "name", "why"))):
+                raise ValueError
+            if item["name"] == "작업장 밖":
+                continue
+            group = groups.get(item["kind"], groups["object"])
+            row = np.zeros(len(take), ROW)
+            row["p"] = xyz[take] / 1000
+            row["c"][:, :3] = list(bytes.fromhex(group["color"][1:]))[::-1]
+            rows.append(row.tobytes())
+            group["parts"].append(dict(start=start, count=len(row), name=item["name"], why=item["why"],
+                                       sure=item["sure"], size=(bounds[1] - bounds[0]).round(1).tolist()))
+            start += len(row)
+        if stamp(file) != when:       # 읽는 사이에 다시 구분한 파일은 다음에 읽는다
+            raise ValueError
+        return {"at": at, "groups": groups}, b"".join(rows)
+    except (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError, EOFError,
+            BadZipFile, zlib.error, OverflowError, RuntimeError):
+        return {"error": "구분한 스캔을 읽지 못했습니다"}, b""
 
 
 def read_ply(file):

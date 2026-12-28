@@ -47,8 +47,11 @@
         <div role="group" aria-label="맵 고르기">
           <button data-map="clean" aria-pressed="true">깔끔하게</button>
           <button data-map="scan" aria-pressed="false">실제 스캔</button>
+          <button data-map="parts" aria-pressed="false" disabled>구분해서</button>
           <button data-map="live" aria-pressed="false">실시간</button>
         </div>
+        <div id="kinds" role="group" aria-label="보일 종류" hidden></div>
+        <span id="detail" aria-live="polite" hidden></span>
         <span id="source"></span>
       </div>
     </figure>
