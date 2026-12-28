@@ -74,18 +74,18 @@ def lying(tool, spot, table):
     return P @ [[s, -c, 0], [c, s, 0], [0, 0, 1]] + [x, y, table + r], r
 
 
-def blocking(cfg, name, hooks, scene, hung):
+def blocking(cfg, name, hooks, scene, hung, spot=SPOT, placed=()):
     """한 공구만 빼고 다시 계산해 길이 나는지 본다. 같은 후크 등 자리 오류는 그대로 알린다."""
     move = Take(cfg)
     hung = list(hung)
-    move.setup(name, hooks, scene, hung)
+    move.setup(name, hooks, scene, hung, spot, placed)
     try:
         move.check()
         return []
     except Stop:
         front = []
         for i, (other, _) in enumerate(hung):
-            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:])
+            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:], spot, placed)
             try:
                 move.check()
             except Stop:

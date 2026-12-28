@@ -103,6 +103,13 @@ def test_먼저_놓은_공구가_놓을_자리나_기둥과_겹침(spot, why):
         t.check()
 
 
+@pytest.mark.parametrize("x", [350, 550])
+def test_걸린_공구를_빼도_부탁한_자리에_이미_렌치가_있음(x):
+    spot = (x, 0, -90)
+    with pytest.raises(Stop, match="여유"):
+        bt.blocking(CFG, "hammer", [2, 3], SCENE, [("wrench_small", [1])], spot, placed=[("wrench", spot)])
+
+
 def test_앞을_막는_공구만_찾음(monkeypatch):
     hung = [("wrench", [1])]
     assert bt.blocking(CFG, "hammer", [2, 3], SCENE, hung) == []

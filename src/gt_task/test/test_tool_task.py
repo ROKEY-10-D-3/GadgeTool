@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from std_msgs.msg import String
@@ -326,6 +326,7 @@ def test_걸고_난_뒤의_오류로_같은_후크에_또_가지_않음(task, wh
 def test_말한_쪽에_놓고_기록(task, action, x):
     task.send(action, "wrench")
     task.job.result(3)
+    tt.board_take.blocking.assert_called_once_with({}, "wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
     task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
     kind, text = task.state.current()
     assert kind == "완료" and {450: "가운데", 550: "왼쪽", 350: "오른쪽"}[x] in text and "렌치를" in text
@@ -605,7 +606,7 @@ def covered(task):
         state["blocks"].clear()
 
     db.take_plan.side_effect, db.lies.side_effect = plan, lies
-    tt.board_take.blocking.side_effect = lambda cfg, tool, ids, scene, hung: ["wrench"] if tool == "hammer" and "wrench" in dict(hung) else []
+    tt.board_take.blocking.side_effect = lambda cfg, tool, ids, scene, hung, spot, placed=(): ["wrench"] if tool == "hammer" and "wrench" in dict(hung) else []
     return task
 
 
@@ -621,6 +622,12 @@ def test_가리면_먼저_옆에_놓고_다시_읽음(covered, action, x, side):
         ("plan", "hammer"), ("plan", "wrench"), ("first",), ("lies", "wrench"),
         ("plan", "hammer"), ("second",), ("lies", "hammer")]
     tt.grip.robot_lock.assert_called_once()
+    spot, at = (x, 0, -90), (side, 0, -90)
+    target = call({}, "hammer", [RIGHT, LEFT], tt.SCENE, [], spot, placed=[("wrench", at)])
+    assert tt.board_take.blocking.call_args_list == [
+        call({}, "hammer", [RIGHT, LEFT], tt.SCENE, [("wrench", [STRAIGHT])], spot),
+        call({}, "wrench", [STRAIGHT], tt.SCENE, [("hammer", [RIGHT, LEFT])], at),
+        target, target]
     assert task.take.cancel is task.second.cancel is task.cancel
     task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [("hammer", [RIGHT, LEFT])], (side, 0, -90))
     task.second.setup.assert_called_once_with("hammer", [RIGHT, LEFT], tt.SCENE, [], (x, 0, -90), placed=[("wrench", (side, 0, -90))])
@@ -630,13 +637,27 @@ def test_가리면_먼저_옆에_놓고_다시_읽음(covered, action, x, side):
     assert task.state.current()[0] == "완료"
 
 
+def test_옆에_놓은_렌치에_막히면_렌치도_빼지_않음(covered):
+    def blocking(cfg, tool, ids, scene, hung, spot, placed=()):
+        if placed == [("wrench", (350, 0, -90))] and not hung and spot == (550, 0, -90):
+            raise tt.Stop("놓은 렌치와 여유가 없습니다.")
+        return ["wrench"] if "wrench" in dict(hung) else []
+
+    tt.board_take.blocking.side_effect = blocking
+    covered.send("deliver_left")
+    covered.job.result(3)
+    assert covered.state.current() == ("거절", "놓은 렌치와 여유가 없습니다.")
+    tt.VoiceTake.assert_not_called()
+    covered.db.lies.assert_not_called()
+
+
 @pytest.mark.parametrize("calculated", [[], ["wrench"], ["pliers"]])
 def test_사람이_남긴_가림과_계산을_합침(covered, calculated):
     task = covered
     task.db.state.return_value["blocks"].append(dict(front="wrench", back="hammer", how="front"))
     task.db.take_plan.side_effect = [[{"tool": "wrench", "from": [STRAIGHT]}, {"tool": "hammer", "from": [RIGHT, LEFT]}],
                                      [{"tool": "hammer", "from": [RIGHT, LEFT]}]]
-    tt.board_take.blocking.side_effect = [calculated, [], []]
+    tt.board_take.blocking.side_effect = [calculated, [], [], []]
     task.send("deliver")
     task.job.result(3)
     if calculated == ["pliers"]:
