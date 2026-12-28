@@ -10,19 +10,22 @@
 |---|---|---|
 | `gt_vision` | `ruler_detect.py` | [공구 모델](tool_model.md)로 후보를 찾고 실제 크기(328×26mm)로 자를 고른다. 모델 파일이 없으면 YOLOE를 쓴다 |
 | | `ruler_pub.py` | 결과를 토픽으로 보낸다. `yolo-detection` 컨테이너 안에서 자동으로 켜진다 |
-| `gt_voice` | `ruler_voice.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단 |
-| `gt_task` | `ruler_task.py` | 말을 듣고 고정과 놓기를 시킨다 |
+| `gt_voice` | `listen_node.py`, `wake.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단. `hold`와 `release`를 발행한다 |
+| | `ruler_voice.py` | 합치기 전의 음성 프로그램. 판단 문장과 삐 소리는 `listen`도 가져다 쓴다 |
+| `gt_task` | `ruler_task.py`, `voice_ears.py` | `hold`와 `release`를 받아 고정과 놓기를 시킨다 |
 | `gt_control` | `ruler_hover.py` → `ruler_touch.py` → `ruler_hold.py` | 자 위로 이동 → 닿기 → 누르고 유지. 뒤의 것이 앞의 것을 이어 쓴다 |
 | | `ruler_shake.py`, `shake_report.py`, `ruler_views.py` | 흔들기 시험과 결과, 각도별 인식 시험 |
 | | `auto_calib.py` | 체커보드 자동 촬영과 카메라 위치 계산 |
 | | `robot.py`, `settings.py` | 로봇·그리퍼·카메라 공통 부분, 설정 읽기 |
 | `gt_bringup` | `config/ruler_hold.yaml` | 캘리브레이션 파일, 책상 높이, 그리퍼 주소 |
 
-아직 `gt_interfaces`는 쓰지 않고, `gt_task`가 `gt_control`과 `gt_voice`를 바로 불러 쓴다. action으로 바꾸는 것은 팀과 정한다.
+말은 `voice_command` 토픽(`VoiceCommand`)으로 받는다. 로봇 동작은 아직 `gt_task`가 `gt_control`을 바로 불러 쓴다. action으로 바꾸는 것은 팀과 정한다.
 
 ### 토픽
 
-`번호`는 실행할 때마다 달라진다. 앞서 켠 인식 프로그램과 섞이지 않게 하기 위해서다.
+명령은 `voice_command`의 `hold`, `release`로 받는다([명령 문서](commands.md)). 팔이 움직이는 동안 온 명령과, 기다리기 시작하고 3초 안에 온 `hold`는 버린다.
+
+아래 토픽의 `번호`는 실행할 때마다 달라진다. 앞서 켠 인식 프로그램과 섞이지 않게 하기 위해서다.
 
 | 토픽 | 형식 | 방향 | 내용 |
 |---|---|---|---|
@@ -56,11 +59,15 @@
 로봇, 카메라, `yolo-detection` 컨테이너를 켠 뒤 저장소 루트에서 실행한다.
 
 ```bash
-ros2 run gt_voice ruler_voice          # 말만 시험. 로봇에 연결하지 않음
+ros2 run gt_voice listen               # 음성. 공구 전달과 함께 쓴다. 로봇에 연결하지 않음
 ros2 run gt_control ruler_hold check   # 계산만. 로봇이 움직이지 않음
 ros2 run gt_control ruler_hold run     # 로봇이 움직임
-ros2 run gt_task ruler_task run        # 말로 시키기. 로봇이 움직임
+ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터미널에 켜 둔다. 로봇이 움직임
 ```
+
+`ruler_voice`와 `listen`을 같이 켜지 않는다. 둘 다 마이크를 듣는다. `listen`에는 환경변수 `OPENAI_API_KEY`와 `NEO4J_PASSWORD`가 필요하다.
+
+> 음성을 `voice_command`로 바꾼 뒤에는 단위 테스트와 토픽 연결만 확인했다. **마이크와 실제 로봇으로는 아직 확인하지 않았다.**
 
 **`run`은 비상정지 버튼을 잡은 사람이 로봇 옆에서 직접 실행한다.** 터미널에서 `y`를 입력해야 시작하므로 launch로는 켤 수 없다.
 

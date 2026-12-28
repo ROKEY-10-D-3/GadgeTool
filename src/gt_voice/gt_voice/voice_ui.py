@@ -18,8 +18,8 @@ BG, CARD, TEXT, MUTED = '#f4f5f7', '#ffffff', '#1f2933', '#6b7785'
 GREEN, AMBER, RED, SLATE = '#1b7f4b', '#b45f06', '#b3261e', '#46566b'
 STATES = {
     'loading': ('준비 중', '모델과 마이크를 여는 중입니다', SLATE),
-    'waiting': ('대기 중', '"헬로 로키"라고 부르거나 버튼을 누르세요', SLATE),
-    'listening': ('말씀하세요', '예: "망치 줘"', GREEN),
+    'waiting': ('대기 중', '버튼을 누르세요', SLATE),
+    'listening': ('말씀하세요', '예: "망치 줘", "자 좀 잡아줘", "놔줘"', GREEN),
     'transcribing': ('글로 바꾸는 중', '잠시만 기다리세요', AMBER),
     'stopped': ('멈춤', '듣기가 끝났습니다. 창을 닫고 다시 실행하세요', RED),
 }
@@ -165,6 +165,8 @@ class VoiceWindow:
     def handle(self, kind, value):
         if kind in STATES:
             self.set_state(kind)
+            if kind == 'waiting' and value:
+                self._hint.configure(text=f'"{value}"라고 부르거나 버튼을 누르세요')
             if kind == 'listening':
                 self._heard = ''
         elif kind == 'level':
@@ -177,7 +179,7 @@ class VoiceWindow:
             if not value:
                 self.show_result('글로 바뀐 말이 없음', AMBER)
         elif kind == 'command':
-            self.show_result(f'{value[0]} → {value[1]} (발행함)', GREEN, value[1])
+            self.show_result(f'{" → ".join(filter(None, value))} (발행함)', GREEN, value[1])
         elif kind == 'ask':
             self.show_result(f'되묻기: {value}', AMBER)
         elif kind == 'no_speech':

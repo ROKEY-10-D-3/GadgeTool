@@ -10,11 +10,13 @@ import rclpy
 from rclpy.node import Node
 
 from gt_interfaces.msg import VoiceCommand
-from gt_voice.command import parse
+from gt_voice.command import Result, parse
+from gt_voice.ruler_voice import ANSWER, ANSWERS, EARS_ENV, PROMPT, WAKE, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
+from gt_voice.wake import LocalEar, ModelWake, SpeechWake
 
-# 수업에서 받은 "헬로 로키" 모델. 가제툴 전용 시동어를 정할 때까지 쓴다.
+# 수업에서 받은 "헬로 로키" 모델. "하이 가제툴"을 듣는 인식기(GT_EARS_ENV)가 없을 때 쓴다.
 DEFAULT_WAKE_MODEL = '~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite'
 
 
@@ -43,43 +45,57 @@ class Button:
         return True
 
 
-class WakeWord:
-    def __init__(self, paths, threshold):
-        from openwakeword.model import Model
-        self._model = Model(wakeword_models=paths)
-        self.threshold = threshold
-
-    def score(self, frame):
-        """가장 비슷한 시동어 이름과 점수(0~1)를 돌려준다."""
-        name, score = max(self._model.predict(frame).items(), key=lambda item: item[1])
-        return name, float(score)
-
-    def reset(self):
-        self._model.reset()
-
-
 class ListenNode(Node):
     def __init__(self, button=None, on_event=None):
         """화면을 붙일 때 button(시작 버튼)과 on_event(종류, 값)를 넘긴다."""
         super().__init__('listen')
         self._notify = on_event or (lambda kind, value=None: None)
-        # 시동어 모델 경로. 비어 있으면 버튼만 쓴다.
+        # auto: "하이 가제툴" 인식기가 있으면 쓰고, 없으면 model. speech, model, button으로 고정할 수 있다
+        engine = self.declare_parameter('wake_engine', 'auto').value
         paths = self.declare_parameter('wake_models', [DEFAULT_WAKE_MODEL]).value
         threshold = self.declare_parameter('wake_threshold', 0.3).value
         self._device = self.declare_parameter('mic_device', '').value
         self._stt_model = self.declare_parameter('stt_model', 'whisper-1').value
-
-        paths = [os.path.expanduser(path) for path in paths if path]
-        for path in [path for path in paths if not os.path.exists(path)]:
-            self.get_logger().warning(f'시동어 모델이 없어 제외함: {path}')
-            paths.remove(path)
-        self._wake = WakeWord(paths, threshold) if paths else None
+        # 정해 둔 말이 아닐 때 자 고정인지 판단하는 모델. 비어 있으면 묻지 않는다
+        self._judge_model = self.declare_parameter('judge_model', 'gpt-4o').value
+        self._wake = self.make_wake(engine, paths, threshold)
         self._publisher = self.create_publisher(VoiceCommand, 'voice_command', 10)
         self._button = button or Button()
         self._db = ToolDB()  # NEO4J_PASSWORD 환경 변수를 쓴다
 
         from openai import OpenAI
         self._client = OpenAI(timeout=15.0)  # OPENAI_API_KEY 환경 변수를 쓴다
+
+    def make_wake(self, engine, paths, threshold):
+        if engine not in ('auto', 'speech', 'model', 'button'):
+            raise ValueError(f'wake_engine 값이 잘못됨: {engine}')
+        if engine == 'button':
+            return None
+        if engine == 'speech' or engine == 'auto' and os.path.exists(os.path.join(EARS_ENV, 'bin/python')):
+            try:
+                ear = LocalEar()
+                self.get_logger().info(f'시동어: "하이 가제툴" ({ear.device})')
+                return SpeechWake(ear)
+            except (OSError, RuntimeError) as error:
+                if engine == 'speech':
+                    raise
+                self.get_logger().warning(f'"하이 가제툴" 인식기를 켜지 못함: {error}')
+
+        paths = [os.path.expanduser(path) for path in paths if path]
+        for path in [path for path in paths if not os.path.exists(path)]:
+            self.get_logger().warning(f'시동어 모델이 없어 제외함: {path}')
+            paths.remove(path)
+        if not paths:
+            return None
+        known = paths == [os.path.expanduser(DEFAULT_WAKE_MODEL)]
+        phrase = '헬로 로키' if known else os.path.splitext(os.path.basename(paths[0]))[0]
+        self.get_logger().info(f'시동어: "{phrase}"')
+        return ModelWake(paths, threshold, phrase)
+
+    def destroy_node(self):
+        if self._wake:
+            self._wake.close()
+        super().destroy_node()
 
     def open_mic(self):
         import sounddevice as sd
@@ -89,24 +105,28 @@ class ListenNode(Node):
 
     def run(self):
         with self.open_mic() as mic:
+            called = False
             while rclpy.ok():
-                audio = self.listen_once(lambda: mic.read(FRAME)[0].flatten())
+                audio = self.listen_once(lambda: mic.read(FRAME)[0].flatten(), called)
                 if not rclpy.ok():
                     break
                 mic.stop()  # 변환하는 동안 쌓인 소리는 버린다
                 text = self.transcribe(audio) if audio is not None else None
-                if text:
-                    self.interpret(text)
+                # 반응이 늦어 시동어만 또 말했으면, 다시 부르지 않아도 이어서 듣는다
+                called = bool(text) and not called and not WAKE.sub('', text).strip(' ,.!?')
+                if text and not called:
+                    self.interpret(WAKE.sub('', text).strip())
                 mic.start()
 
-    def listen_once(self, read):
-        """시동을 기다렸다가 한 문장을 녹음한다. 말이 없거나 종료하면 None."""
+    def listen_once(self, read, called=False):
+        """시동을 기다렸다가 한 문장을 녹음한다. 말이 없거나 종료하면 None. called면 시동은 건너뛴다."""
         noise = NoiseFloor()
+        ignore_sec = 0.0
         if self._wake:
             self._wake.reset()
         self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter'))
-        self._notify('waiting')
-        while True:
+        self._notify('waiting', self._wake.phrase if self._wake else None)
+        while not called:
             if not rclpy.ok():
                 return None
             frame = read()
@@ -114,15 +134,18 @@ class ListenNode(Node):
             self._notify('level', (rms(frame), noise.threshold))
             if self._button.pressed():
                 self.get_logger().info('버튼으로 시동')
-                ignore_sec = 0.0
                 break
             if not self._wake:
                 continue
-            name, score = self._wake.score(frame)
-            self._notify('score', (score, self._wake.threshold))
-            if score >= self._wake.threshold:
-                self.get_logger().info(f'시동어로 시동: {name} ({score:.2f})')
-                ignore_sec = 0.3  # 시동어 끝소리를 명령의 시작으로 보지 않는다
+            heard = self._wake.feed(frame, noise.threshold)
+            if self._wake.score is not None:
+                self._notify('score', (self._wake.score, self._wake.threshold))
+            if heard:
+                self.get_logger().info(f'시동어로 시동: {heard.name}')
+                beep(880)
+                if heard.audio is not None:  # "하이 가제툴, 망치 줘"처럼 이어서 말했다
+                    return heard.audio
+                ignore_sec = 0.3  # 시동어 끝소리와 삐 소리를 명령의 시작으로 보지 않는다
                 break
 
         self.get_logger().info('말씀하세요')
@@ -156,14 +179,39 @@ class ListenNode(Node):
         self._notify('text', text)
         return text
 
+    def judge(self, text):
+        """정해 둔 말이 아닐 때 자를 고정하라는(hold), 놓으라는(release) 말인지 묻는다. 확실하지 않으면 none."""
+        from openai import OpenAIError
+        state = '알 수 없다. 자를 누르고 있을 수도 있고 아닐 수도 있다'
+        try:
+            reply = self._client.chat.completions.create(
+                model=self._judge_model, temperature=0, max_tokens=5,
+                messages=[{'role': 'system', 'content': PROMPT.format(state=state)},
+                          {'role': 'user', 'content': mend(text, None)}])
+        except OpenAIError as error:
+            self.get_logger().error(f'뜻 판단 실패: {error}')
+            return 'none'
+        word = (reply.choices[0].message.content or '').strip(' .\n"\'').lower()
+        self.get_logger().info(f'뜻 판단: {word}')
+        return word if word in ANSWERS else 'none'
+
     def interpret(self, text):
+        broken = False
         try:
             aliases = self._db.tool_aliases()
         except ToolDBError as error:
             self.get_logger().error(f'공구 DB 조회 실패: {error}')
+            aliases, broken = {}, True  # 공구 이름이 필요 없는 자 고정과 놓기는 DB 없이도 받는다
+        result = parse(text, aliases)
+        if result.unsure and self._judge_model:
+            word = self.judge(text)
+            if word in ('hold', 'release'):
+                result = Result(action=word)
+            elif word == 'cut':
+                result = Result(ask=ANSWER['cut'])
+        if broken and not result.action:
             self._notify('error', '공구 DB에 연결하지 못했습니다.')
             return
-        result = parse(text, aliases)
         if result.ask:
             self.get_logger().info(f'되묻기: {result.ask}')
             self._notify('ask', result.ask)

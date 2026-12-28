@@ -75,3 +75,36 @@ def test_확실하지_않으면_되묻기(text):
 
 def test_한_별명이_두_공구를_가리키면_되묻기():
     assert parse('집게 줘', {'집게': {'pliers', 'clamp'}}).ask
+
+
+@pytest.mark.parametrize('text, action', [
+    ('자 좀 잡아줘', 'hold'),
+    ('쇠자 꽉 잡아 주세요.', 'hold'),
+    ('이거 고정해줘', 'hold'),
+    ('눌러줘', 'hold'),
+    ('차 좀 잡아줘', 'hold'),   # "자"를 잘못 적은 글
+    ('놔줘', 'release'),
+    ('이제 놔 줘', 'release'),
+    ('나죠', 'release'),        # "놔줘"를 잘못 적은 글
+])
+def test_자_고정과_놓기(text, action):
+    result = parse(text, ALIASES)
+    assert (result.action, result.tool, result.ask) == (action, '', '')
+
+
+@pytest.mark.parametrize('text', [
+    '잡지 마', '아직 놓지 마', '망치 잡아줘', '직각자 잡아줘', '자 잡아줘 하지 마', '자, 시작하자',
+])
+def test_자_명령으로_넘겨짚지_않기(text):
+    assert not parse(text, ALIASES).action
+
+
+@pytest.mark.parametrize('text, unsure', [
+    ('선 그을 거니까 잡고 있어', True),
+    ('쇠자 안 움직이게 해줘', True),
+    ('망치 치워 줘', False),
+    ('커피 줘', False),
+    ('', False),
+])
+def test_자_이야기일_수_있을_때만_더_판단(text, unsure):
+    assert parse(text, ALIASES).unsure is unsure
