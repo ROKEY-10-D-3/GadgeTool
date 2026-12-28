@@ -1,0 +1,186 @@
+// 카메라와 3D를 바꿔 보는 화면. 3D는 볼 때만 서버에서 받는다.
+import { $ } from "./common.js";
+
+const POINT = `#version 300 es
+in vec3 p; in vec4 c; uniform mat4 m; uniform float s; out vec3 v;
+void main() { gl_Position = m * vec4(p, 1.); gl_PointSize = clamp(s / gl_Position.w, 1.5, 16.); v = c.bgr; }`;
+const PLAIN = `#version 300 es
+precision mediump float; in vec3 v; out vec4 o; void main() { o = vec4(v, 1.); }`;
+// 로봇을 감싸는 공. 네모 점을 둥글게 깎고 깊이도 공처럼 넣는다.
+const BALL = `#version 300 es
+in vec3 p; in vec2 k; uniform mat4 m; uniform float s; out float r; out float w; flat out float kind;
+void main() { gl_Position = m * vec4(p, 1.); w = gl_Position.w; r = k.x; kind = k.y; gl_PointSize = max(s * k.x / w, k.y > 1.5 ? 4. : 1.); }`;
+const ROUND = `#version 300 es
+precision highp float; in float r; in float w; flat in float kind; out vec4 o; uniform vec2 z;
+void main() {
+  vec2 d = gl_PointCoord * 2. - 1.; float q = dot(d, d); if (q > 1.) discard;
+  float h = sqrt(1. - q), e = w - r * h;
+  gl_FragDepth = clamp((z.x + z.y / e) * .5 + .5, 0., 1.);
+  float light = .45 + .55 * max(0., dot(vec3(d.x, -d.y, h), normalize(vec3(-.4, .7, .6))));
+  o = vec4((kind > 3.5 ? vec3(.98, .93, .82) : kind > 2.5 ? vec3(.45, .85, .4) : kind > 1.5 ? vec3(1., .45, .2) : kind > .5 ? vec3(.96, .74, .12) : vec3(.93, .95, .94)) * light, 1.);
+}`;
+const NEAR = 0.02, FAR = 20, FOCUS = 1.6;
+const START = { yaw: 0.95, pitch: 0.62, far: 1.45, at: [0.38, -0.1, 0.2] };
+const VIEWS = { home: {}, top: { yaw: -Math.PI, pitch: 1.55 }, side: { yaw: Math.PI / 2, pitch: 0.12 },
+  rack: { yaw: 1.15, pitch: 0.3, far: 0.32, at: [0.48, -0.43, 0.45] } };
+
+const sub = (a, b) => a.map((x, i) => x - b[i]);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+
+function scene(canvas) {
+  const g = canvas.getContext("webgl2", { antialias: true });
+  if (!g) return null;
+  const program = (a, b) => {
+    const made = g.createProgram();
+    for (const [type, text] of [[g.VERTEX_SHADER, a], [g.FRAGMENT_SHADER, b]]) {
+      const shader = g.createShader(type);
+      g.shaderSource(shader, text); g.compileShader(shader); g.attachShader(made, shader);
+    }
+    g.linkProgram(made);
+    if (!g.getProgramParameter(made, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(made));
+    return made;
+  };
+  const points = program(POINT, PLAIN), round = program(BALL, ROUND);
+  // 물체 하나: 버퍼와 값의 배치. fields = [이름, 개수, 형, 시작 위치]
+  const thing = (prog, stride, fields) => {
+    const array = g.createVertexArray(), buffer = g.createBuffer();
+    g.bindVertexArray(array); g.bindBuffer(g.ARRAY_BUFFER, buffer);
+    for (const [name, size, type, offset] of fields) {
+      const place = g.getAttribLocation(prog, name);
+      g.enableVertexAttribArray(place);
+      g.vertexAttribPointer(place, size, type, type === g.UNSIGNED_BYTE, stride, offset);
+    }
+    const self = { count: 0, array, fill(data) {
+      g.bindBuffer(g.ARRAY_BUFFER, buffer); g.bufferData(g.ARRAY_BUFFER, data, g.DYNAMIC_DRAW);
+      self.count = data.byteLength / stride; ask();
+    } };
+    return self;
+  };
+  const cloud = [["p", 3, g.FLOAT, 0], ["c", 4, g.UNSIGNED_BYTE, 12]];
+  let waiting = false;
+  const look = structuredClone(START);
+  let X = [1, 0, 0], Y = [0, 1, 0];
+  const map = thing(points, 16, cloud), live = thing(points, 16, cloud), grid = thing(points, 16, cloud);
+  const ball = [["p", 3, g.FLOAT, 0], ["k", 2, g.FLOAT, 12]];
+  const robot = thing(round, 20, ball), hooks = thing(round, 20, ball);
+  let tags = [];
+
+  function ask() { if (!waiting) { waiting = true; requestAnimationFrame(draw); } }
+  function draw() {
+    waiting = false;
+    const scale = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.round(canvas.clientWidth * scale), h = Math.round(canvas.clientHeight * scale);
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    g.viewport(0, 0, w, h); g.enable(g.DEPTH_TEST);
+    g.clearColor(0.09, 0.2, 0.173, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
+    const { yaw, pitch, far, at } = look;
+    const eye = [at[0] + far * Math.cos(pitch) * Math.cos(yaw), at[1] + far * Math.cos(pitch) * Math.sin(yaw), at[2] + far * Math.sin(pitch)];
+    const Z = unit(sub(eye, at)); X = unit(cross([0, 0, 1], Z)); Y = cross(Z, X);
+    const f = w < h ? FOCUS * w / h : FOCUS;
+    const k = (FAR + NEAR) / (NEAR - FAR), q = 2 * FAR * NEAR / (NEAR - FAR), t = [-dot(X, eye), -dot(Y, eye), -dot(Z, eye)], m = [];
+    for (let i = 0; i < 3; i++) m.push(f * h / w * X[i], f * Y[i], k * Z[i], -Z[i]);
+    m.push(f * h / w * t[0], f * t[1], k * t[2] + q, -t[2]);
+    const use = (prog, size) => {
+      g.useProgram(prog);
+      g.uniformMatrix4fv(g.getUniformLocation(prog, "m"), false, m);
+      g.uniform1f(g.getUniformLocation(prog, "s"), size);
+    };
+    const put = (what, kind) => { if (what.count) { g.bindVertexArray(what.array); g.drawArrays(kind, 0, what.count); } };
+    use(points, h * f * 0.0042);
+    put(grid, g.LINES); put(map, g.POINTS); put(live, g.POINTS);
+    use(round, h * f);
+    g.uniform2f(g.getUniformLocation(round, "z"), -k, q);
+    put(robot, g.POINTS); put(hooks, g.POINTS);
+    for (const [tag, p] of tags) {                    // 이름표를 가리키는 곳 바로 위에 둔다
+      const [x, y, , e] = [0, 1, 2, 3].map((i) => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
+      tag.hidden = e < NEAR;
+      tag.style.transform = `translate(${(x / e + 1) / 2 * canvas.clientWidth}px, ${(1 - y / e) / 2 * canvas.clientHeight}px) translate(-50%, -130%)`;
+    }
+  }
+
+  function label(list) {
+    for (const [tag] of tags.splice(list.length)) tag.remove();
+    list.forEach(({ text, at, kind = "" }, i) => {    // 공구가 움직일 때마다 오므로 있는 이름표를 고쳐 쓴다
+      if (!tags[i]) { tags[i] = [document.createElement("span"), at]; canvas.after(tags[i][0]); }
+      const [tag] = tags[i], name = `tag ${kind}`.trim();
+      if (tag.textContent !== text) tag.textContent = text;
+      if (tag.className !== name) tag.className = name;
+      tags[i][1] = at;
+    });
+    ask();
+  }
+
+  function floor(z) {                                 // 책상 면의 10cm 격자
+    const lines = [];
+    for (let i = -2; i <= 9; i++) lines.push([i / 10, -0.6, z], [i / 10, 0.5, z]);
+    for (let i = -6; i <= 5; i++) lines.push([-0.2, i / 10, z], [0.9, i / 10, z]);
+    const data = new DataView(new ArrayBuffer(lines.length * 16));
+    lines.forEach((p, n) => { p.forEach((x, i) => data.setFloat32(n * 16 + i * 4, x, true)); data.setUint32(n * 16 + 12, 0x4d6b61, true); });
+    grid.fill(data.buffer);
+  }
+
+  const fingers = new Map();
+  const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  const zoom = (by) => { look.far = Math.max(0.2, Math.min(6, look.far * by)); ask(); };
+  const slide = (x, y) => { for (let i = 0; i < 3; i++) look.at[i] += (-X[i] * x + Y[i] * y) * look.far * 1.25 / canvas.clientHeight; };
+  canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); };
+  canvas.onpointerup = canvas.onpointercancel = (e) => fingers.delete(e.pointerId);
+  canvas.onpointermove = (e) => {
+    const old = fingers.get(e.pointerId);
+    if (!old) return;
+    const x = e.clientX - old[0], y = e.clientY - old[1], before = fingers.size === 2 ? spread() : 0;
+    fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (fingers.size === 2) { slide(x / 2, y / 2); zoom(before / Math.max(spread(), 1)); }
+    else if (e.buttons & 1) { look.yaw -= x * 0.006; look.pitch = Math.max(-0.2, Math.min(1.55, look.pitch + y * 0.006)); }
+    else slide(x, y);
+    ask();
+  };
+  canvas.oncontextmenu = (e) => e.preventDefault();
+  canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.001)); }, { passive: false });
+  canvas.onkeydown = (e) => {
+    const turn = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key];
+    if (turn) { look.yaw += turn[0]; look.pitch = Math.max(-0.2, Math.min(1.55, look.pitch + turn[1])); }
+    else if (e.key === "+" || e.key === "=") zoom(0.85); else if (e.key === "-") zoom(1.18); else return;
+    e.preventDefault(); ask();
+  };
+  new ResizeObserver(ask).observe(canvas);
+  return { parts: [map, live, robot, hooks], floor, label, turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); } };
+}
+
+export function three() {
+  const box = $("view");
+  let on = false, made, socket, level;
+  function open() {
+    if (!on || document.hidden || socket) return;
+    const mine = socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/space`);
+    mine.binaryType = "arraybuffer";
+    mine.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        const now = JSON.parse(data);
+        if (now.floor !== level) { level = now.floor; made.floor(level); }
+        made.label(now.labels);
+        $("source").textContent = [now.map, now.live ? "카메라가 보는 점" : "", now.robot ? "" : "로봇 자세를 모름", now.hooks, now.practice].filter(Boolean).join(", ");
+      } else made.parts[new DataView(data).getUint32(0, true)].fill(new Uint8Array(data, 4));
+    };
+    mine.onclose = () => { if (socket === mine) { socket = null; made.label([]); $("source").textContent = "3D 연결이 끊겨 다시 잇는 중"; setTimeout(open, 1000); } };
+  }
+  function close() { const old = socket; socket = null; old?.close(); made?.label([]); }        // 옛 위치를 남기지 않는다
+  function choose(want, board = false) {
+    if (want && !made && !(made = scene($("space")))) { $("source").textContent = "이 브라우저는 3D를 그리지 못합니다"; }
+    on = want && !!made;
+    box.classList.toggle("three", want);
+    box.classList.toggle("racked", board);
+    $("see-camera").setAttribute("aria-pressed", !want && !board);
+    $("see-board")?.setAttribute("aria-pressed", board);
+    $("see-space").setAttribute("aria-pressed", want);
+    if (on) open(); else close();
+  }
+  $("see-camera").onclick = () => choose(false);
+  $("see-space").onclick = () => choose(true);
+  if ($("see-board")) $("see-board").onclick = () => choose(false, true);      // 관리자 화면에는 없다
+  for (const button of document.querySelectorAll("[data-look]")) button.onclick = () => made?.turn(button.dataset.look);
+  document.addEventListener("visibilitychange", () => (document.hidden ? close() : open()));
+}

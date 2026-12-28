@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>gt_ui</name>
+  <version>0.0.0</version>
+  <description>사용자 화면과 관리자(티치펜던트) 화면</description>
+  <maintainer email="jsy0605@users.noreply.github.com">ROKEY D-3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>dsr_msgs2</exec_depend>
+  <exec_depend>gt_interfaces</exec_depend>
+  <exec_depend>gt_bringup</exec_depend>
+  <exec_depend>gt_control</exec_depend>
+  <exec_depend>gt_task</exec_depend>
+  <exec_depend>gt_voice</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-fastapi</exec_depend>
+  <exec_depend>python3-uvicorn</exec_depend>
+  <exec_depend>python3-websockets</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

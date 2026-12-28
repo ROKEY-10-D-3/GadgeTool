@@ -1,0 +1,302 @@
+"""연습용 로봇으로 서버를 실제로 켜고 화면 대신 웹소켓으로 확인한다."""
+import asyncio
+import json
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+import uvicorn
+import websockets
+from gt_ui.links import FakeLink
+from gt_voice.tool_db import ToolDBError
+from gt_ui.points import Points
+from gt_ui.robots import FakeRobot
+from gt_ui.server import Desk, make_app
+
+
+@pytest.fixture
+def site(tmp_path):
+    robot = FakeRobot()
+    desk = Desk(robot, FakeLink(), "fake", Points(str(tmp_path / "p.json")), 11.6)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(make_app(desk), port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    desk.run()
+    while not server.started:
+        time.sleep(0.01)
+    yield robot, desk, port
+    desk.close()
+    server.should_exit = True
+    thread.join(5)
+
+
+def talk(port, path, work, **options):
+    async def run():
+        async with websockets.connect(f"ws://127.0.0.1:{port}{path}", **options) as ws:
+            async def ask(**message):
+                await ws.send(json.dumps(message))
+                while True:
+                    reply = json.loads(await asyncio.wait_for(ws.recv(), 3))
+                    if reply["type"] not in ("state", "voice") and reply["of"] == message["type"]:
+                        return reply
+            return await work(ws, ask)
+    return asyncio.run(run())
+
+
+MOVE = {"type": "move", "kind": "joint", "axis": 0, "way": 1, "speed": 100, "step": None}
+
+
+def test_hold_and_release(site):
+    robot, _, port = site
+
+    async def work(ws, ask):
+        assert (await ask(**MOVE))["type"] == "done"
+        for _ in range(6):                                   # 신호를 보내는 동안은 계속 간다
+            await asyncio.sleep(0.1)
+            await ws.send('{"type": "beat"}')
+        assert robot.busy()
+        await ask(type="release")
+        assert not robot.busy()
+    talk(port, "/ws/admin", work)
+    assert 8 < robot.read()["posj"][0] < 20
+
+
+def test_stops_without_signal(site):
+    robot, _, port = site
+
+    async def work(ws, ask):
+        await ask(**MOVE)
+        await asyncio.sleep(0.7)
+        assert not robot.busy()
+    talk(port, "/ws/admin", work)
+
+
+def test_stops_when_screen_closes(site):
+    robot, _, port = site
+
+    async def work(ws, ask):
+        assert (await ask(**{**MOVE, "step": 10.0, "speed": 5}))["type"] == "done"
+        assert robot.busy()
+    talk(port, "/ws/admin", work)
+    time.sleep(0.2)
+    assert not robot.busy()
+
+
+def test_user_can_stop_but_not_move(site):
+    robot, desk, port = site
+
+    async def admin(ws, ask):
+        await ask(**{**MOVE, "step": 10.0, "speed": 5})
+
+        async def user(_, tell):
+            assert (await tell(**MOVE))["type"] == "refused"
+            assert (await tell(type="grip", width=0, force=10))["type"] == "refused"
+            assert robot.busy()
+            assert (await tell(type="stop"))["type"] == "done"
+        await asyncio.to_thread(talk, port, "/ws/user", user)
+        assert not robot.busy()
+    talk(port, "/ws/admin", admin)
+
+
+def said(desk):
+    return [(t["how"], t["heard"], t["kind"], t["action"], t["tool"]) for t in desk.turns]
+
+
+@pytest.fixture
+def no_db(monkeypatch):
+    def fail(self):
+        raise ToolDBError("꺼짐")
+    monkeypatch.setattr("gt_ui.voice.ToolDB.tool_aliases", fail)
+
+
+def test_writing_without_microphone(site, no_db):
+    robot, desk, port = site
+    sent = []
+    desk.link.send = lambda *command: sent.append(command) or 1
+
+    async def work(_, ask):
+        for text in ("망치 줘", "자 좀 잡아줘", "아무 말", "망치랑 톱 줘", "취소", "  "):
+            assert (await ask(type="write", text=text))["type"] == "done"
+        robot.start_joint([50, 0, 90, 0, 90, 0], 5)
+        await ask(type="write", text="멈춰!")
+        assert not robot.busy()
+    talk(port, "/ws/user", work)
+    assert sent == [("deliver", "hammer"), ("hold", ""), ("cancel", ""), ("stop", "")]
+    assert [t[2] for t in said(desk)] == ["command", "command", "ask", "ask", "command", "command"]
+
+
+def test_tells_when_nobody_listens(site, no_db):
+    _, desk, port = site
+    desk.link.send = lambda *_: 0
+
+    async def work(_, ask):
+        await ask(type="write", text="망치 줘")
+    talk(port, "/ws/user", work)
+    assert desk.turns[-1]["kind"] == "error" and "작업 노드" in desk.turns[-1]["answer"]
+
+
+class Listener:
+    """마이크 대신 정해진 순서로 알려 주는 ListenNode"""
+
+    def __init__(self, button, on_event):
+        self.button, self.tell, self.gone = button, on_event, threading.Event()
+
+    def run(self):
+        self.tell("waiting", "하이 가제툴")
+        self.tell("level", (300.0, 200.0))
+        self.tell("score", (0.4, 0.3))
+        while not self.gone.wait(0.01):
+            text = self.button.read()
+            if text == "":                                    # 바로 말하기
+                self.tell("listening")
+                self.tell("transcribing")
+                self.tell("text", "멈춰")
+                self.tell("ask", "잘 못 알아들었어요.")
+                self.tell("waiting", "하이 가제툴")
+            elif text:
+                self.tell("text", text)
+                self.tell("command", ("deliver", "hammer"))
+                self.tell("waiting", "하이 가제툴")
+
+    def destroy_node(self):
+        pass
+
+
+def test_microphone(site, monkeypatch):
+    robot, desk, port = site
+    ears = []
+    desk.voice.start(lambda **a: ears.append(Listener(**a)) or ears[0])
+
+    async def work(ws, ask):
+        await asyncio.sleep(0.3)
+        while True:
+            now = json.loads(await ws.recv())
+            if now["type"] == "voice":
+                break
+        assert (now["ear"], now["phrase"], now["mic"], now["score"]) == ("waiting", "하이 가제툴", True, 0.4)
+        await ask(type="write", text="망치 줘")
+        await asyncio.sleep(0.1)
+        robot.start_joint([50, 0, 90, 0, 90, 0], 5)
+        await ask(type="talk")
+        await asyncio.sleep(0.1)
+        assert not robot.busy()                              # 말로 한 "멈춰"도 로봇을 멈춘다
+        await ask(type="mute", on=True)
+        assert ears[0].button.muted
+    talk(port, "/ws/user", work)
+    ears[0].gone.set()
+    assert said(desk) == [("글", "망치 줘", "command", "deliver", "hammer"), ("말", "멈춰", "command", "stop", "")]
+
+
+def test_microphone_failure_leaves_typing(site, no_db):
+    _, desk, port = site
+
+    def broken(**_):
+        raise RuntimeError("마이크 없음")
+    import rclpy
+    rclpy.init()
+    try:
+        desk.voice.listen(broken)
+    finally:
+        rclpy.shutdown()
+    assert desk.voice.state == "off" and "글로" in desk.voice.note
+    desk.voice.write("망치 줘")
+    assert desk.turns[-1]["tool"] == "hammer"
+
+
+def test_remote_has_no_admin(site):
+    _, desk, port = site
+    desk.robot = None
+    desk.link.bridge = lambda: False
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/admin")
+    with pytest.raises(websockets.exceptions.InvalidStatusCode):
+        talk(port, "/ws/admin", None)
+    desk.link.send = lambda *_: 0
+
+    async def work(_, ask):
+        assert "비상정지" in (await ask(type="stop"))["text"]
+    talk(port, "/ws/user", work)
+
+
+def test_strange_messages_do_not_close(site):
+    _, _, port = site
+
+    async def work(_, ask):
+        for message in ({"type": "grip"}, {"type": "grip", "width": 500, "force": 10}, {"type": "grip", "width": "nan", "force": 10},
+                        {"type": "nothing"}, {"type": "save", "name": None}, {**MOVE, "speed": "fast"}):
+            assert (await ask(**message))["type"] == "refused", message
+    talk(port, "/ws/admin", work)
+
+
+@pytest.mark.parametrize("path,headers", [("/ws/admin", {"Host": "192.168.1.32:8100"}), ("/ws/admin", {"Host": "evil.example"}),
+                                          ("/ws/admin", {"Origin": "http://evil.example"}), ("/ws/user", {"Origin": "http://evil.example"})])
+def test_other_sites_are_refused(site, path, headers):
+    _, _, port = site
+
+    async def try_open():
+        # Host를 바꾸려면 직접 말을 건다
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        lines = {"Host": f"127.0.0.1:{port}", "Upgrade": "websocket", "Connection": "Upgrade",
+                 "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13", **headers}
+        writer.write((f"GET {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in lines.items()) + "\r\n").encode())
+        first = await asyncio.wait_for(reader.readline(), 3)
+        writer.close()
+        return first
+    assert b"403" in asyncio.run(try_open())
+
+
+def test_pages(site):
+    _, _, port = site
+
+    def get(path, **headers):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers)).status
+        except urllib.error.HTTPError as error:
+            return error.code
+    assert [get(p) for p in ("/", "/admin", "/setup", "/static/admin.js")] == [200] * 4
+    assert get("/admin", Host="192.168.1.32:8100") == 403 and get("/", Host="192.168.1.32:8100") == 200
+
+
+def test_every_level_is_logged(site):
+    _, desk, _ = site
+    for level in ("info", "warn", "error", "info"):
+        desk.say(level, level)
+    assert [e["level"] for e in desk.events][-4:] == ["info", "warn", "error", "info"]
+
+
+def test_space(site, tmp_path, monkeypatch):
+    """저장한 맵과 로봇을 보내고, 실시간 지도가 오면 바꾸고, 끊기면 되돌린다."""
+    import numpy as np
+    from gt_control.cloud_view import save_ply
+    robot, desk, port = site
+    save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
+    monkeypatch.setattr("gt_ui.space3d.MAP", tmp_path / "cloud.ply")
+
+    async def work():
+        async with websockets.connect(f"ws://127.0.0.1:{port}/ws/space") as ws:
+            async def until(kind):
+                while True:
+                    data = await asyncio.wait_for(ws.recv(), 3)
+                    if (data[0] if isinstance(data, bytes) else "text") == kind:
+                        return data
+            assert "저장해 둔" in json.loads(await until("text"))["map"]
+            data = await until(0)
+            assert np.allclose(np.frombuffer(data[4:16], "<f4"), [.1, .2, .3]) and data[16:19] == bytes([1, 2, 3])
+            before = await until(2)
+            assert len(before) > 4 and (len(before) - 4) % 20 == 0
+            robot.start_joint([20, 0, 90, 0, 90, 0], 20)
+            assert await until(2) != before
+            desk.link.scans["map"] = (time.monotonic(), b"x" * 16)
+            assert (await until(0))[4:] == b"x" * 16
+            desk.link.scans["map"] = (time.monotonic() - 9, b"x" * 16)
+            assert await until(0) == data
+            assert desk.link.lookers == 1
+        await asyncio.sleep(0.2)
+        assert desk.link.lookers == 0
+    asyncio.run(work())

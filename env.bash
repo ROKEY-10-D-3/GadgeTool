@@ -33,7 +33,7 @@ if [ -r "$_gt_dsr/install/local_setup.bash" ]; then
 fi
 if [ -r "$_gt_root/install/local_setup.bash" ]; then source "$_gt_root/install/local_setup.bash"; fi
 
-_gt_prepend PATH "$_gt_root/bin"    # grip, gripopen, gripclose
+_gt_prepend PATH "$_gt_root/bin"    # grip, gripopen, gripclose, gt-ui
 
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file://$HOME/.config/cyclonedds/cyclonedds.xml"

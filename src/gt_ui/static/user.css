@@ -1,0 +1,89 @@
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 32vw); height: 100vh; }
+.scene { display: flex; flex-direction: column; min-height: 0; background: var(--ink); }
+.view { position: relative; flex: 1; min-height: 0; margin: 0; display: grid; place-items: center; color: #cfddd5; overflow: hidden; }
+.view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.plate { position: absolute; left: 24px; top: 22px; padding: 10px 18px 12px; background: var(--plate); color: var(--ink); border-radius: 6px; max-width: 80%; }
+.state { font-size: 25px; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; }
+.state.bad { color: var(--stop); }
+#task { font-size: 19px; font-weight: 600; }
+#mode { font-size: 15px; color: var(--soft); }
+#task:empty, #mode:empty { display: none; }
+
+.tools {
+  display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; padding: 14px 14px 12px;
+  background: radial-gradient(circle, var(--enamel-deep) 0 3px, transparent 3.5px) 0 0 / 24px 24px var(--enamel);
+}
+.tools button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 2px 6px; background: none; border-radius: 9px; font-size: 16px; font-weight: 700; white-space: nowrap; }
+.tools svg { height: clamp(72px, 13vh, 124px); max-width: 100%; fill: var(--shadow); }
+.tools .hole { fill: var(--enamel); }
+.tools span { background: var(--enamel); padding: 0 5px; border-radius: 3px; }
+.tools button.on { background: var(--signal); } .tools button.on span { background: none; }
+.tools button.on svg { fill: var(--ink); } .tools button.on .hole { fill: var(--signal); }
+
+.talk { display: flex; flex-direction: column; min-height: 0; background: var(--plate); }
+.ear { padding: 20px 24px 18px; background: var(--shadow); color: #fff; }
+.ear.listening { background: var(--signal); color: var(--ink); }
+.ear.quiet { background: #d5e0d9; color: var(--ink); }
+h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.25; }
+#hint { font-size: 17px; min-height: 1.45em; }
+/* 음량 막대. 걸이판 구멍이 왼쪽부터 찬다. 테두리가 굵은 구멍부터 말소리로 듣는다. */
+.meter { display: flex; justify-content: space-between; margin: 12px 0 14px; }
+.meter i { width: 11px; height: 11px; border-radius: 50%; background: currentColor; opacity: .22; }
+.meter i.mark { box-shadow: 0 0 0 3px var(--shadow), 0 0 0 5px currentColor; opacity: .5; }
+.listening .meter i.mark { box-shadow: 0 0 0 3px var(--signal), 0 0 0 5px currentColor; }
+.quiet .meter { display: none; }
+.meter i.on { opacity: 1; }
+.ear-buttons { display: flex; gap: 10px; }
+.ear-buttons button { flex: 1; min-height: 50px; border-radius: 8px; font-weight: 700; background: #fff; color: var(--ink); }
+.ear-buttons #mute { background: none; color: inherit; border: 2px solid currentColor; }
+
+.turns { flex: 1; min-height: 60px; overflow: auto; list-style: none; margin: 0; padding: 18px 24px 8px; display: flex; flex-direction: column; gap: 18px; }
+.first { color: var(--soft); }
+.said { display: flex; flex-direction: column; align-items: flex-end; }
+.said q { background: var(--enamel); padding: 8px 14px; border-radius: 14px 14px 2px 14px; font-size: 20px; font-weight: 600; quotes: none; overflow-wrap: anywhere; }
+.said small { color: var(--soft); font-size: 14px; margin-top: 3px; }
+.reply { display: flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 18px; font-weight: 600; }
+.reply svg { flex: none; width: 32px; height: 54px; fill: var(--shadow); } .reply .hole { fill: var(--plate); }
+.ask .reply, .miss .reply { border-left: 6px solid var(--signal); padding-left: 12px; }
+.error .reply { border-left: 6px solid var(--stop); padding-left: 12px; }
+
+.chips { display: flex; gap: 8px; padding: 10px 24px 0; }
+.chips button { flex: 1; min-height: 46px; background: #fff; border: 2px solid var(--line); border-radius: 23px; font-size: 16px; font-weight: 600; white-space: nowrap; padding: 0 8px; }
+.chips button:active { background: var(--signal); }
+#write { display: flex; gap: 8px; padding: 10px 24px 14px; }
+#write input { flex: 1; min-width: 0; min-height: 54px; border: 2px solid var(--shadow); border-radius: 8px; padding: 0 14px; background: #fff; }
+#write button { background: var(--ink); color: #fff; border-radius: 8px; padding: 0 20px; font-weight: 700; }
+.talk .stop { flex: none; margin: 0 24px 24px; min-height: 84px; font-size: 36px; }
+/* 공구를 눌러 할 말을 써 두었으니 보내기만 누르면 된다 */
+#write.ready input, #write.ready button { background: var(--signal); color: var(--ink); }
+/* 걸이판 */
+.board { position: absolute; inset: 0; display: none; background: var(--enamel); color: var(--ink); }
+.racked .board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 340px); }
+.racked #image, .racked #empty, .racked .plate, .racked .seen { display: none; }
+#front { width: 100%; height: 100%; min-height: 0; padding: 14px; }
+.sheet { fill: var(--plate); } .pin { fill: var(--enamel-deep); }
+.home { fill: var(--enamel); stroke: var(--enamel-deep); stroke-width: 2; } .home .hole { fill: var(--plate); }
+.hung { fill: var(--shadow); } .hung .hole { fill: var(--plate); }
+.hook { cursor: pointer; } .hook:focus-visible { outline: none; } .hook:focus-visible .hit { stroke: var(--ink); stroke-width: 3; }
+.hit { fill: transparent; } .moon { fill: #fff; stroke: var(--ink); stroke-width: 1.5; } .rod { fill: var(--ink); }
+.badge { fill: var(--ink); } .hook text { fill: #fff; font-size: 16px; font-weight: 800; text-anchor: middle; }
+.hook.on .badge, .hook.on .moon { fill: var(--signal); } .hook.on text { fill: var(--ink); }
+.panel { display: flex; flex-direction: column; gap: 10px; padding: 78px 18px 16px; background: var(--plate); overflow: auto; }
+.panel h2 { font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+.panel p { white-space: pre-line; font-size: 16px; } .panel .checked { margin-top: auto; color: var(--soft); font-size: 15px; }
+.acts { display: flex; flex-direction: column; gap: 8px; } .acts:empty { display: none; }
+.acts button { min-height: 48px; border-radius: 8px; background: #fff; border: 2px solid var(--line); font-weight: 700; padding: 4px 12px; }
+.acts .main { background: var(--signal); border-color: var(--signal); }
+.places { list-style: none; margin: 0; padding: 0; } .places li + li { border-top: 1px solid var(--line); }
+.places button { width: 100%; min-height: 48px; display: flex; justify-content: space-between; align-items: center; background: none; font-weight: 700; padding: 0 4px; }
+.places span { font-weight: 600; color: var(--soft); }
+@media (max-width: 1100px) { .tools { grid-template-columns: repeat(5, minmax(0, 1fr)); } .tools svg { height: 58px; } }
+@media (max-width: 860px) {
+  main { display: flex; flex-direction: column; height: auto; }
+  .view { flex: none; aspect-ratio: 16/10; } .plate { left: 12px; top: 12px; } .state { font-size: 20px; }
+  .tools { order: 0; grid-template-columns: repeat(10, 78px); overflow-x: auto; }
+  .ear { order: -1; } .turns { min-height: 200px; max-height: 46vh; } .talk { padding-bottom: 112px; }
+  .racked.view { aspect-ratio: auto; height: auto; } .racked .board { position: static; width: 100%; grid-template-columns: minmax(0, 1fr); }
+  .racked #front { aspect-ratio: 1; padding: 66px 8px 8px; height: auto; } .panel { padding: 16px; }
+  .talk .stop { position: fixed; inset: auto 16px 18px; margin: 0; z-index: 5; } .notice { bottom: 122px; }
+}
