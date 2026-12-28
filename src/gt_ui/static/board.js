@@ -6,7 +6,7 @@ const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단�
 const HANG = { hammer: 36, monkey_wrench: 38, wrench: 34 };       // 걸린 그림에서 후크에 닿는 높이. 나머지는 위쪽 끝
 const TURNED = { wrench: "rotate(180 50 86)" };      // tools.js의 그림과 달리 구멍 쪽을 위로 건다
 const KIND = { bent: "휜 후크", straight: "곧은 후크" };
-const at = (hook) => [((hook.cols[0] + hook.cols[1]) / 2 - 1) * PITCH, (hook.row - 1) * PITCH];
+const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];
 const told = (nos) => `${nos.join(", ")}번`;
 const when = (t) => t ? new Date(t * 1000).toLocaleString("ko", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 

@@ -8,7 +8,7 @@ from gt_ui.links import FakeLink
 from gt_ui.voice import TOOLS, Voice
 
 NAMES = {label: {tool} for tool, label in TOOLS.items()}
-A, B, C = "r3c10-11", "r3c16-17", "r3c18-19"
+A, B, C = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 class Memory(Places):

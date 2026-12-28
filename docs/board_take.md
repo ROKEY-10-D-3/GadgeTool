@@ -40,8 +40,8 @@ from gt_control.board_take import Take
 from gt_control.hang_run import scene_dir
 
 with closing(Take(settings.load())) as move:
-    move.setup("hammer", ["r3c16-17", "r3c18-19"], scene_dir(),
-               hung=[("wrench", ["r3c10-11"])], spot=[(600, 200, 0), (420, 60, -90)])
+    move.setup("hammer", ["r2c15-16", "r2c17-18"], scene_dir(),
+               hung=[("wrench", ["r2c9-10"])], spot=[(600, 200, 0), (420, 60, -90)])
     moves = move.check()
     # ok = move.run()   # 실기
 ```

@@ -15,7 +15,7 @@ CFG = dict(table_z=42.639, table_width=1.0)
 
 @pytest.mark.parametrize("name, hooks, hung", [
     ("hammer", [2, 3], [("wrench", [1])]),
-    ("wrench", ["r3c10-11"], [("hammer", ["r3c16-17", "r3c18-19"])]),
+    ("wrench", ["r2c9-10"], [("hammer", ["r2c15-16", "r2c17-18"])]),
 ])
 def test_걸린_자리부터_책상까지(name, hooks, hung):
     t = bt.Take(CFG)

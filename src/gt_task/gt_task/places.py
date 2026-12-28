@@ -164,6 +164,13 @@ WHERE NOT EXISTS { MATCH (b)-[:BLOCKS*1..]->(a) }
 MERGE (a)-[r:BLOCKS]->(b) SET r.how = $how, r.by = $by, r.seen_at = $at RETURN a.name"""
 
 
+# 구멍 번호를 1부터 세던 DB를 0부터로 한 번만 바꾼다. 새 id가 다른 후크의 옛 id와 같을 수 있어 옛 id부터 비운다.
+OLD_IDS = "MATCH (k:Rack {name: 'main'}) WHERE k.first_hole IS NULL MATCH (h:Hook) WHERE h.row IS NOT NULL SET h.id = 'old ' + h.id"
+FROM_ZERO = """MATCH (k:Rack {name: 'main'}) WHERE k.first_hole IS NULL MATCH (h:Hook) WHERE h.row IS NOT NULL
+SET h.row = h.row - 1, h.cols = [c IN h.cols | c - 1]
+SET h.id = 'r' + toString(h.row) + 'c' + toString(h.cols[0]) + '-' + toString(h.cols[1])"""
+
+
 class Places:
     def __init__(self, graph=None, board=None):
         self.graph, self.board = graph or Graph(), board or Board()
@@ -171,7 +178,7 @@ class Places:
     def sync(self):
         """파일의 후크를 DB에 맞춘다. 있던 번호는 두고 새 후크만 다음 번호를 받는다. 없어진 후크는 active=false로 남긴다."""
         b = self.board
-        [old] = self.graph.run(("MATCH (h:Hook) RETURN h.id, h.no", {}))
+        *_, old = self.graph.run((OLD_IDS, {}), (FROM_ZERO, {}), ("MATCH (k:Rack {name: 'main'}) SET k.first_hole = 0", {}), ("MATCH (h:Hook) RETURN h.id, h.no", {}))
         number = {i: n for i, n in old if i in b.hooks and n is not None}
         free = (n for n in range(1, 1000) if n not in number.values())
         rows = [{"id": i, "no": number.get(i) or next(free), **{k: b.hooks[i][k] for k in ("row", "cols", "kind", "xyz")}} for i in b.order]
@@ -180,7 +187,7 @@ class Places:
             self.graph.run((f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE", {}))
         self.graph.run(
             ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": list(NAMES)}),
-            ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n", {"scan": b.scan, "n": b.rack.n.tolist()}),
+            ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n, r.first_hole = 0", {"scan": b.scan, "n": b.rack.n.tolist()}),
             ("MATCH (h:Hook) WHERE NOT h.id IN $ids SET h.active = false, h.no = null", {"ids": b.order}),
             ("""UNWIND $rows AS r MERGE (h:Hook {id: r.id}) SET h.no = r.no, h.row = r.row, h.cols = r.cols, h.kind = r.kind,
                 h.xyz = r.xyz, h.scan = $scan, h.active = true, h.state = coalesce(h.state, $unknown)
@@ -251,6 +258,8 @@ class Places:
         ids, name = now["homes"].get(tool, []), NAMES.get(tool, tool)
         if not ids:
             raise PlaceError(f"{name} 자리가 아직 없어요. \"{name} 2번에 걸어 놔\"처럼 먼저 정해 주세요.")
+        if not set(ids) <= set(self.board.hooks):
+            raise PlaceError("DB의 후크가 지금 파일과 달라요. ros2 run gt_task places sync를 먼저 해 주세요.")
         ok, _, _, why = self.board.fit(tool, ids)
         if not ok:
             raise PlaceError(f"{named(tool, '을를')} 그 자리에 걸 수 있는지 확인되지 않았어요. {why}.")

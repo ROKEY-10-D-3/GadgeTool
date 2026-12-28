@@ -14,7 +14,7 @@ def test_표시가_있어도_구멍_격자를_찾음():
     cv2.line(img, (535, 500), (495, 540), (40, 40, 40), 5)
     holes, pitch, error, seen = cm.find_holes(img, np.ones(img.shape[:2], bool))
     assert len(holes) == 400 and abs(pitch - 25) < 0.1 and error < 0.5 and seen > 380
-    assert holes[0][:2] == (1, 1) and np.allclose(holes[0][2:], (20, 22.5), atol=0.5)
+    assert holes[0][:2] == (0, 0) and np.allclose(holes[0][2:], (20, 22.5), atol=0.5)
 
 
 def test_구멍이_없으면_빈_목록():

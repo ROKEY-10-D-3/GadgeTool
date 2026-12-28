@@ -200,7 +200,7 @@ def is_virtual(ros):
 def choose(name, numbers, scene, hung=()):
     """(공구, 후크들, 걸이판, 걸려 있는 공구들, 여유). 목적지와 hung 모두 왼쪽부터 센 번호, DB id, 이름을 받는다."""
     rack, tools = hang.load(scene)
-    order = sorted(rack.hooks, key=lambda h: [int(n) for n in re.findall(r"\d+", h[0])])       # 이름이 "3행 10-11열"이다
+    order = sorted(rack.hooks, key=lambda h: [int(n) for n in re.findall(r"\d+", h[0])])       # 이름이 "2행 9-10열"이다
     index = {}
     for n, (label, _, _) in enumerate(order, 1):
         row, a, b = re.findall(r"\d+", label)

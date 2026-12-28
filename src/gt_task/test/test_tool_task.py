@@ -9,7 +9,7 @@ import pytest
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
 
-STRAIGHT, LEFT, RIGHT = "r3c10-11", "r3c16-17", "r3c18-19"
+STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 class FakeReturn(tt.VoiceReturn):
@@ -49,7 +49,7 @@ def test_번호를_바꿔도_같은_후크에_걸고_기록(task):
     task.job.result(3)
     task.db.ready.assert_called_once_with("hammer")
     task.fake.setup.assert_called_once_with("hammer", [RIGHT, LEFT], tt.SCENE, [("wrench", [STRAIGHT])])
-    assert [h[0] for h in task.fake.hooks] == ["3행 16-17열", "3행 18-19열"]
+    assert [h[0] for h in task.fake.hooks] == ["2행 15-16열", "2행 17-18열"]
     task.fake.run.assert_called_once()
     task.fake.close.assert_called_once()
     task.db.hung.assert_called_once_with("hammer", [RIGHT, LEFT], "tool_task")

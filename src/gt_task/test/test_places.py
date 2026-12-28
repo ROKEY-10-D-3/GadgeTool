@@ -9,7 +9,7 @@ from gt_task import places as p
 ALIASES = {"망치": {"hammer"}, "해머": {"hammer"}, "렌치": {"wrench"}, "몽키": {"monkey_wrench"}, "몽키렌치": {"monkey_wrench"},
            "커터 칼": {"cutter"}, "칼": {"cutter"}, "톱": {"saw"}}
 BOARD = p.Board()
-STRAIGHT, LEFT, RIGHT = "r3c10-11", "r3c16-17", "r3c18-19"
+STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 @pytest.mark.parametrize("text, want", [
@@ -241,3 +241,21 @@ def test_잃어버린_공구(places):
     places.lost("hammer", [STRAIGHT])
     now = places.state()
     assert not any(h["tools"] for h in now["hooks"]) and {h["state"] for h in now["hooks"]} == {p.UNKNOWN}
+
+
+def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):
+    """새 id가 다른 후크의 옛 id와 겹쳐도 정한 자리와 걸린 공구를 잃지 않는다."""
+    places.set_home("hammer", [LEFT, RIGHT])
+    places.hung("wrench", [STRAIGHT], "시험")
+    before = places.state()
+    places.graph.run(
+        ("MATCH (h:Hook) SET h.id = 'x' + h.id", {}),
+        ("MATCH (h:Hook) SET h.row = h.row + 1, h.cols = [c IN h.cols | c + 1]", {}),
+        ("MATCH (h:Hook) SET h.id = 'r' + toString(h.row) + 'c' + toString(h.cols[0]) + '-' + toString(h.cols[1])", {}),
+        ("CREATE (:Hook {id: $id, row: 2, cols: [15, 16], active: false})", {"id": LEFT}),
+        ("MATCH (k:Rack) REMOVE k.first_hole", {}))
+    assert places.state()["homes"]["hammer"] != before["homes"]["hammer"]
+    with pytest.raises(p.PlaceError, match="places sync"):
+        places.ready("hammer")
+    for _ in range(2):
+        assert places.sync() == before
