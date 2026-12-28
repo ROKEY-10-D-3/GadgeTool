@@ -13,8 +13,17 @@ from gt_voice.command import Result
 from gt_voice.tool_db import ToolDBError
 
 CUT = '자르기'
-FASTEN = re.compile('(볼트|너트|나사)[을를]?(조이려면|조일때|풀려면|풀때)'
-                    '(?:무슨공구|어떤공구|뭘|뭐)[를가]?(?:써|쓰|필요).*')
+QUESTION = '(?:무슨공구|어떤공구|뭘|뭐)[를가]?(?:써|쓰|필요).*'
+# 첫 괄호는 DB의 소재 이름. "못"은 박는 작업과 공구를 묻는 말이 함께 있어야 한다.
+JOBS = {
+    '조이기': re.compile('(볼트|너트|나사)[을를]?(?:조이려면|조일때)' + QUESTION),
+    '풀기': re.compile('(볼트|너트|나사)[을를]?(?:풀려면|풀때)' + QUESTION),
+    '박기': re.compile('(못)을?박(?:을때|으려면|으려는데|을건데|는데|을거야)' + QUESTION),
+    '구부리기': re.compile('(철사)를?구부(?:릴때|리려면|리려는데)' + QUESTION),
+    '다듬기': re.compile('(금속)을?다듬(?:을때|으려면|으려는데)' + QUESTION),
+    '선 긋기': re.compile('(종이|폼보드|나무)에?선을?그(?:을때|으려면|으려는데)' + QUESTION),
+    '직각 재기': re.compile('(나무)의?직각을?(?:잴때|재려면|재려는데)' + QUESTION),
+}
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
 LABELS = {'cutter': '커터칼', 'scissors': '가위', 'saw': '톱', 'ruler': '자',
           'hammer': '망치', 'screwdriver': '드라이버', 'monkey_wrench': '몽키렌치',
@@ -22,7 +31,7 @@ LABELS = {'cutter': '커터칼', 'scissors': '가위', 'saw': '톱', 'ruler': '�
 # "자를 잡아줘"의 "자를"은 쇠자다. 뒤에 "거야, 건데"처럼 하겠다는 말이 와야 자르기로 본다
 CUTTING = re.compile('[자짜]를(?:거(?:야|예요|에요|니까|라|임|다|$)|꺼(?:야|예요|에요|니까|$)|건데|껀데|게(?!시)|께|래|려고|려는|수있)'
                       '|[자짜]르(?:려|고싶|고시|자|는데|기)|잘라야|오릴|오리려|오려야|재단하|재단할')
-_NOT = re.compile('안[자짜]|안오|지마|지말|지않|말고|못[자짜]')
+_NOT = re.compile('안[자짜]|안오|지마|지말|지않|말고|못[자짜]|^못(?:박겠|써)')
 _WITH = re.compile('자(?:를|에|가|는)?(?:대고|대서|있어|있는|있으)|똑바로|반듯|일자로|직선')
 _WITHOUT = re.compile('자(?:는|가|도)?(?:없|안쓰|안대)')
 YES = {'응', '네', '넵', '예', '어', '그래', '맞아', '맞아요', '좋아', '좋아요', '오케이', '줘', '주세요', '그거줘', '가져다줘', '부탁해'}
@@ -87,11 +96,10 @@ class Advisor:
         if _NOT.search(whole):
             return None
         cutting = CUTTING.search(whole)
-        job = FASTEN.fullmatch(whole)
         try:
-            if job:
-                material, verb = job.groups()
-                return self.recommend('조이기' if verb.startswith('조') else '풀기', material, ruler_in(whole))
+            for action, pattern in JOBS.items():
+                if job := pattern.fullmatch(whole):
+                    return self.recommend(action, job[1], ruler_in(whole))
             if kind == 'choice':
                 options = known.pop('options')
                 chosen = [t for t, nos in options.items() if whole in (LABELS.get(t, t), '몽키' if t == 'monkey_wrench' else t)

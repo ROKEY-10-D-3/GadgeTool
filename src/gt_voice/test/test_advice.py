@@ -6,7 +6,7 @@ from gt_voice.tool_db import ToolDBError
 
 class DB:
     def materials(self):
-        return {'종이': '종이', '폼보드': '폼보드', '우드락': '폼보드'}
+        return {'종이': '종이', '폼보드': '폼보드', '우드락': '폼보드', '못': '못'}
 
     def needs(self, action):
         assert action == '자르기'
@@ -70,3 +70,48 @@ def test_DB_끊김():
 @pytest.mark.parametrize('text', ['자를 잡아줘', '자를 게시판에 걸어줘', '자르지 마'])
 def test_자르기_아님(text):
     assert Advisor(DB()).hear(text) is None
+
+
+@pytest.mark.parametrize('text, action, material, tool', [
+    ('못 박을 때 뭐 써?', '박기', '못', 'hammer'),
+    ('못을 박으려면 뭐가 필요해?', '박기', '못', 'hammer'),
+    ('못 박으려는데 어떤 공구 써?', '박기', '못', 'hammer'),
+    ('못 박을 건데 뭐 쓰지?', '박기', '못', 'hammer'),
+    ('못 박는 데 뭐 써?', '박기', '못', 'hammer'),
+    ('철사를 구부릴 때 뭐 써?', '구부리기', '철사', 'pliers'),
+    ('금속을 다듬으려면 뭐 써?', '다듬기', '금속', 'file'),
+    ('종이에 선을 그을 때 뭐 써?', '선 긋기', '종이', 'ruler'),
+    ('폼보드에 선 그으려면 뭐 써?', '선 긋기', '폼보드', 'ruler'),
+    ('나무에 선 그으려는데 뭐 써?', '선 긋기', '나무', 'ruler'),
+    ('나무 직각 잴 때 뭐 써?', '직각 재기', '나무', 'square'),
+    ('볼트 조이려면 뭐 써?', '조이기', '볼트', 'wrench'),
+    ('너트를 풀 때 뭐 써?', '풀기', '너트', 'monkey_wrench'),
+    ('나사 조일 때 뭘 써?', '조이기', '나사', 'screwdriver'),
+])
+def test_작업_추천(text, action, material, tool):
+    class Hung(DB):
+        def tools_for(self, job, name):
+            assert (job, name) == (action, material)
+            return [dict(tool=tool, present=None, absent=None, hooks=[3])]
+
+    advisor = Advisor(Hung())
+    result = advisor.hear(text)
+    assert '3번' in result.ask and '드릴까요' in result.ask and not result.action
+    assert advisor.hear('네')[:2] == ('deliver', tool)
+
+
+@pytest.mark.parametrize('text', ['못 박겠어', '못 자르겠어', '못 박지 마', '못 써'])
+def test_못_부정(text):
+    advisor = Advisor(DB())
+    assert advisor.hear(text) is None
+    assert advisor.hear('이거 자를 거야').ask
+    assert advisor.hear(text) is None
+
+
+def test_못_박기_DB_끊김():
+    class Broken(DB):
+        def tools_for(self, action, material):
+            raise ToolDBError
+
+    result = Advisor(Broken()).hear('못 박을 때 뭐 써?')
+    assert 'DB' in result.ask and not result.action
