@@ -11,7 +11,7 @@
 ```bash
 source env.bash
 ros2 run gt_control scene_scan check    # 로봇은 움직이지 않는다. 먼저 이것부터
-ros2 run gt_control scene_scan run      # 비상정지 버튼을 잡고
+ros2 run gt_control scene_scan run
 ```
 
 1. 공구는 걸린 채로 둬도 된다. 걸이판, 흰 판, 거치대는 앞으로 쓸 자리에 고정한다.

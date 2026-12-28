@@ -3,7 +3,7 @@
 말로 시켜서 자를 고정하고 놓는다. 듣는 것은 gt_voice의 listen, 움직이는 것은 gt_control이 한다.
 명령은 voice_command 토픽의 hold와 release로 받는다. 다른 터미널에서 ros2 run gt_voice listen을 먼저 켠다.
 
-  ros2 run gt_task ruler_task run      비상정지 버튼을 잡고 사람이 실행한다. y를 한 번 누르면 그 뒤로는 말로 움직인다. (10N)
+  ros2 run gt_task ruler_task run      y를 한 번 누르면 그 뒤로는 말로 움직인다. (10N)
   ros2 run gt_task ruler_task run 15   누르는 힘을 바꾼다(5~15N).
 
 누르고 있을 때 Enter나 Esc는 "놔줘"와 같다.
@@ -74,7 +74,7 @@ def run():
         h.ears = TopicEars(h.ros.node)
         cv2.namedWindow(rh.WINDOW)
         log.info(f"말로 시키면 로봇이 {rl.PRESS:.0f}N으로 자를 누릅니다. {rl.rt.TOO_MUCH:.0f}N을 넘으면 올라옵니다.")
-        log.info("y를 누르면, 그 뒤로는 다시 묻지 않고 말만으로 로봇이 움직입니다. 비상정지 버튼을 늘 손 닿는 곳에 두세요.")
+        log.info("y를 누르면, 그 뒤로는 다시 묻지 않고 말만으로 로봇이 움직입니다.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() != "y":
             return log.info("움직이지 않고 끝냅니다.")
 

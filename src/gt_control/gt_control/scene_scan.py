@@ -3,7 +3,7 @@
 로봇 둘레를 카메라로 훑어 작업장의 3D 지도를 만든다. (두산 M0609 + RG2 + D435I, ROS2 Jazzy)
 
   ros2 run gt_control scene_scan check       연결과 첫 화면을 확인하고, 갈 수 있는 자세를 보여 준다. 로봇은 움직이지 않는다.
-  ros2 run gt_control scene_scan run         천천히 움직이며 찍는다. 비상정지 버튼을 잡고 사람이 실행한다.
+  ros2 run gt_control scene_scan run         천천히 움직이며 찍는다.
   ros2 run gt_control scene_scan calc 폴더   찍어 둔 것으로 계산만 다시 한다. 로봇이 없어도 된다.
 
 카메라로 비어 있는 것을 확인한 곳으로만 손을 보낸다. 책상 위를 먼저 훑고, 그 결과를 보여 준 뒤 걸이판 쪽을 본다.
@@ -270,7 +270,7 @@ class Scan(Shoot):
                 raise Stop(self.what)
             if dep is not None and len(self.ahead) and self.blocked(dep):
                 raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
-        img = self.pen.write(bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
+        img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
         if self.web:
             self.web.show(img)
@@ -381,7 +381,7 @@ class Scan(Shoot):
     def run(self):
         back = self.begin()
         log.info(f"로봇 둘레 {AROUND / 10:.0f}cm 안에 사람, 케이블, 물건이 없는지 보세요. 손끝은 초속 8cm쯤으로 움직입니다.")
-        if self.ask("  비상정지 버튼을 잡고 Enter (끝내기 q): ", "둘레를 확인하세요") in ("q", "ㅂ"):
+        if self.ask("  시작하려면 Enter (끝내기 q): ", "둘레를 확인하세요") in ("q", "ㅂ"):
             return
         self.folder = os.path.join(settings.DATA_DIR, time.strftime("scene_%m%d_%H%M%S"))
         os.makedirs(self.folder)

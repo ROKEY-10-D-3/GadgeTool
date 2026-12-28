@@ -3,7 +3,7 @@
 체커보드 자동 촬영과 핸드아이 계산 (두산 M0609 + D435I, ROS2 Jazzy, ROS_DOMAIN_ID=70)
 
   ros2 run gt_control auto_calib check       계획만 계산해서 보여 준다. 로봇을 움직이지 않는다.
-  ros2 run gt_control auto_calib run         천천히 움직이며 찍고 계산한다. 비상정지 버튼을 잡고 사람이 실행한다.
+  ros2 run gt_control auto_calib run         천천히 움직이며 찍고 계산한다.
   ros2 run gt_control auto_calib calc 폴더   찍어 둔 사진으로 계산만 다시 한다.
 
 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. TCP와 그리퍼는 바꾸지 않는다.
@@ -427,7 +427,7 @@ def main():
         rig.make_plan()
         if cmd == "check":
             return log.info("계획만 확인했습니다. 로봇은 움직이지 않았습니다.")
-        log.info("이제 로봇이 움직입니다. 위 범위에 손, 케이블, 벽이 없는지 보고 비상정지 버튼을 잡으세요.")
+        log.info("이제 로봇이 움직입니다. 위 범위에 손, 케이블, 벽이 없는지 보세요.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() != "y":
             return log.info("움직이지 않고 끝냅니다.")
         now = rig.robot.posx()                         # 묻는 동안 팔이 옮겨졌으면 계획이 맞지 않는다
