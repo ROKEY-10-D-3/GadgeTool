@@ -35,6 +35,21 @@ x, y, z = holes[2, 3]      # 2행 3열
 cd src/gt_ui && python3 -m gt_ui.hooks
 ```
 
+### 스캔으로 후크 자리 찾기
+
+`scene_scan run`으로 걸이판을 찍은 폴더에서 후크가 꽂힌 자리를 찾아 `hooks.json`과 비교한다. 로봇은 움직이지 않는다.
+
+```bash
+cd src/gt_control
+python3 -m gt_control.hook_find ~/gadgetool_data/scene_날짜_시각 --picture 후크.png   # 왼쪽 원본 정면, 오른쪽 찾은 자리와 구멍 번호
+python3 -m gt_control.hook_find ~/gadgetool_data/scene_날짜_시각 --save               # hooks.json의 후크를 바꾼다
+```
+
+- 걸이판을 정면으로 편 사진에서 두 구멍 사이마다 반달판 그늘을 본다. 깊이로는 찾지 못한다. 65~86cm에서 정면으로 보면 5.5mm 막대가 깊이 잡음에 묻힌다.
+- 2026-12-28 실제 스캔 한 번: 후크 8개를 모두 찾았고 잘못 찾은 자리는 없었다. 후크 점수 9.2~16.6, 후크가 아닌 곳 5.5 이하(기준 6.8).
+- **휜 것과 곧은 것은 가리지 못한다.** `hooks.json`에 같은 자리가 있으면 그 종류를 쓰고, 모르는 후크가 있으면 `--save`가 저장하지 않는다.
+- 그 스캔에서 새로 편 사진과 구멍 좌표로 찾는다(`스캔폴더_clean`). 이 폴더의 `scene.json`은 쓰지 않는다.
+
 | 휜 후크 치수 | mm |
 |---|---|
 | 반달판 두께 | 4 |
