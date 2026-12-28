@@ -52,6 +52,24 @@ def test_걸_수_있는_자리():
 URL = os.environ.get("GT_TEST_NEO4J", "")
 
 
+@pytest.mark.parametrize("tool, hook", [("wrench", None), ("wrench", RIGHT), ("hammer", LEFT)])
+def test_스캔이_지울_관계가_더_새로우면_쓰지_않음(tool, hook):
+    class Graph:
+        def run(self, *statements):
+            rows = []
+            for query, params in statements:
+                assert "RETURN" in query
+                if "checked_at" in query:
+                    rows.append([[0]])
+                else:
+                    assert "HANGS_ON" in query and "LIES_ON" in query and "seen_at" in query
+                    rows.append([[tool, hook, 200]])
+            return rows
+
+    with pytest.raises(p.PlaceError, match="덮지 않았습니다"):
+        p.Places(Graph(), BOARD).record({"at": 100, "tools": {"wrench": [STRAIGHT]}, "hooks": {STRAIGHT: p.FULL, LEFT: p.EMPTY}})
+
+
 @pytest.fixture
 def places():
     if not URL or ":7474" in URL:

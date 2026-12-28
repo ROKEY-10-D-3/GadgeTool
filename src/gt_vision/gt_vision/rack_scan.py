@@ -109,20 +109,27 @@ def judge(folder, board, found=None):
     axes, origin = np.stack([rack.r, rack.u, rack.n]), rack.hooks[0][1]
     hooks = {i: axes @ (h["shape"][1] - origin) for i, h in board.hooks.items()}
     holes = (np.array([h for h in board.holes]) - origin) @ axes.T
-    votes, empty, weak, notes = defaultdict(lambda: defaultdict(int)), defaultdict(list), set(), []
+    votes, totals = defaultdict(lambda: defaultdict(int)), defaultdict(int)
+    empty, detected, notes = defaultdict(list), set(), []
     for view in data["views"]:
         file = os.path.join(folder, view["name"])
         image, depth, T = cv2.imread(file + ".png"), cv2.imread(file + "_depth.png", -1), np.array(view["camera"])
+        candidates = defaultdict(set)
         for d in found.get(view["name"], []):
             mask = np.zeros(depth.shape, np.uint8)
             cv2.fillPoly(mask, [np.int32(d["outline"])], 1)
             held = holding(on_board(depth, mask, K, T, origin, axes), hooks)
             if held is None:
                 continue
-            if d["conf"] < SURE:
-                weak.update(held)
+            detected.update(held)
+            if d["conf"] >= SURE:
+                candidates[d["name"]].add(tuple(sorted(held, key=board.order.index)))
+        for tool, choices in candidates.items():
+            totals[tool] += 1
+            if len(choices) == 1:
+                votes[tool][choices.pop()] += 1
             else:
-                votes[d["name"]][tuple(sorted(held, key=board.order.index))] += 1
+                notes.append(f"{tool}: {view['name']}에서 자리가 갈려 표를 주지 않았습니다")
         for i, h in hooks.items():
             answer, _ = patch(image, depth, K, T, origin, axes, h, holes)
             if answer is not None:
@@ -130,13 +137,12 @@ def judge(folder, board, found=None):
     tools, used = {}, {}
     for tool, count in sorted(votes.items(), key=lambda v: -max(v[1].values())):
         held, n = max(count.items(), key=lambda c: c[1])
-        if n < VIEWS or n < SHARE * sum(count.values()):
-            notes.append(f"{tool}: 사진마다 자리가 달라 정하지 않았습니다 {dict(count)}")
+        if n < VIEWS or n < SHARE * totals[tool]:
+            notes.append(f"{tool}: 같은 자리를 가리킨 사진이 부족합니다 {dict(count)}")
         elif not held:
             notes.append(f"{tool}: 걸이판에 보이지만 등록한 후크가 아닙니다")
         elif set(held) & set(used):
             notes.append(f"{tool}: {used[next(iter(set(held) & set(used)))]}과 같은 후크에 겹쳐 보여 정하지 않았습니다")
-            weak.update(held)
         else:
             tools[tool] = list(held)
             used.update({i: tool for i in held})
@@ -144,7 +150,7 @@ def judge(folder, board, found=None):
     for i in hooks:
         seen = empty[i]
         states[i] = "있음" if i in used else "확인 못 함"
-        if i not in used and i not in weak and len(seen) >= VIEWS and np.mean(seen) >= SHARE:
+        if i not in used and i not in detected and len(seen) >= VIEWS and np.mean(seen) >= SHARE:
             states[i] = "비어 있음"
         notes.append(f"{i}: 본 사진 {len(seen)}장, 비어 보인 사진 {sum(seen)}장")
     at = taken_at(folder, [os.path.join(folder, v["name"] + ".png") for v in data["views"]])

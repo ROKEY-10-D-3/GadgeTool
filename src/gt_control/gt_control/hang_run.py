@@ -17,7 +17,7 @@ from rclpy.logging import get_logger
 
 from gt_control import hang, settings
 from gt_control.auto_calib import forward
-from gt_control.grasp import middle_height
+from gt_control.grasp import THIN, middle_height, tcp_height, tip_length
 from gt_control.posture import candidates, follow
 from gt_control.robot import Robot, Ros, Stop
 from gt_control.space import between
@@ -26,9 +26,9 @@ from gt_control.tool_shoot import HOME, TIP
 log = get_logger("hang_run")
 ABOVE = 100.0                 # 집을 높이보다 이만큼 위에서 똑바로 내려가고, 집은 뒤 이만큼 든다
 JOINT, LINE = 15.0, 40.0      # 관절 이동 속도(도/초), 곧은 이동 속도(mm/초)
-OPEN = 12.0                   # 공구 폭보다 이만큼 더 벌린다
 WRONG = 2.0                   # 멈춘 자리가 계산과 이만큼 다르면 그만둔다
 PUSH = 20.0                   # 평소보다 이만큼(N) 더 밀리면 멈춘다
+DEEP = 5.0                    # 받침 위의 얇은 공구는 윗면에서 이만큼 내려가 문다
 SIDE = 2.0                    # 거는 점이 손의 가운데에서 옆으로 벗어나도 되는 거리
 
 
@@ -39,16 +39,25 @@ class Move(NamedTuple):
     width: float = None       # 도착한 뒤 손가락을 이 폭으로. None이면 그대로
 
 
-def grab(tool, at, head, table, table_width, now):
+def grab(tool, at, head, table, table_width, now, rest=0.0):
     """[(집기 위에서의 관절각, 집을 때의 관절각, 잡은 거리를 넣은 공구, 카메라가 위인지)]. 안 되면 Stop"""
     way = np.array([np.cos(np.radians(head)), np.sin(np.radians(head))])
     x, y = np.array(at) - way * tool["grip"]
-    got = middle_height(table + TIP, table_width, tool["width"], tool["thick"])
-    if got is None:
-        raise Stop(f"두께가 {tool['thick']:.0f}mm라, 바닥에 닿지 않고는 잡을 수 없습니다. 받침 위에 올려 주세요.")
-    spot = np.array([*at, table + tool["thick"] / 2])
+    if rest < 0:
+        raise Stop("받침 높이는 0보다 커야 합니다.")
+    if rest:                                                 # 받침이 양 끝에만 있어 손가락은 공구 옆으로 내려갈 수 있다
+        bite = max(tool["thick"] / 2, min(DEEP, tool["thick"]))
+        z = max(table + rest + tool["thick"] - bite + tip_length(tool["width"], table_width), tcp_height(table + TIP, table_width, 0.0))
+        if z - tip_length(tool["width"], table_width) > table + rest + tool["thick"] - THIN:
+            raise Stop("받침이 낮아 얕게 물립니다. 받침을 더 높여 주세요.")
+    else:
+        got = middle_height(table + TIP, table_width, tool["width"], tool["thick"])
+        z = got and got[0]
+    if z is None:
+        raise Stop(f"두께가 {tool['thick']:.0f}mm라, 바닥에 닿지 않고는 잡을 수 없습니다. 공구 양 끝에 받침을 두고 --rest로 높이를 적어 주세요.")
+    spot = np.array([*at, table + rest + tool["thick"] / 2])
     out, why = [], "팔이 닿지 않음"
-    for _, _, above, low, no in candidates(x, y, head + 90, table, now, (0,), got[0] - TIP - table, ABOVE):
+    for _, _, above, low, no in candidates(x, y, head + 90, table, now, (0,), z - TIP - table, ABOVE):
         if no:
             why = no
             continue
@@ -60,17 +69,18 @@ def grab(tool, at, head, table, table_width, now):
     return out
 
 
-def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=()):
+def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=(), rest=0.0):
     """([Move], 설명). 카메라가 위로 가는 길부터 찾고, 그 가운데 팔이 가장 덜 도는 것을 고른다."""
     reasons = []
-    ways = grab(tool, at, head, table, table_width, now)
+    ways = grab(tool, at, head, table, table_width, now, rest)
     for up in (True, False):
         best = None
         for above, low, held, flip in ways:
             if flip != up:
                 continue
             go = between(now, np.add(now, above - np.array(now, float)))
-            if min(hang.gap(q, rack, hang.rods(rack)) for q in go) < hang.CLOSE or min(hang.floor_gap(q, table) for q in go) < hang.FLOOR:
+            sticks, wide = hang.rods(rack), tool["width"] + hang.OPEN
+            if any(hang.cramped(q, wide, rack, table, sticks, others) for q in go):
                 reasons.append("공구까지 가는 길에 팔의 여유가 없음")
                 continue
             steps, how = hang.plan(held, hooks, rack, table, now=above, flips=(flip,), others=others)
@@ -79,7 +89,7 @@ def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=()):
                 continue
             back = between(steps[-1].q, HOME)
             done = [*others, hang.hung(held, hooks, rack)]
-            if min(hang.gap(q, rack, np.concatenate([hang.rods(rack), *[P for P, _ in done]])) for q in back) < hang.CLOSE:
+            if any(hang.cramped(q, wide, rack, table, sticks, done) for q in back):
                 reasons.append("걸고 돌아오는 길에 팔의 여유가 없음")
                 continue
             cost = hang.travel(go) + hang.travel([s.q for s in steps]) + hang.travel(back)
@@ -89,7 +99,6 @@ def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=()):
             _, go, above, low, steps, back, how = best
             part = lambda name: np.array([s.q for s in steps if s.name == name])
             start, rest = part("후크 앞으로"), [part(n) for n in ("밀어 넣기", "내려 걸기", "놓고 빠지기")]
-            wide = tool["width"] + OPEN
             down = straight(above, low)
             moves = [Move("공구 위로", go, False, wide), Move("내려가 집기", down, True, 0.0), Move("들기", down[::-1], True),
                      Move("후크 앞으로", start, False)]
@@ -187,7 +196,8 @@ def is_virtual(ros):
     return wait.done() and wait.result().success and wait.result().robot_system == 1
 
 
-def prepare(name, numbers, at, head, scene, now=HOME):
+def prepare(name, numbers, at, head, scene, now=HOME, rest=0.0, hung=()):
+    """hung: 이미 걸려 있는 것 [(공구, [후크 번호])]. 아는 것을 모두 넘겨야 옆 공구와의 부딪힘을 본다."""
     cfg = settings.load()
     rack, tools = hang.load(scene)
     order = sorted(rack.hooks, key=lambda h: [int(n) for n in re.findall(r"\d+", h[0])])       # 이름이 "3행 10-11열"이다
@@ -199,7 +209,14 @@ def prepare(name, numbers, at, head, scene, now=HOME):
     fit = hang.fit(tools[name], hooks)
     if not fit.ok:
         raise Stop(f"그 후크에는 걸 수 없습니다({fit.why}).")
-    moves, how = plan(tools[name], hooks, rack, at, head, cfg["table_z"] - TIP, cfg["table_width"], now)
+    others = []
+    for other, nos in hung:
+        if other not in tools or not all(1 <= n <= len(order) for n in nos) or len(set(nos)) != (1 if tools[other]["way"] == "hole" else 2):
+            raise Stop(f"걸려 있는 공구를 알 수 없습니다: {other} {nos}")
+        if set(nos) & set(numbers):
+            raise Stop(f"{sorted(set(nos) & set(numbers))[0]}번 후크에는 이미 {other}가 걸려 있습니다.")
+        others.append(hang.hung(tools[other], [order[n - 1] for n in sorted(set(nos))], rack))
+    moves, how = plan(tools[name], hooks, rack, at, head, cfg["table_z"] - TIP, cfg["table_width"], now, others, rest)
     return moves, f"여유 ±{fit.margin:.1f}mm, {how}"
 
 
@@ -209,11 +226,16 @@ def main():
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     parser.add_argument("--at", nargs=3, type=float, required=True, metavar=("X", "Y", "방향"))
+    parser.add_argument("--rest", type=float, default=0.0, help="공구를 받친 높이(mm). 받침은 양 끝에만 두고 손잡이 가운데는 비운다")
+    parser.add_argument("--hung", nargs="+", action="append", default=[], metavar=("공구", "번호"), help="이미 걸려 있는 공구와 후크 번호. 여러 번 적을 수 있다")
     parser.add_argument("--move", action="store_true")
     parser.add_argument("--scene", default=here if os.path.isdir(here) else "docs/scene")
     a = parser.parse_args()
+    if any(not n.isdigit() for _, *nos in a.hung for n in nos):
+        parser.error("--hung은 'hammer 2 3'처럼 적으세요.")
+    hung = [(tool, [int(n) for n in nos]) for tool, *nos in a.hung]
     if not a.move:
-        moves, how = prepare(a.tool, a.hooks, a.at[:2], a.at[2], a.scene)
+        moves, how = prepare(a.tool, a.hooks, a.at[:2], a.at[2], a.scene, rest=a.rest, hung=hung)
         log.info(how)
         for m in moves:
             log.info(f"{m.name}: 관절 {np.abs(m.path[-1] - m.path[0]).round().astype(int).tolist()}")
@@ -223,7 +245,7 @@ def main():
         if not is_virtual(ros):
             raise Stop("가상 로봇이 아닙니다. 실제 로봇에서는 카메라로 확인하는 단계가 생길 때까지 움직이지 않습니다.")
         robot = Robot(ros)
-        moves, how = prepare(a.tool, a.hooks, a.at[:2], a.at[2], a.scene, robot.posj())
+        moves, how = prepare(a.tool, a.hooks, a.at[:2], a.at[2], a.scene, robot.posj(), a.rest, hung)
         log.info(how)
         runner = Runner(robot, NoGripper())
         runner.run(moves)

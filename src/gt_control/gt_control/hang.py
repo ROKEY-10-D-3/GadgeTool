@@ -18,7 +18,7 @@ from rclpy.logging import get_logger
 from scipy.spatial.transform import Rotation
 
 from gt_control.auto_calib import forward
-from gt_control.grasp import tip_length
+from gt_control.grasp import RUBBER, tip_length
 from gt_control.posture import FLOOR, LIMIT, SELF, floor_gap, follow, problem, solutions, turn
 from gt_control.space import ARM, balls, between, body, own_gap
 from gt_control.tool_shoot import HOME, TCP_LENGTH
@@ -37,12 +37,14 @@ AWAY = 120.0                  # 놓은 뒤 뒤로 빠지는 거리
 CLOSE = 20.0                  # 손, 팔이 걸이판과 후크에서 떨어져 있어야 하는 거리
 TOOL_CLOSE = 12.0             # 든 공구가 걸이판과 후크, 걸려 있는 공구에서 떨어져 있어야 하는 거리
 BESIDE = 6.0                  # 후크에 들어간 뒤 옆의 후크와 공구에서 떨어져 있어야 하는 거리
+OPEN = 12.0                   # 놓을 때 공구 폭보다 이만큼 더 벌린다
 WEIGHT = np.array([2, 2, 2, 1, 1, 0.5])      # 팔을 크게 움직이는 관절일수록 덜 돌린다. 제자리에서 도는 J6이 가장 싸다
 RANGE = np.array([*LIMIT[:5], 200.0])          # J6만 조금 넓게 쓴다. 180도에서 막으면 50도 돌 것을 팔 전체로 돌아간다. 실제 한계는 360도다
 ROOM = 2.0                    # 쓰기로 한 관절 범위 끝까지 적어도 이만큼(도) 남긴다. 로봇의 실제 한계는 더 넓다
 TURNS = (0, 10, -10, 20, -20, 30, -30, 40, -40)       # 정면으로 안 닿을 때 손을 좌우로 트는 각도
 TABLE_WIDTH = 1.0             # table_z를 잴 때의 손가락 폭. ruler_hold.yaml의 table_width와 같은 값
 PARTS = balls([p for p in ARM if p[0] >= 2] + [(5, (0, 0, 20), (0, 0, 120), 55), (5, (-30, 78, 15), (95, 78, 15), 50)])
+FINGER = 14.5                 # 손가락을 감싸는 반지름. RG2 모형의 폭 20, 두께 11.4에 손끝 고무를 더해 감싼다
 
 
 class Rack(NamedTuple):
@@ -171,6 +173,11 @@ def hung(tool, hooks, rack):
     return P @ np.stack([rack.r, rack.u, rack.n]) + points(tool, hooks, rack)[-1][1], r
 
 
+def reach(tool):
+    """플랜지에서 공구 두께의 가운데까지"""
+    return TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH) - tool.get("deep", 0.0)
+
+
 def hand(spot, tool, rack, angle, flip):
     """거는 점이 spot에 있을 때의 (플랜지 자세, 공구 자세). angle: 위 축으로 튼 각도, flip: 카메라가 위인지"""
     R = Rotation.from_rotvec(rack.u * np.radians(angle)).as_matrix()
@@ -178,7 +185,7 @@ def hand(spot, tool, rack, angle, flip):
     x = -r if flip else r                                        # 손가락이 오므라드는 방향
     F, T = np.eye(4), np.eye(4)
     F[:3, :3] = np.stack([x, np.cross(-n, x), -n], 1)
-    F[:3, 3] = spot - rack.u * tool["grip"] + n * (TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH))
+    F[:3, 3] = spot - rack.u * tool["grip"] + n * reach(tool)
     T[:3, :3], T[:3, 3] = np.stack([r, rack.u, n], 1), spot
     return F, T
 
@@ -194,20 +201,43 @@ def rods(rack, but=()):
     return np.array(out).reshape(-1, 3)
 
 
-def gap(q, rack, sticks):
-    """손과 팔이 걸이판(끝없는 면으로 봄)과 후크에서 떨어진 거리"""
+def gap(q, rack, sticks, others=()):
+    """손과 팔이 걸이판(끝없는 면으로 봄)과 후크, 걸려 있는 공구들에서 떨어진 거리"""
     c, r = body(q, PARTS)
     board = ((c - rack.hooks[0][1]) @ rack.n - r).min()
-    return float(min(board, (np.linalg.norm(c[:, None] - sticks[None], axis=2) - r[:, None]).min()))
+    return float(min(board, *[(np.linalg.norm(c[:, None] - Q[None], axis=2) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
+
+
+def fingers(q, wide):
+    """두 손가락과 그 위 마디를 감싸는 공의 중심들. 반지름은 FINGER. wide: 벌린 폭"""
+    F, end = forward(q)[-1], TCP_LENGTH + tip_length(wide, TABLE_WIDTH)
+    side = (wide + RUBBER) / 2                                    # 고무를 뺀 손가락의 안쪽 면
+    P = [(side + 5.7, z) for z in np.linspace(end - 75, end - FINGER, 7)] + [(side + 14, z) for z in np.linspace(end - 85, end - 45, 5)]
+    return np.array([(s * x, 0, z) for s in (-1, 1) for x, z in P]) @ F[:3, :3].T + F[:3, 3]
+
+
+def finger_gap(q, wide, rack, sticks, others=()):
+    """두 손가락이 (걸이판, 후크와 걸려 있는 공구들)에서 떨어진 거리"""
+    P = fingers(q, wide)
+    board = float(((P - rack.hooks[0][1]) @ rack.n).min() - FINGER)
+    near = [np.inf] + [float(np.linalg.norm(P[:, None] - Q[None], axis=2).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
+    return board, min(near)
+
+
+def cramped(q, wide, rack, table, sticks, others=()):
+    """길을 가는 동안 팔이나 손가락이 걸이판, 후크, 걸린 공구, 책상, 자기 몸에 너무 가까운지"""
+    return (gap(q, rack, sticks, others) < CLOSE or min(finger_gap(q, wide, rack, sticks, others)) < TOOL_CLOSE
+            or fingers(q, wide)[:, 2].min() - FINGER - table < TOOL_CLOSE or floor_gap(q, table) < FLOOR or own_gap(q) < SELF)
 
 
 def carry(q, spot, tool):
-    """집은 순간의 관절각과 그때 거는 점의 위치(로봇 좌표)로 (잡은 거리를 넣은 공구, 카메라가 위인지, 옆으로 어긋난 거리).
+    """집은 순간의 관절각과 그때 거는 점의 위치(로봇 좌표)로 (잡은 거리와 깊이를 넣은 공구, 카메라가 위인지, 옆으로 어긋난 거리).
+    deep은 손끝이 공구 두께의 가운데를 지나 더 들어간 거리다.
     손을 돌려도 머리 쪽은 바뀌지 않으므로, 걸 때 카메라가 어느 쪽일지는 집을 때 정해진다."""
     F = forward(q)[-1]
     tip = F[:3, 3] + F[:3, 2] * (TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH))
-    side, along, _ = F[:3, :3].T @ (np.asarray(spot, float) - tip)
-    return {**tool, "grip": float(abs(along))}, bool(along > 0), float(side)
+    side, along, back = F[:3, :3].T @ (np.asarray(spot, float) - tip)
+    return {**tool, "grip": float(abs(along)), "deep": float(-back)}, bool(along > 0), float(side)
 
 
 def held(q, tool, flip):
@@ -215,7 +245,7 @@ def held(q, tool, flip):
     F, T = forward(q)[-1], np.eye(4)
     r, u = (-F[:3, 0], F[:3, 1]) if flip else (F[:3, 0], -F[:3, 1])
     T[:3, :3] = np.stack([r, u, -F[:3, 2]], 1)
-    T[:3, 3] = F[:3, 3] + F[:3, 2] * (TCP_LENGTH + tip_length(tool["width"], TABLE_WIDTH)) + u * tool["grip"]
+    T[:3, 3] = F[:3, 3] + F[:3, 2] * reach(tool) + u * tool["grip"]
     return T
 
 
@@ -284,7 +314,7 @@ def check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, 
             return fail("후크 앞까지 가는 길에 공구가 걸림")
         if (P @ T[2, :3] + T[2, 3]).min() - r - table < lowest:
             return fail("후크 앞까지 가는 길에 공구가 책상에 닿음")
-        if gap(p, rack, sticks) < CLOSE or floor_gap(p, table) < FLOOR or own_gap(p) < SELF:
+        if cramped(p, tool["width"], rack, table, sticks, others):
             return fail("후크 앞까지 가는 길에 팔의 여유가 없음")
     line = follow(q, stops)
     if line is None:
@@ -295,12 +325,20 @@ def check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, 
     why = next((w for w in (problem(wrap(p), table) for p in line) if w), "")
     if why:
         return fail(why)
-    near = min(gap(p, rack, sticks) for p in line)
+    near = min(gap(p, rack, sticks, others) for p in line)
     if near < CLOSE:
-        return fail(f"손이 걸이판이나 후크에 닿음({near:.0f}mm)")
-    for name, T in zip(names, tools):                             # 거는 후크에는 가까이 가야 하므로 옆의 것만 본다
-        if name != "놓고 빠지기" and tool_gap(T, tool, rack, rest, others)[1] < BESIDE:
+        return fail(f"손이 걸이판이나 후크, 옆 공구에 닿음({near:.0f}mm)")
+    for name, p, T in zip(names, line[1:], tools):                # 거는 후크에는 가까이 가야 하므로 옆의 것만 본다
+        away = name == "놓고 빠지기"
+        board, side = tool_gap(T, tool, rack, rest, others)
+        if not away and board < SPARE:                            # 손을 틀면 공구의 한쪽이 판으로 다가간다
+            return fail("공구가 걸이판에 닿음")
+        if not away and side < BESIDE:
             return fail("옆의 후크나 공구에 닿음")
+        for wide in {tool["width"], tool["width"] + OPEN} if name != "밀어 넣기" else {tool["width"]}:
+            board, side = finger_gap(p, wide, rack, sticks, others)
+            if board < 0 or side < BESIDE:
+                return fail("손가락이 걸이판이나 후크, 옆 공구에 닿음")
     return "", line, start, near
 
 

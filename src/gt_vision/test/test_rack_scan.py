@@ -20,7 +20,7 @@ def board():
                            hooks={k: {"shape": (k, v, "bent")} for k, v in HOOKS.items()})
 
 
-def scan(folder, tools, views=4, seen=None):
+def scan(folder, tools, views=4, seen=None, save_tools=True):
     """tools: {이름: (걸이판 좌표의 꼭짓점들, 튀어나온 거리)}"""
     os.makedirs(folder)
     rows, found = [], {}
@@ -45,8 +45,9 @@ def scan(folder, tools, views=4, seen=None):
         rows.append({"name": name, "camera": T.tolist()})
     with open(f"{folder}/views.json", "w") as f:
         json.dump({"K": K.tolist(), "views": rows}, f)
-    with open(f"{folder}/tools.json", "w") as f:
-        json.dump(found, f)
+    if save_tools:
+        with open(f"{folder}/tools.json", "w") as f:
+            json.dump(found, f)
     return str(folder)
 
 
@@ -57,6 +58,19 @@ HAMMER = [(-12, 25), (62, 25), (62, 3), (33, 3), (33, -140), (17, -140), (17, 3)
 def test_빈_판은_모두_비어_있음(tmp_path):
     out = s.judge(scan(tmp_path / "x", {}), board())
     assert out["tools"] == {} and set(out["hooks"].values()) == {"비어 있음"}
+
+
+@pytest.mark.parametrize("views, unknown", [
+    (["aa"], "a"), (["a"], "a"), (["a", "a", "b", "b"], "ab"),
+    (["ab", "a"], "ab"), (["ab", "ab", "a", "a"], "ab")])
+def test_사진마다_한_표로_자리가_불확실하면_비었다고_하지_않음(tmp_path, monkeypatch, views, unknown):
+    folder = scan(tmp_path / "x", {}, save_tools=False)
+    found = {f"{n:02d}": [{"name": "wrench", "conf": 0.9, "outline": WRENCH} for i in row] for n, row in enumerate(views)}
+    hooks = iter("".join(views))
+    monkeypatch.setattr(s, "holding", lambda points, positions: [next(hooks)])
+    out = s.judge(folder, board(), found)
+    assert out["tools"] == {}
+    assert out["hooks"] == {i: "확인 못 함" if i in unknown else "비어 있음" for i in HOOKS}
 
 
 def test_구멍에_끼운_공구는_후크_하나에(tmp_path):
@@ -89,7 +103,6 @@ def test_찍은_시각은_폴더_이름을_먼저_믿음(tmp_path):
 
 
 def test_찾은_결과가_없으면_알려_줌(tmp_path):
-    folder = scan(tmp_path / "x", {})
-    os.remove(folder + "/tools.json")
+    folder = scan(tmp_path / "x", {}, save_tools=False)
     with pytest.raises(FileNotFoundError):
         s.judge(folder, board())

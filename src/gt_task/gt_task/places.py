@@ -275,11 +275,14 @@ class Places:
         """rack_scan의 결과 {"at": 찍은 시각, "tools": {공구: 후크들}, "hooks": {후크: 상태}}를 한 번에 남긴다.
         확인 못 한 후크는 전에 알던 것을 지우지 않는다. 비어 있는 것을 확인한 후크의 공구만 지운다. 더 새로운 기록은 덮지 않는다."""
         at, by, work = seen["at"], "스캔", []
-        [newer] = self.graph.run(("MATCH (h:Hook) WHERE h.checked_at > $at RETURN count(h)", {"at": at}))
-        if newer[0][0]:
+        changed = {i for i, state in seen["hooks"].items() if state != UNKNOWN}
+        newer, locations = self.graph.run(
+            ("MATCH (h:Hook) WHERE h.checked_at > $at RETURN count(h)", {"at": at}),
+            ("MATCH (t:Tool)-[r:HANGS_ON|LIES_ON]->(h) RETURN t.name, CASE WHEN h:Hook THEN h.id END, r.seen_at", {}))
+        if newer[0][0] or any(ts is not None and ts > at and (tool in seen["tools"] or i in changed) for tool, i, ts in locations):
             raise PlaceError("이 스캔보다 나중에 확인한 기록이 있어 덮지 않았습니다.")
         for hook, state in seen["hooks"].items():
-            if state != UNKNOWN:
+            if hook in changed:
                 work.append(("MATCH (h:Hook {id: $id}) OPTIONAL MATCH (:Tool)-[r:HANGS_ON]->(h) DELETE r", {"id": hook}))
             work.append(("MATCH (h:Hook {id: $id}) SET h.state = $state, h.checked_at = $at", {"id": hook, "state": state, "at": at}))
         for tool, ids in seen["tools"].items():

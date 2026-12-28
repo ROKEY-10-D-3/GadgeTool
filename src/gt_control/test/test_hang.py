@@ -100,3 +100,52 @@ def test_집은_자세에서_잡은_거리와_카메라_방향을_되찾음(name
     held, up, side = h.carry(q, spot, {**tool, "grip": 0.0})
     assert held["grip"] == pytest.approx(tool["grip"], abs=1e-3) and up == flip and abs(side) < 1e-3
     assert h.carry(q, spot + 5 * h.forward(q)[-1][:3, 0], tool)[2] == pytest.approx(5)
+
+
+def test_손을_틀어_공구가_판에_닿으면_걸지_않음(monkeypatch):
+    tool, hooks = TOOLS["hammer"], CASES[3][1]
+    spots = {b: h.points(tool, hooks, RACK, b) for b in h.BEFORE}
+    _, T = h.hand(spots[20.0][-1][1], tool, RACK, 20, True)
+    assert h.tool_gap(T, tool, RACK, h.rods(RACK))[0] < 0                 # 20도 틀면 머리 끝이 판을 파고든다
+    monkeypatch.setattr(h, "TURNS", (20,))
+    assert h.plan(tool, hooks, RACK, 11.6, flips=(True,))[0] is None
+    monkeypatch.setattr(h, "points", lambda t, k, r, b=20.0: spots[b])    # 같은 길에서 판과의 거리만 보지 않으면 팔은 닿는다
+    monkeypatch.setattr(h, "SPARE", -100.0)
+    assert h.plan(tool, hooks, RACK, 11.6, flips=(True,))[0]
+
+
+def test_손가락이_닿는_것을_알아챔():
+    tool = TOOLS["wrench"]
+    steps, _ = h.plan(tool, STRAIGHT, RACK, 11.6)
+    q = next(s.q for s in steps if s.name == "내려 걸기")
+    F = forward(q)[-1]
+    tip = F[:3, 3] + F[:3, 2] * (h.reach(tool) - h.FINGER)
+    board, side = h.finger_gap(q, tool["width"], RACK, h.rods(RACK))
+    assert 5 < board < 20 and side > h.BESIDE
+    side = tip + F[:3, 0] * (tool["width"] / 2 + 10)
+    assert h.finger_gap(q, tool["width"], RACK, h.rods(RACK), [(side[None], 5.0)])[1] < 0
+
+
+def test_깊이_잡은_만큼_손이_판으로_더_들어감():
+    tool = {**TOOLS["wrench"], "deep": 1.5}
+    steps, how = h.plan(tool, STRAIGHT, RACK, 11.6)
+    assert steps, how
+    s = next(s for s in steps if s.name == "내려 걸기")
+    assert np.allclose(h.held(s.q, tool, True), s.tool, atol=1e-3)
+    assert h.carry(s.q, s.tool[:3, 3], TOOLS["wrench"])[0]["deep"] == pytest.approx(1.5, abs=1e-3)
+
+
+def test_옆_공구의_두께만큼_손과_더_가깝다():
+    q = h.HOME
+    F = forward(np.array(q, float))[-1]
+    spot = (F[:3, 3] + F[:3, :3] @ [-150.0, 0, 120])[None]
+    far = h.gap(q, RACK, h.rods(RACK), [(spot, 0.0)])
+    assert h.gap(q, RACK, h.rods(RACK), [(spot, 12.5)]) == pytest.approx(far - 12.5)
+
+
+def test_손끝이_책상에_닿는_길을_알아챔():
+    q = np.array([27.0, 24, 101, 167, -92, 64])
+    path = h.between(q, np.array([0.0, 30, 100, 0, 50, 0]))
+    low = min(path, key=lambda p: h.fingers(p, 29)[:, 2].min())
+    table = h.fingers(low, 29)[:, 2].min() - h.FINGER + 1                 # 이 길에서 손끝이 1mm 파고드는 책상
+    assert h.cramped(low, 29, RACK, table, h.rods(RACK))
