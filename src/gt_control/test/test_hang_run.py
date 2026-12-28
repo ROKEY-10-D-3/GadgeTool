@@ -8,7 +8,7 @@ from gt_control import hang, hang_run as r
 from gt_control.auto_calib import forward
 from gt_control.robot import Stop
 
-SCENE = os.path.join(os.path.dirname(__file__), "../../../docs/scene")
+SCENE = os.path.join(os.path.dirname(__file__), "scene")
 
 
 @pytest.fixture(autouse=True)

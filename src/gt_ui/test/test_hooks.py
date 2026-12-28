@@ -1,20 +1,21 @@
 import json
-import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
 from gt_ui import hooks
 
+SCENE = Path(__file__).resolve().parents[2] / "gt_control/test/scene"
+
 
 @pytest.fixture
 def folder(tmp_path):
-    for name in ("hooks.json", "scene.json"):
-        shutil.copy(hooks.FOLDER / name, tmp_path)
+    (tmp_path / "scene.json").symlink_to(SCENE / "scene.json")
     return tmp_path
 
 
 def write(folder, **change):
-    data = json.loads((folder / "hooks.json").read_text())
+    data = json.loads((SCENE / "hooks.json").read_text())
     data["hooks"] = [{"type": "bent", "row": 2, "cols": [15, 16], **change}]
     (folder / "hooks.json").write_text(json.dumps(data))
 
@@ -40,6 +41,6 @@ def test_wrong_file(folder, change):
 
 
 def test_repository_file():
-    found, tools = hooks.read()
+    found, tools = hooks.read(SCENE)
     assert found and len(hooks.balls(found)) % 20 == 0
     assert "망치 자리" in [x["text"] for x in hooks.labels(found, tools)]

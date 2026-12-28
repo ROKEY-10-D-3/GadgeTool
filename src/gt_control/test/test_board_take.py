@@ -9,7 +9,7 @@ from gt_control import grip, hang
 from gt_control.robot import Stop
 from gt_control.tool_shoot import HOME, PUSH_LIMIT
 
-SCENE = os.path.join(os.path.dirname(__file__), "../../../docs/scene")
+SCENE = os.path.join(os.path.dirname(__file__), "scene")
 CFG = dict(table_z=42.639, table_width=1.0)
 
 
@@ -44,6 +44,13 @@ def test_걸린_자리부터_책상까지(name, hooks, hung):
     assert np.allclose(at(7), [*bt.SPOT[:2], CFG["table_z"] - bt.TIP + t.tool["thick"] / 2 + bt.DROP])
     assert np.allclose(at(6) - at(7), [0, 0, bt.ABOVE])
     assert np.allclose(moves[7].path, moves[8].path[::-1])
+    assert (t.wide, moves[7].width) == ((29, 53) if name == "hammer" else (25, 41))
+    P, r = bt.lying(t.tool, t.spot, t.table)
+    for q in moves[8].path:
+        for width in (t.release - bt.SLIP, t.release, t.release + bt.SLIP):
+            fingers = hang.fingers(q, width)
+            assert bt.cdist(fingers, P).min() - hang.FINGER - r >= hang.TOOL_CLOSE
+            assert fingers[:, 2].min() - hang.FINGER - t.table >= bt.CLEAR
 
 
 def test_먼_자리는_건너뛰고_두번째_자리로():
@@ -75,6 +82,44 @@ def test_왼쪽과_오른쪽에도_놓고_크게_도는_동안_사람_쪽으로_
     placed = P @ T[:3, :3].T + T[:3, 3]
     assert np.allclose(T[:2, 3], [x, 0]) and placed[:, 1].max() + r < bt.DESK_END          # 손잡이가 +y를 보고, 지도에 있는 책상 안에 든다
     assert placed[:, 1].max() - T[1, 3] > 100
+
+
+@pytest.mark.parametrize("first, goal", [(350, 450), (350, 550), (450, 350), (450, 550), (550, 350), (550, 450)])
+@pytest.mark.parametrize("name, hooks, other", [("hammer", [2, 3], "wrench"), ("wrench", [1], "hammer")])
+def test_먼저_놓은_공구_옆에_놓기(first, goal, name, hooks, other):
+    t = bt.Take(CFG)
+    t.setup(name, hooks, SCENE, spot=(goal, 0, -90), placed=[(other, (first, 0, -90))])
+    down = t.check()[7].path[-1]
+    P, r = hang.solid(t.tool)
+    T = hang.held(down, t.tool, t.camera_up)
+    assert np.allclose(bt.lying(t.tool, t.spot, t.table)[0], P @ T[:3, :3].T + T[:3, 3] - [0, 0, bt.DROP])
+
+
+@pytest.mark.parametrize("spot, why", [(bt.SPOT, "여유"), ((0, 0, 0), "기둥")])
+def test_먼저_놓은_공구가_놓을_자리나_기둥과_겹침(spot, why):
+    t = bt.Take(CFG)
+    t.setup("hammer", [2, 3], SCENE, placed=[("wrench", spot)])
+    with pytest.raises(Stop, match=why):
+        t.check()
+
+
+def test_앞을_막는_공구만_찾음(monkeypatch):
+    hung = [("wrench", [1])]
+    assert bt.blocking(CFG, "hammer", [2, 3], SCENE, hung) == []
+    rack, tools = hang.load(SCENE)
+    # 망치 오른쪽 아래에 후크를 하나 더 달면 막대는 피하지만 렌치에 손가락이 걸린다.
+    p = rack.hooks[0][1] + 25 * rack.r - 50 * rack.u
+    rack.hooks.append(("4행 18-19열", p, "straight"))
+    monkeypatch.setattr(hang, "load", lambda scene: (rack, tools))
+    assert bt.blocking(CFG, "hammer", [2, 3], SCENE, [*hung, ("wrench_small", [4])]) == ["wrench_small"]
+
+
+def test_같은_후크나_하나를_치워도_안_되는_길은_거절(monkeypatch):
+    with pytest.raises(Stop, match="이미"):
+        bt.blocking(CFG, "hammer", [2, 3], SCENE, [("wrench", [2])])
+    monkeypatch.setattr(bt, "FRONT", 0)
+    with pytest.raises(Stop, match="사람 쪽"):
+        bt.blocking(CFG, "hammer", [2, 3], SCENE, [("wrench", [1])])
 
 
 class Fake(bt.Take):
@@ -148,7 +193,7 @@ def test_단계마다_묻고_끝까지_가야_성공():
     assert t.run() is True
     assert t.asked == ["둘레를 비우고 홈포즈로", "손가락 벌리기", "공구 앞으로", "자루 감싸기", "잡기", "위로 들기",
                        "막대를 따라 빼기", "뒤로 물러나기", "작업 공간 가운데로", "놓을 자리 위로", "내려놓기", "책상에 놓기 전에 확인하고 벌리기", "위로 빠지기", "가운데로 돌아가기", "홈포즈로"]
-    assert t.widths == [29, 7, 29] and t.held is None and np.allclose(t.q, HOME)
+    assert t.widths == [29, 7, 53] and t.held is None and np.allclose(t.q, HOME)
 
 
 @pytest.mark.parametrize("width", [0, 13, 21])
@@ -186,7 +231,7 @@ def test_놓고도_홈에_안_가면_완료가_아님():
     t = Fake()
     t.refuse = "홈포즈로"
     assert t.run() is False
-    assert t.widths == [29, 7, 29] and t.commands[-1] == "가운데로 돌아가기"
+    assert t.widths == [29, 7, 53] and t.commands[-1] == "가운데로 돌아가기"
 
 
 @pytest.mark.parametrize("when", ["위로 들기", "뒤로 물러나기", "책상에 놓기 전에 확인하고 벌리기"])
@@ -219,4 +264,46 @@ def test_책상이나_사람_쪽_한계를_넘는_자리는_거절(spot, why):
     t = bt.Take(CFG)
     t.setup("hammer", [2, 3], SCENE, [("wrench", [1])], spot)
     with pytest.raises(Stop, match=why):
+        t.check()
+
+
+@pytest.mark.parametrize("width, got", [(29, False), (50, False), (53, True)])
+def test_놓은_폭과_잡음_신호를_함께_확인(width, got):
+    t = Fake()
+    t.held, t.release = 17, 53
+    t.fingers = lambda target: (width, got)
+    with pytest.raises(Stop, match="53mm"):
+        t.open_hand()
+    assert t.held == 17
+
+
+def test_최대_폭으로도_모자라면_시작하지_않음(monkeypatch):
+    t = Fake()
+    monkeypatch.setattr(grip, "MAX_WIDTH", 52)
+    with pytest.raises(Stop, match="끝까지"):
+        t.run()
+    assert not t.commands and not t.widths
+
+
+def test_올라가는_도중에도_놓은_공구를_검사(monkeypatch):
+    t = Fake()
+    gap = hang.finger_gap
+
+    def check(q, w, rack, sticks, others):
+        if w == 53 and len(others) == 2:
+            z = hang.fingers(q, w)[:, 2].min() - hang.FINGER - t.table
+            if 40 < z < 50:
+                return 100, 11
+        return gap(q, w, rack, sticks, others)
+
+    monkeypatch.setattr(hang, "finger_gap", check)
+    with pytest.raises(Stop, match="옆 11"):
+        t.run()
+    assert not t.commands and not t.widths
+
+
+def test_더_벌릴_때만_옆_렌치에_걸림():
+    t = bt.Take(CFG)
+    t.setup("hammer", [2, 3], SCENE, placed=[("wrench", (385, 70, -90))])
+    with pytest.raises(Stop, match="손가락 여유"):
         t.check()

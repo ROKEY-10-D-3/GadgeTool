@@ -60,16 +60,58 @@ def line(q, points):
     return path
 
 
+def lying(tool, spot, table):
+    """책상에 내려앉은 공구. 거는 점에서 머리 쪽이 공구의 위 축이다."""
+    try:
+        x, y, yaw = map(float, spot)
+    except (TypeError, ValueError) as e:
+        raise Stop("놓인 자리는 x, y, 머리 방향 세 수로 적으세요.") from e
+    if not np.isfinite([x, y, yaw]).all():
+        raise Stop("놓인 자리는 x, y, 머리 방향 세 수로 적으세요.")
+    a = np.radians(yaw)
+    c, s = np.cos(a), np.sin(a)
+    P, r = hang.solid(tool)
+    return P @ [[s, -c, 0], [c, s, 0], [0, 0, 1]] + [x, y, table + r], r
+
+
+def blocking(cfg, name, hooks, scene, hung):
+    """한 공구만 빼고 다시 계산해 길이 나는지 본다. 같은 후크 등 자리 오류는 그대로 알린다."""
+    move = Take(cfg)
+    hung = list(hung)
+    move.setup(name, hooks, scene, hung)
+    try:
+        move.check()
+        return []
+    except Stop:
+        front = []
+        for i, (other, _) in enumerate(hung):
+            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:])
+            try:
+                move.check()
+            except Stop:
+                continue
+            front.append(other)
+        if not front:
+            raise
+        return front
+
+
 class Take(Return):
     def __init__(self, cfg):
         self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
 
-    def setup(self, name, hooks, scene, hung=(), spot=SPOT):
+    def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
         self.tool = {**tool, "deep": min(PAD, tool["thick"] / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)
         self.rest = hang.rods(self.rack, [h[0] for h in self.hooks])
+        if placed:
+            _, tools = hang.load(scene)
+            for other, at in placed:
+                if other not in tools:
+                    raise Stop(f"책상에 놓인 공구를 알 수 없습니다: {other}")
+                self.others.append(lying(tools[other], at, self.table))
         self.hung = [*self.others, hang.hung(tool, self.hooks, self.rack)]
         try:
             self.spots = np.atleast_2d(np.asarray(spot, float))
@@ -91,6 +133,9 @@ class Take(Return):
             if why:
                 raise Stop(why)
             c, r = body(q, ARM_POST)
+            for P, radius in others:
+                if (cdist(P, c) - r).min() - radius < hang.CLOSE:
+                    raise Stop("팔이나 받침 기둥이 다른 공구에 너무 가깝습니다.")
             hand, radii = body(q, hang.PARTS)
             if max((c[:, 1] + r).max(), (hand[:, 1] + radii).max()) > FRONT:
                 raise Stop(f"팔이 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
@@ -122,6 +167,14 @@ class Take(Return):
                     raise Stop(f"공구 여유 부족(판 {board:.1f}, 옆 {side:.1f}, 책상 {floor:.1f}mm).")
                 if min((cdist(P, c) - r).min(), (cdist(P, hand) - radii).min()) - radius < posture.SELF:
                     raise Stop("든 공구가 팔이나 그리퍼 몸통에 너무 가깝습니다.")
+
+    def release_width(self, q, placed, radius):
+        """폭 오차만큼 덜 벌어져도 내려앉은 공구와 이동 여유가 남는 첫 폭을 쓴다."""
+        for width in range(int(np.ceil(self.wide)), int(grip.MAX_WIDTH) + 1):
+            fingers = hang.fingers(q, width - SLIP)
+            if cdist(fingers, placed).min() - hang.FINGER - radius >= hang.TOOL_CLOSE:
+                return width
+        raise Stop("끝까지 벌려도 놓은 공구와 손가락 사이에 여유가 없습니다.")
 
     def plan(self, spot):
         # 책상에서의 거는 점을 손잡이 위치로 바꾼다. 손끝은 오므린 폭에 따라 길이가 다르다.
@@ -162,12 +215,19 @@ class Take(Return):
         placed = P @ T[:3, :3].T + T[:3, 3] - [0, 0, DROP]
         if placed[:, 1].max() + radius > DESK_END:
             raise Stop(f"놓은 공구가 책상 끝(y {DESK_END})을 넘습니다.")
-        self.clear_path(np.vstack([toward[::-1], home]), [self.wide], [*self.others, (placed, radius)])
+        self.release = self.release_width(down[-1], placed, radius)
+        widest = min(self.release + SLIP, grip.MAX_WIDTH)
+        # 벌리는 동안에는 옆 공구와 책상을, 빠질 때부터는 방금 놓은 공구까지 본다.
+        self.clear_path(down[-1:], np.arange(max(0, int(self.expected - SLIP)), widest + 1), self.others, low=True)
+        opened = (self.release - SLIP, self.release, widest)
+        after = [*self.others, (placed, radius)]
+        self.clear_path(down[::-1], opened, after, low=True)
+        self.clear_path(np.vstack([toward[::-1], home]), opened, after)
         return [Move("공구 앞으로", go, False), Move("자루 감싸기", enter, True, close),
                 Move("위로 들기", lift, True), Move("막대를 따라 빼기", out, True),
                 Move("뒤로 물러나기", back, True), Move("작업 공간 가운데로", carry, False),
                 Move("놓을 자리 위로", toward, True),
-                Move("내려놓기", down, True, self.wide), Move("위로 빠지기", down[::-1], True),
+                Move("내려놓기", down, True, self.release), Move("위로 빠지기", down[::-1], True),
                 Move("가운데로 돌아가기", toward[::-1], True), Move("홈포즈로", home, False)]
 
     def check(self):
@@ -230,9 +290,10 @@ class Take(Return):
                 raise Stop(f"공구를 놓쳤거나 폭이 달라졌습니다(처음 {self.held:.1f}, 지금 {width:.1f}mm).")
 
     def open_hand(self):
-        width, got = self.fingers(self.wide)
-        if got or not abs(width - self.wide) < SLIP:
-            raise Stop(f"손가락이 {self.wide:.0f}mm로 벌어지지 않았습니다(지금 {width:.1f}mm).")
+        target = self.wide if self.held is None else self.release
+        width, got = self.fingers(target)
+        if got or not (0 <= width <= grip.MAX_WIDTH and abs(width - target) < SLIP):
+            raise Stop(f"손가락이 {target:.0f}mm로 벌어지지 않았습니다(지금 {width:.1f}mm).")
         self.held = None
 
     def run(self):
