@@ -1,11 +1,14 @@
 """ROS, 로봇, DB 없이 voice_command 콜백과 작업 스레드를 확인한다."""
 import threading
 from contextlib import nullcontext
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from std_msgs.msg import String
 
+from gt_task import task_state as ts
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
 
@@ -86,6 +89,7 @@ def test_걸고_나서_DB가_끊기면_기록_실패를_알림(task):
     task.db.hung.side_effect = PlaceError("연결 끊김")
     task.send("return")
     task.job.result(3)
+    assert task.state.current()[0] == "잠김" and "저장" in task.state.current()[1]
     assert "남기지 못했습니다" in tt.log.error.call_args.args[0]
     task.send("return")                          # 같은 후크로 또 가지 않는다
     task.fake.run.assert_called_once()
@@ -320,6 +324,8 @@ def test_말한_쪽에_놓고_기록(task, action, x):
     task.send(action, "wrench")
     task.job.result(3)
     task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
+    kind, text = task.state.current()
+    assert kind == "완료" and {450: "가운데", 550: "왼쪽", 350: "오른쪽"}[x] in text and "렌치를" in text
     assert any(f"x {x}" in told for told in task.take.unsure)                          # 놓을 자리가 비었는지 묻는다
     task.db.hung.assert_not_called()
     task.db.lies.assert_called_once_with("wrench", "책상", "tool_task", left=EMPTY)
@@ -333,6 +339,7 @@ def test_뺄_수_없으면_움직이지_않음(task, plan, why):
     task.db.take_plan.side_effect = lambda tool: plan
     task.send("deliver", "wrench")
     task.job.result(3)
+    assert task.state.current()[0] == "거절"
     assert why in tt.log.warning.call_args.args[0]
     tt.VoiceTake.assert_not_called()
 
@@ -363,6 +370,7 @@ def test_빼다가_멈춘_곳에_따라_기록(task, monkeypatch, stage, stuck, 
     take.run.side_effect = run
     task.send("deliver", "wrench")
     task.job.result(3)
+    assert task.state.current()[0] == ("잠김" if stuck else "중단")
     assert bool(task.stuck) == stuck and task.db.lost.call_count == lost and task.db.lies.call_count == desk
     task.send("return")
     task.job.result(3)
@@ -465,3 +473,107 @@ def test_이동_중에_노드를_끄면_정지하고_끝남(task):
     task.close()
     assert stopped.is_set() and task.job.done()
     move.close.assert_called_once()
+
+
+def test_발행이_막혀도_정지하고_기록함(task):
+    blocked, free, started, stopped = (threading.Event() for _ in range(4))
+
+    def publish(message):
+        blocked.set()
+        free.wait(4)
+        raise RuntimeError("발행 실패")
+
+    def start():
+        started.set()
+        assert stopped.wait(2)
+
+    task.state.pub.publish.side_effect = publish
+    task.fake.robot.halt.side_effect = stopped.set
+    task.fake.run.side_effect = lambda: task.fake.watch(start, lambda: (1, 0), 5, "이동: 내려가기")
+    try:
+        task.send("return")
+        assert started.wait(1) and blocked.wait(1)
+        task.send("deliver")
+        kind, words = task.state.current()
+        assert kind == "이동 중" and "내려가기" in words and "새 요청" in words
+        task.send("stop")
+        task.job.result(2)
+        assert stopped.is_set() and task.state.current()[0] == "취소"
+        task.send("deliver_left", "wrench")
+        task.job.result(1)
+        task.db.lies.assert_called_once()
+        assert task.state.current()[0] == "완료"
+    finally:
+        free.set()
+
+
+def test_터미널이_없으면_중단(task, monkeypatch):
+    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: False))
+    task.fake.run.side_effect = lambda: task.fake.ask("Enter", "확인")
+    task.send("return")
+    task.job.result(3)
+    assert task.state.current()[0] == "중단" and "터미널" in task.state.current()[1]
+
+
+def test_확인_중_q로_취소(task, monkeypatch):
+    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: "q\n"))
+    monkeypatch.setattr(tt.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr(tt.select, "select", lambda *_: ([1], [], []))
+    shown = []
+    monkeypatch.setattr(tt.Return, "show", lambda *_: shown.append(task.state.current()))
+    task.fake.run.side_effect = lambda: task.fake.ask("팔 둘레를 비우고 Enter (끝내기 q): ", "확인") == ""
+    task.send("return")
+    task.job.result(3)
+    assert shown[0][0] == "확인 대기" and "팔 둘레" in shown[0][1]
+    assert task.state.current()[0] == "취소"
+    task.db.hung.assert_not_called()
+
+
+@pytest.mark.parametrize("text, keep", [
+    ("  움직이기 전에 확인하세요(2번 비어 있음; 놓을 자리 x 550, y 0 둘레가 비어 있음). 실제로도 그러면 Enter, 다르면 q: ", "2번 비어 있음; 놓을 자리 x 550"),
+    ("  팔 둘레를 비우고 Enter (홈포즈로 갑니다, 끝내기 q): ", "팔 둘레"),
+    ("  Enter = 자루 감싸기, q = 여기서 멈춤: ", "자루 감싸기"),
+    ("  치운 뒤 Enter = 이어서, q = 끝내기: ", "치워"),
+    ("  공구를 다시 놓고 Enter = 다시 찾기, q = 끝내기: ", "다시 찾"),
+    ("  파란 막대가 잡을 곳, 빨간 화살표가 머리 쪽입니다. Enter = 맞음, r = 다시 찾기, q = 끝내기: ", "빨간 화살표"),
+    ("  머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요. 맞으면 Enter = 걸기, q = 멈춤: ", "손잡이가 후크 사이"),
+    ("  망치가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "망치가 걸렸는지"),
+])
+def test_터미널_안내(text, keep):
+    words = ts.question(text, "확인")
+    assert keep in words and words.endswith(ts.ENTER)
+    assert "=" not in words and "q" not in words and words.count("Enter") == 1
+
+
+@pytest.mark.parametrize("kind, seconds", [("거절", 10), ("중단", 10), ("취소", 5), ("완료", 5)])
+def test_대기로_돌아가기(monkeypatch, kind, seconds):
+    clock = SimpleNamespace(monotonic=Mock(return_value=100))
+    monkeypatch.setattr(ts, "time", clock)
+    state = ts.TaskState(Mock())
+    try:
+        state.tell(kind, "결과")
+        clock.monotonic.return_value += seconds - 0.1
+        assert state.current() == (kind, "결과")
+        clock.monotonic.return_value = 100 + seconds
+        assert state.current()[0] == "대기"
+    finally:
+        state.close()
+
+
+def test_바로_보내고_다시_보냄():
+    node, sent = Mock(), Queue()
+    node.create_publisher.return_value.publish.side_effect = lambda msg: sent.put(msg.data)
+    state = ts.TaskState(node)
+    try:
+        node.create_publisher.assert_called_once_with(String, "task_state", 10)
+        assert sent.get(timeout=1).startswith("[tool_task] 대기 · ")
+        state.tell("확인 대기", "후크 확인")
+        assert sent.get(timeout=0.5) == "[tool_task] 확인 대기 · 후크 확인"
+        assert sent.get(timeout=1.5) == "[tool_task] 확인 대기 · 후크 확인"
+        state.notice(stopping=True)
+        assert "멈춤 요청" in sent.get(timeout=0.5)
+        state.tell("잠김", "멈춤")
+        state.tell("취소", "끝")
+        assert state.current() == ("잠김", "멈춤")
+    finally:
+        state.close()

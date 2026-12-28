@@ -149,6 +149,7 @@ class Desk:
 
     # 화면에 보낼 상태 ----------------------------------------------------------
     def common(self):
+        kind, task = self.link.task_state()
         now = self.now
         if self.robot is None:
             ok = self.link.bridge()
@@ -158,7 +159,7 @@ class Desk:
             ok = now is not None
             name = STATE_NAMES.get(now["state"], "알 수 없음") if now else "로봇 연결 안 됨"
         return {"mode": self.mode, "connected": ok, "state": now["state"] if now else None, "state_name": name,
-                "task": self.link.task, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
+                "task": task, "task_kind": kind, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
                 "seen": self.link.seen_tools()}
 
     def user(self, after):

@@ -1,4 +1,4 @@
-"""voice_command의 return으로 공구를 건다. Enter 확인은 tool_task를 켠 터미널에서 한다."""
+"""voice_command로 공구를 빼거나 건다. Enter 확인은 tool_task를 켠 터미널에서 한다."""
 import select
 import signal
 import sys
@@ -18,7 +18,8 @@ from gt_control.board_return import Return
 from gt_control.board_take import SPOT, Take
 from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
-from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places
+from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
+from gt_task.task_state import TaskState, question
 
 log = get_logger("tool_task")
 # 로봇을 마주 본 사람의 왼쪽이 +x다
@@ -77,6 +78,13 @@ class Guard:
     moving = False
     engaged = False           # 공구를 쥐었거나 후크 사이에 있다. 이때 실패하면 사람이 풀어 줘야 한다
 
+    def tell(self, kind, text):
+        pass                                    # ToolTask가 작업을 맡길 때 연결한다
+
+    def look(self, note):
+        self.tell("확인 중", note)
+        return super().look(note)
+
     def check_stop(self):
         if self.cancel.is_set():
             raise Stop("정지 요청으로 중단했습니다.")
@@ -89,13 +97,15 @@ class Guard:
         self.check_stop()                       # 이동 중이면 watch가 Stop을 받아 로봇을 멈춘다
         return super().show(*args)
 
-    def watch(self, start, *args):
+    def watch(self, start, left, limit, note):
+        self.tell("이동 중", note.removeprefix("이동: ").replace("홈포즈", "처음 자세"))
+
         def go():
             self.moving = True                  # 확인보다 먼저 켜야, 확인한 직후의 취소도 halt가 멈춘다
             self.check_stop()                   # 힘과 위치를 읽는 사이에 취소했으면 출발하지 않는다
             start()
         try:
-            return super().watch(go, *args)
+            return super().watch(go, left, limit, note)
         finally:
             self.moving = False
 
@@ -121,6 +131,7 @@ class Guard:
 
     def fingers(self, width):
         self.check_stop()
+        self.tell("이동 중", "공구 잡기" if self.closing(width) else "손가락 벌리기")
         return super().fingers(width)
 
     def ask(self, text, note):
@@ -132,6 +143,7 @@ class Guard:
             raise Stop("Enter로 확인할 터미널이 없습니다.")
         termios.tcflush(sys.stdin, termios.TCIFLUSH)
         log.info(text)
+        self.tell("확인 대기", question(text, note))
         while True:
             self.show(note)
             if select.select([sys.stdin], [], [], 0)[0]:
@@ -139,14 +151,18 @@ class Guard:
                 self.check_stop()
                 if not line:                    # EOF를 Enter로 보지 않는다
                     raise Stop("터미널 입력이 끊겼습니다.")
+                self.tell("확인 중", "다음 동작을 확인하고 있어요.")
                 return line.strip().lower()
 
 
 class VoiceReturn(Guard, Return):
     hanging = False
 
+    def closing(self, width):
+        return width <= self.found.grasp.close_to
+
     def sending(self, width):
-        if width <= self.found.grasp.close_to:
+        if self.closing(width):
             self.engaged = True                 # 답을 못 받아도 쥐었다고 본다
 
     def fingers(self, width):
@@ -171,8 +187,11 @@ class VoiceReturn(Guard, Return):
 class VoiceTake(Guard, Take):
     where = "걸이"            # 공구가 있는 곳: 걸이, 손, 책상. 도중에 멈추면 이것으로 DB를 고친다
 
+    def closing(self, width):
+        return width < self.expected
+
     def sending(self, width):
-        if width < self.expected:
+        if self.closing(width):
             self.where = "손"                   # 답을 못 받아도 쥐었다고 본다
 
     def follow(self, path, note):
@@ -196,6 +215,7 @@ class ToolTask:
         self.node, self.cancel = node, threading.Event()
         self.pool, self.job, self.move, self.halter, self.stuck = ThreadPoolExecutor(1), None, None, None, ""
         self.lock = threading.Lock()                # 정지 스레드를 띄우는 일과 작업이 끝나는 일이 엇갈리지 않게 한다
+        self.state = TaskState(node)
         node.create_subscription(VoiceCommand, "voice_command", self.put, 10)
 
     def put(self, msg):
@@ -206,7 +226,9 @@ class ToolTask:
             if action in ("stop", "cancel"):
                 log.info(f"{action} 명령을 받았습니다.")
                 self.halt()
+                self.state.notice(stopping=True)
             else:
+                self.state.notice()
                 log.warning(f"다른 작업 중이라 {action} 명령을 받지 않았습니다.")
         elif action != "return" and action not in SPOTS:
             return
@@ -215,6 +237,7 @@ class ToolTask:
         else:
             self.cancel.clear()
             self.halter = None
+            self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
             self.job = self.pool.submit(self.work, action, msg.tool)
 
     def halt(self):
@@ -229,6 +252,9 @@ class ToolTask:
         self.stuck = f"{tool} 옮기기가 도중에 멈췄습니다. " + (
             "공구는 아직 걸려 있습니다. " if where == "걸이" else "공구를 빼고 ") + "팔을 홈포즈로 옮긴 뒤, 화면의 걸이판 기록이 실제와 같은지 보고 tool_task를 다시 켜세요."
         log.error(self.stuck)
+        place = {"걸이": "아직 걸려 있어요.", "책상": "책상에 놓았어요.", "손": "위치를 확인해 주세요."}
+        self.state.tell("잠김", f"{named(tool or '공구', '을를')} 옮기다 멈췄어요. {place[where]} "
+                        "새 명령을 받지 않아요. 담당자를 불러 주세요.")
         try:
             if where == "손":
                 places.lost(tool, ids)
@@ -248,9 +274,11 @@ class ToolTask:
         except Exception as why:
             self.stuck = f"{tool} 옮기기는 끝났지만 DB에 남기지 못했습니다. 화면에서 걸린 공구를 고친 뒤 tool_task를 다시 켜세요."
             log.error(f"{self.stuck} ({why})")
+            self.state.tell("잠김", f"{named(tool or '공구', '을를')} 옮겼지만 위치를 저장하지 못했어요. 담당자에게 걸이판 기록 확인을 부탁해 주세요.")
 
     def work(self, action, tool):
         spot = SPOTS.get(action)
+        started = quit_early = False
         try:
             places = Places()
             ids, hung, unsure = taking(places, tool) if spot else hooks(places, tool)
@@ -262,6 +290,7 @@ class ToolTask:
                 if self.cancel.is_set():
                     raise Stop("시작 전에 취소했습니다.")
                 with closing((VoiceTake if spot else VoiceReturn)(settings.load())) as move:
+                    move.tell = self.state.tell
                     move.cancel, move.unsure = self.cancel, unsure
                     if spot:
                         move.setup(tool, ids, SCENE, hung, spot)
@@ -271,7 +300,9 @@ class ToolTask:
                         self.move = move
                     try:
                         move.check_stop()
+                        started = True
                         if move.run() is not True:
+                            quit_early = True
                             raise Stop("터미널에서 그만뒀습니다.")
                     finally:
                         with self.lock:
@@ -280,18 +311,30 @@ class ToolTask:
                             halter.join(5)
                         if move.engaged:
                             self.drop(places, tool, ids, move.where if spot else "손")
+                    self.state.tell("확인 중", "공구 위치를 기록하고 있어요.")
                     if spot:                            # 연결을 닫다가 실패해도 남도록 먼저 적는다
                         self.record(lambda: self.put_down(places, tool), tool, f"책상에 놓기 완료: {spot}")
                     else:
                         self.record(lambda: places.hung(tool, ids, "tool_task"), tool, f"걸기 완료: {ids}")
+            if not self.stuck:
+                where = {"deliver": "책상 가운데", "deliver_left": "책상 왼쪽", "deliver_right": "책상 오른쪽"}
+                done = f"{where[action]}에 놓고" if spot else "걸이판에 걸고"
+                self.state.tell("완료", f"{named(tool or '공구', '을를')} {done} 처음 자세로 돌아왔어요.")
         except (PlaceError, Stop, grip.GripError) as why:
             log.warning(f"{tool} {'빼기' if spot else '반납'} 중단: {why}")
+            if self.cancel.is_set() or quit_early:
+                self.state.tell("취소", "요청을 취소했어요.")
+            else:
+                reason = "걸이판 기록을 읽지 못했어요." if str(why).startswith("DB") else str(why)
+                self.state.tell("중단" if started else "거절", reason)
         except Exception as error:
+            self.state.tell("중단", "작업 중 오류가 났어요. 담당자를 불러 주세요.")
             log.error(f"{tool} {'빼기' if spot else '반납'} 오류: {error!r}")
 
     def close(self):
         self.halt()
         self.pool.shutdown()
+        self.state.close()
 
 
 def cli():
