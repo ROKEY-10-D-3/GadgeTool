@@ -3,7 +3,7 @@ import os
 
 import numpy as np
 import pytest
-from test_scene_scan import BENCH, TABLE
+from test_scene_scan import BENCH, TABLE, render
 from test_tool_pick import Sim, hammer
 
 from gt_control import board_return as br
@@ -164,3 +164,64 @@ def test_배치_이름으로_1차_배치를_고름():
     assert f.hooks[0][0] == "11행 13-14열"
     with pytest.raises(Stop, match="1~8번"):
         f.setup("wrench", [9], LAYOUT1)
+
+
+def test_받침_없는_렌치는_lowest를_낮추면_찾아서_건다():
+    at = np.array([400.0, 40.0])
+    world = [BENCH, *wrench(at, -90.0, rest=0.0)[:5]]                  # 책상에 바로 누운 7mm 렌치
+    f = SimWrench(world, answers=["q"], thing=13.0)
+    assert f.run() is False                                          # 기본 8mm로는 못 본다
+    f = SimWrench(world, answers=[""] * 5, thing=13.0)
+    f.min_rise, f.clear = 4.0, 1.0
+    assert f.run() is True
+    x, y, d = f.found.hole
+    assert np.hypot(x - at[0], y - at[1]) < 3
+
+
+def ring(center, R, hole, z, thick, side=7.0):
+    """구멍 지름 hole인 네모 고리. 상자 4개"""
+    out = []
+    for x, y, size in ((0, (hole + side) / 2, (hole + 2 * side, side, thick)), (0, -(hole + side) / 2, (hole + 2 * side, side, thick)),
+                       ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))):
+        out.append((np.array([*(center + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2))
+    return out
+
+
+def two_rings(at=np.array([400.0, 120.0]), deg=0.0, thick=7.0, floor=TABLE):
+    """양 끝에 고리가 있는 렌치. at은 큰 구멍(22.6) 가운데, 다른 끝은 작은 구멍(18.8). 책상에 바로 눕는다"""
+    a = np.radians(deg)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    z, far = floor + thick / 2, 117.0
+    other = at + R[:2, :2] @ [-far, 0]
+    handle = (np.array([*(at + R[:2, :2] @ [-far / 2, 0]), z]), R, np.array([far - 36.0, 13.0, thick]) / 2)
+    return [handle, *ring(at, R, 22.6, z, thick), *ring(other, R, 18.8, z, thick)]
+
+
+class ColorWrench(SimWrench):
+    """컬러 사진도 그린다: 책상 200, 공구 120 (구멍 안은 책상이 보인다)"""
+    def look(self, note):
+        bgr, dep, q = super().look(note)
+        tool = render(self.camera(self.q), self.parts, step=2) > 0
+        bgr = bgr.copy()
+        bgr[tool] = 120
+        self.bgr = bgr
+        return bgr, dep, q
+
+
+@pytest.mark.parametrize("deg", [0.0, 180.0])
+def test_받침_없는_렌치는_컬러로_큰_고리를_찾아_건다(deg):
+    at = np.array([400.0, 120.0])
+    parts = two_rings(at, deg)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0)
+    f.parts, f.clear = parts, 1.0
+    assert f.run() is True
+    x, y, d = f.found.hole
+    assert np.hypot(x - at[0], y - at[1]) < 3                                  # 작은 고리가 아니라 큰 고리
+    assert f.found.top >= f.tool["thick"]                                     # 깊이로 낮게 보여도 등록 두께로 잡는다
+    assert abs(np.linalg.norm(at - f.found.grasp.point) - f.tool["grip"]) < 5
+
+
+def test_컬러에_공구가_없으면_깊이로_찾음():
+    f = ColorWrench([BENCH, *wrench()], answers=[""] * 5, thing=13.0)
+    f.parts = []                                                              # 컬러에는 아무것도 안 보인다
+    assert f.run() is True                                                    # 받침 위 렌치는 깊이로 찾는다

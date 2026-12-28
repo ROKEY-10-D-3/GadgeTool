@@ -37,6 +37,9 @@ ROI = (160, 60, 960, 580)     # 공구를 찾을 상자: x, y, 너비, 높이(�
 LOWEST, TALLEST = 8.0, 120.0  # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
 SMALLEST = 600.0              # 이보다 작은 덩어리(mm2)는 버린다
 HOLE_MISS = 0.35              # 찾은 구멍의 지름이 등록한 지름과 이 비율까지 달라도 받는다. 깊이 가장자리가 번져 작게 보인다
+DARK = 18.0                   # 컬러로 찾을 때 책상보다 이만큼(회색 단계) 어두우면 공구로 본다
+RING_END = 0.25               # 컬러 윤곽의 양 끝에서 길이의 이 비율 안을 고리 바깥 원으로 본다
+RING_GAP = 3.0                # 두 고리 안쪽 밝은 곳의 지름이 이만큼(mm) 넘게 달라야 큰 고리를 고른다
 FLOOR_GAP = 15.0              # 카메라로 본 바닥과 설정한 책상 높이의 허용 차이
 UP = 150.0                    # 홈포즈에서 이만큼 올라가 바닥을 본다. 홈포즈에서는 19cm 망치가 화면에 겨우 들어온다
 ABOVE = 150.0                 # 잡을 높이보다 이만큼 위에서 똑바로 내려간다
@@ -75,10 +78,8 @@ def holes(me, K, T, z, x0=0, y0=0):
     return out
 
 
-def find(dep, K, T, table, q, roi=ROI, from_head=None, hole=None):
-    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 잡을 점을 정한다.
-    가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다. from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다.
-    hole(지름 size, 구멍에서 잡을 곳까지 grip, mm)이 있으면 그 지름에 가까운 구멍을 찾아 구멍에서 grip만큼 떨어진 손잡이를 잡는다."""
+def ground(dep, K, T, table, roi):
+    """상자 안의 점(로봇 좌표), 깊이가 믿을 만한 곳, 바닥 면 [기울기 x, 기울기 y, 높이], 바닥에서 잰 높이"""
     x0, y0, w, h = roi
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
@@ -91,9 +92,34 @@ def find(dep, K, T, table, q, roi=ROI, from_head=None, hole=None):
     for _ in range(4):                                       # 공구를 빼고 바닥 면을 맞춘다
         on = low[np.abs(low[:, 2] - low[:, :2] @ flat[:2] - flat[2]) < 6]
         flat = np.linalg.lstsq(np.c_[on[:, :2], np.ones(len(on))], on[:, 2], rcond=None)[0]
-    height = P[..., 2] - P[..., :2] @ flat[:2] - flat[2]
+    return P, seen, flat, P[..., 2] - P[..., :2] @ flat[:2] - flat[2]
 
-    up = seen & (height > LOWEST)
+
+def find(dep, K, T, table, q, roi=ROI, from_head=None, hole=None, lowest=LOWEST, bgr=None):
+    """상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아 잡을 점을 정한다.
+    가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다. from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다.
+    hole(지름 size, 구멍에서 잡을 곳까지 grip, 두께 thick, mm)이 있으면 구멍에서 grip만큼 떨어진 손잡이를 잡는다.
+    구멍은 컬러 사진(bgr)이 있으면 컬러로 먼저 찾는다. 얇은 렌치는 깊이로는 고리와 구멍이 뭉개져 보이지 않는다.
+    컬러로 못 찾으면 깊이로 다시 찾는다."""
+    if hole and bgr is not None:
+        try:
+            return find_ring(bgr, dep, K, T, table, q, roi, hole)
+        except Stop as e:
+            first = e
+        try:
+            return find_depth(dep, K, T, table, q, roi, from_head, hole, lowest)
+        except Stop:
+            raise first
+    return find_depth(dep, K, T, table, q, roi, from_head, hole, lowest)
+
+
+def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest):
+    """깊이로 솟은 덩어리를 찾는다"""
+    x0, y0, w, h = roi
+    P, seen, flat, height = ground(dep, K, T, table, roi)
+    z = dep[y0:y0 + h, x0:x0 + w].astype(float)
+
+    up = seen & (height > lowest)                           # 얇은 렌치(7mm)는 lowest를 낮춰야 보인다
     up[up] = ~inside(P[up], q, 25)                           # 화면에 보이는 그리퍼는 뺀다
     mask = cv2.morphologyEx(up.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5)))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9)))
@@ -130,20 +156,95 @@ def find(dep, K, T, table, q, roi=ROI, from_head=None, hole=None):
             g = plan(flat_outline, tops=np.c_[P[me & up][:, :2], height[me & up]])
     except CannotGrasp as e:
         raise Stop(f"{e}.")
+    return finish(g, flat_outline, outline, me & up, me, P, seen, flat, height, spot)
+
+
+def circle(pts):
+    """점들에 맞춘 원 (가운데 x, y, 반지름). 손잡이로 이어지는 점은 두 번째에 뺀다"""
+    A, b = np.c_[2 * pts, np.ones(len(pts))], (pts ** 2).sum(1)
+    keep = np.ones(len(pts), bool)
+    for _ in range(2):
+        cx, cy, k = np.linalg.lstsq(A[keep], b[keep], rcond=None)[0]
+        r = float(np.sqrt(max(k + cx * cx + cy * cy, 0)))
+        keep = np.abs(np.hypot(*(pts - [cx, cy]).T) - r) < max(3.0, 0.1 * r)
+    return float(cx), float(cy), r, int(keep.sum())
+
+
+def find_ring(bgr, dep, K, T, table, q, roi, hole):
+    """컬러 사진에서 책상보다 어두운 덩어리를 공구로 보고, 양 끝 고리 원의 가운데를 구멍으로 본다.
+    두 고리 가운데 안쪽 밝은 곳(구멍으로 보이는 책상)이 더 넓은 쪽, 즉 큰 구멍을 고른다."""
+    x0, y0, w, h = roi
+    P, seen, flat, height = ground(dep, K, T, table, roi)
+    gray = cv2.cvtColor(bgr[y0:y0 + h, x0:x0 + w], cv2.COLOR_BGR2GRAY)
+    dark = cv2.medianBlur(gray, 101).astype(float) - gray   # 책상의 밝기를 빼서 그림자와 조명 차이를 없앤다
+    mask = dark > DARK
+    near_hand = np.zeros_like(mask)
+    near_hand[seen] = inside(P[seen], q, 25)                 # 화면에 보이는 그리퍼는 뺀다
+    mask &= ~near_hand
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5)))
+    n, name, stat, _ = cv2.connectedComponentsWithStats(mask)
+    dist = float(np.median(np.linalg.norm(P[seen] - T[:3, 3], axis=1)))
+    px = dist / K[0, 0]                                      # 바닥에서 한 픽셀의 길이(mm)
+    size = [stat[k, 4] * px * px for k in range(1, n)]
+    if not size or max(size) < SMALLEST:
+        raise Stop("컬러 사진에서 책상보다 어두운 공구가 보이지 않습니다. 공구를 노란 상자 안에 놓아 주세요.")
+    k = int(np.argmax(size)) + 1
+    x, y, bw, bh = stat[k, :4]
+    if x < 3 or y < 3 or x + bw > w - 3 or y + bh > h - 3:
+        raise Stop("물건이 상자 밖으로 나갔습니다. 공구 전체를 노란 상자 안에 놓아 주세요.")
+    me = cv2.morphologyEx((name == k).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((15, 15))).astype(bool)
+    outline = max(cv2.findContours(me.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0]
+
+    body = float(np.median(dark[name == k]))                 # 공구 몸통이 책상보다 어두운 정도
+    pts = outline.astype(float)                              # 픽셀에서 고리 원을 맞춘다
+    mid = pts.mean(0)
+    along = (pts - mid) @ np.linalg.svd(pts - mid)[2][0]
+    length = along.max() - along.min()
+    rings = []
+    for side in (1, -1):
+        cx, cy, r, used = circle(pts[side * along > (side * along).max() - RING_END * length])
+        yy, xx = np.mgrid[0:h, 0:w]
+        inner = np.hypot(xx - cx, yy - cy) < 0.8 * r
+        light = inner & (dark < 0.65 * body)                 # 고리 안에서 공구보다 밝은 곳 = 구멍. 구멍 안은 그늘져 책상보다는 어둡다
+        rings.append((cx, cy, 2 * r * px, 2 * np.sqrt(light.sum() / np.pi) * px, used))
+    for _, _, outer, _, used in rings:
+        if used < 20 or not hole["size"] * 0.9 < outer < hole["size"] + 30:
+            raise Stop(f"양 끝에서 고리 모양을 찾지 못했습니다(바깥 지름 {', '.join(f'{r[2]:.0f}' for r in rings)}mm). 고리가 위로 보이게 눕혀 주세요.")
+    big, small = sorted(rings, key=lambda r: -r[3])
+    if big[3] - small[3] < RING_GAP:
+        raise Stop(f"어느 고리가 큰 구멍인지 가리지 못했습니다(안쪽 {big[3]:.0f}, {small[3]:.0f}mm). 조명이나 그림자를 확인하세요.")
+
+    floor = float(np.median(P[seen & ~cv2.dilate(me.astype(np.uint8), np.ones((15, 15))).astype(bool)][:, 2]))
+    base = floor + hole.get("thick", 0.0)                    # 윤곽과 고리는 공구 윗면에 있다
+    try:
+        flat_outline = to_plane(outline + [x0, y0], K, T, base)
+        cx, cy = to_plane(np.array([[big[0] + x0, big[1] + y0]]), K, T, base)[0]
+        spot = (float(cx), float(cy), float(big[3]))
+        g = plan(flat_outline, hole=spot[:2], grip=hole["grip"])
+    except CannotGrasp as e:
+        raise Stop(f"{e}.")
+    return finish(g, flat_outline, outline + [x0, y0], me & seen, me, P, seen, flat, height, spot, hole.get("thick", 0.0))
+
+
+def finish(g, flat_outline, outline, body, me, P, seen, flat, height, spot, thick=0.0):
+    """잡을 곳의 높이를 재고, 손가락이 내려갈 자리에 다른 물건이 없는지 본다.
+    thick이 있으면 잰 높이가 그보다 낮아도 thick으로 본다. 얇은 공구는 깊이로 낮게 보인다."""
     way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
     ends = (flat_outline - g.point) @ way
     middle = tuple(g.point + way * (ends.min() + ends.max()) / 2)
     a, off = np.radians(g.close_deg), P[..., :2] - g.point
     across = np.abs(off @ [np.cos(a), np.sin(a)])
     along = np.abs(off @ [-np.sin(a), np.cos(a)])
-    here = me & up & (along < 8) & (across < g.width / 2)
+    here = body & (along < 8) & (across < g.width / 2)
     if here.sum() < 20:
         raise Stop("잡을 곳의 높이를 잴 수 없습니다. 공구를 조금 돌려 놓아 주세요.")
     other = seen & ~cv2.dilate(me.astype(np.uint8), np.ones((9, 9))).astype(bool)
     finger = (along < 15) & (across > g.width / 2) & (across < g.open_to / 2 + 25)
     if (other & finger & (height > LOWEST)).sum() > 30 or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
         raise Stop("손가락이 내려갈 자리에 다른 물건이 있습니다. 치워 주세요.")
-    return Found(g, outline, float(np.percentile(height[here], 90)), float(flat[2] + np.dot(g.point, flat[:2])), middle, spot)
+    top = max(float(np.percentile(height[here], 90)), thick)
+    return Found(g, outline, top, float(flat[2] + np.dot(g.point, flat[:2])), middle, spot)
 
 
 def look_pose():
@@ -163,6 +264,8 @@ class Pick(Scan):
     hole = None               # 구멍에 거는 공구면 {"size": 지름, "grip": 구멍에서 잡을 곳까지}(mm)
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
+    min_rise = LOWEST         # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
+    bgr = None                # 마지막으로 찍은 컬러 사진. 구멍에 거는 공구는 컬러로 찾는다
     held = None               # 공구를 들고 있으면 처음 잡은 폭(mm). 이동하고 재는 내내 이 폭을 확인한다
 
     def connect_gripper(self):
@@ -187,10 +290,15 @@ class Pick(Scan):
             cv2.circle(img, tuple(int(t) for t in bar.mean(0)), 7, (0, 140, 255), -1)
         return img
 
+    def look(self, note):
+        bgr, dep, q = super().look(note)
+        self.bgr = bgr
+        return bgr, dep, q
+
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
         T = self.camera(q)
-        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head, self.hole)
+        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head, self.hole, self.min_rise, self.bgr)
         g, gap = found.grasp, found.floor - self.table
         log.info(f"공구: x {g.point[0]:.0f}, y {g.point[1]:.0f}, x축 {g.handle_deg:.0f}도, 길이 {g.length:.0f}, 가운데에서 {np.hypot(*np.subtract(g.point, found.middle)):.0f} 옆, 잡을 폭 {g.width:.0f}, 높이 {found.top:.0f}mm")
         if abs(gap) > FLOOR_GAP:
@@ -311,7 +419,7 @@ class Pick(Scan):
     def check(self):
         self.connect_gripper()
         self.begin()
-        _, dep, q = self.shots[0]
+        self.bgr, dep, q = self.shots[0]
         self.aim(dep, q)
         self.ask("  화면의 파란 막대가 잡을 곳, 빨간 화살표가 공구의 긴 방향(x)입니다. 다 봤으면 Enter: ", "잡을 곳")
 
@@ -344,7 +452,7 @@ class Pick(Scan):
                 continue
             _, dep, q = self.look("그대로인지 확인하는 중")    # 기다리는 동안 공구를 옮겼을 수 있다
             try:
-                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi, self.from_head, self.hole).middle, self.found.middle))
+                moved = np.linalg.norm(np.subtract(find(dep, self.K, self.camera(q), self.table, q, self.roi, self.from_head, self.hole, self.min_rise, self.bgr).middle, self.found.middle))
             except Stop:
                 moved = np.inf
             if moved > 5:

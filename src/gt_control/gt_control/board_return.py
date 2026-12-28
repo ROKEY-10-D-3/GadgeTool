@@ -5,6 +5,7 @@
   ros2 run gt_control board_return check hammer 2 3     찾아서 걸 때까지의 길을 계산해 보여 준다. 로봇은 움직이지 않는다
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
   ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
+  ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4 --clear 1     받침 없이 책상에 누운 렌치(7mm)
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
 
 찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
@@ -47,7 +48,7 @@ class Return(Pick):
     def setup(self, name, numbers, scene, hung=()):
         self.tool, self.hooks, self.rack, self.others, margin = choose(name, numbers, scene, hung)
         if self.tool["way"] == "hole":                       # 렌치: 구멍 가운데가 거는 점이다
-            self.from_head, self.hole = None, {"size": self.tool["hole"], "grip": self.tool["grip"]}
+            self.from_head, self.hole = None, {"size": self.tool["hole"], "grip": self.tool["grip"], "thick": self.tool["thick"]}
         elif self.tool["way"] == "head":                     # 망치: 머리 밑면이 거는 점이다
             self.from_head, self.hole = TALL + GRIP, None
         else:
@@ -208,6 +209,7 @@ class Return(Pick):
     def check(self):
         self.connect_gripper()
         self.begin()
+        self.bgr = self.shots[0][0]
         found = self.search(*self.shots[0][1:])
         log.info("확인만 했습니다. 로봇은 움직이지 않았습니다." if found else "걸 수 있는지 확인하지 않고 끝냈습니다.")
 
@@ -237,19 +239,20 @@ def main():
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
     parser.add_argument("--up", type=float, default=UP, help=f"계산보다 높게 들어가는 거리(mm). 기본 {UP:.0f}")
+    parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
     parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=ROI)
     parser.add_argument("--web", action="store_true")
     a = parser.parse_args()
-    if not 0 <= a.up <= 15 or not 0.5 <= a.clear <= 10:
-        parser.error("--up은 0~15, --clear는 0.5~10입니다")
+    if not 0 <= a.up <= 15 or not 0.5 <= a.clear <= 10 or not 3 <= a.lowest <= Pick.min_rise:
+        parser.error(f"--up은 0~15, --clear는 0.5~10, --lowest는 3~{Pick.min_rise:.0f}입니다")
     if len(a.roi) != 4 or min(a.roi) < 0 or a.roi[2] < 50 or a.roi[3] < 50 or a.roi[0] + a.roi[2] > 1280 or a.roi[1] + a.roi[3] > 720:
         parser.error("--roi는 1280x720 화면 안의 x,y,너비,높이입니다")
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Return(settings.load())
-    p.roi, p.up, p.clear = a.roi, a.up, a.clear
+    p.roi, p.up, p.clear, p.min_rise = a.roi, a.up, a.clear, a.lowest
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
         if a.web or os.getenv("SSH_CONNECTION"):
