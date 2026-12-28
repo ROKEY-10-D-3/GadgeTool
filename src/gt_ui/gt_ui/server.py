@@ -457,7 +457,7 @@ def make_app(desk):
 
     @app.websocket("/ws/space")
     async def space_socket(socket: WebSocket):
-        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=지도 1=지금 보이는 점 2=로봇을 감싸는 공 3=후크 4=겉모양의 자리"""
+        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=저장한 맵 1=지금 보이는 점 2=로봇 공 3=후크 면 4=겉모양의 자리 5=작업장 면 6=쌓이는 지도"""
         if not same_site(socket.headers):
             return await socket.close(1008)
         await socket.accept()
@@ -465,10 +465,10 @@ def make_app(desk):
         await asyncio.to_thread(shell.skin)
 
         async def push():
-            sent, told = [b""] * 5, None
+            sent, told = [b""] * 7, None
             while True:
                 parts, about = desk.space.parts()
-                if about != told:
+                if about != told or about["live"]:
                     told = about
                     await socket.send_text(json.dumps({**about, "floor": (desk.table or 0.0) / 1000}, ensure_ascii=False))
                 for kind, data in enumerate(parts):

@@ -28,8 +28,12 @@ class Link:
 
     def scan(self, name):
         """cloud_share가 보낸 3D 자료. 끊기면 빈 것을 준다. 지도는 1초에 한 번 온다."""
+        return self.received(name)[0]
+
+    def received(self, name):
         when, data = self.scans.get(name, (0.0, b""))
-        return data if time.monotonic() - when < 4.0 else b""
+        age = time.monotonic() - when
+        return (data, age) if data and age < 4.0 else (b"", None)
 
     def take_tools(self, text):
         """tools_seen 하나를 받는다. 잘못된 글이 와도 화면과 통신은 계속되어야 한다."""
@@ -205,6 +209,7 @@ class RosLink(Link):
             for sub in self.scan_subs:
                 self.node.destroy_subscription(sub)
             self.scan_subs = []
+            self.scans.clear()
 
     def points(self, name, message):
         if message.point_step == 16:                         # space3d.ROW와 같은 모양

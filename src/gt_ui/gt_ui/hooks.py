@@ -33,16 +33,20 @@ class Hook(NamedTuple):
     up: np.ndarray            # 판을 따라 위로
 
 
+def axes(rack):
+    out = np.array(rack["normal"], float)
+    out /= np.linalg.norm(out)
+    up = np.array([0, 0, 1.0]) - out[2] * out
+    return out, up / np.linalg.norm(up)
+
+
 def read(folder=None):
     """([Hook], hooks.json의 공구). 잘못 적었으면 이유를 담은 ValueError"""
     folder = Path(folder or FOLDER)
     data = json.loads((folder / "hooks.json").read_text())
     scene = json.loads((folder / "scene.json").read_text())
     holes = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
-    out = np.array(scene["rack"]["normal"], float)
-    out /= np.linalg.norm(out)
-    up = np.array([0, 0, 1.0]) - out[2] * out
-    up /= np.linalg.norm(up)
+    out, up = axes(scene["rack"])
     hooks, used = [], set()
     for item in data["hooks"]:
         kind, row, cols = item["type"], item["row"], tuple(item["cols"])

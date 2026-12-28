@@ -298,38 +298,74 @@ def test_every_level_is_logged(site):
     assert [e["level"] for e in desk.events][-4:] == ["info", "warn", "error", "info"]
 
 
-def test_space(site, tmp_path, monkeypatch):
-    """저장한 맵과 로봇을 보내고, 실시간 지도가 오면 바꾸고, 끊기면 되돌린다."""
+def test_space(tmp_path, monkeypatch):
+    """웹소켓에 관절각과 점을 넣는다. 지도와 카메라가 따로 끊겨도 저장한 맵과 면은 한 번만 보낸다."""
     import numpy as np
     from gt_control.cloud_view import save_ply
-    robot, desk, port = site
+    from gt_ui.links import Link
+    from gt_ui.space3d import Space3D
+
+    async def directly(work):
+        return work()
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+
+    desk = SimpleNamespace(robot=None, link=Link(), now=None, width=None, mode="remote",
+                           shelf=Mock(now={"ok": False}), table=11.6)
+    desk.space = Space3D(desk)
     save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
     monkeypatch.setattr("gt_ui.hooks.FOLDER", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
     monkeypatch.setattr("gt_ui.space3d.MAP", tmp_path / "cloud.ply")
+    endpoint = next(r.endpoint for r in make_app(desk).routes if r.path == "/ws/space")
+    scans = desk.link.scans
+    scans["robot"] = time.monotonic(), bytes(20)
+    scans["joints"] = time.monotonic(), [0, 0, 90, 0, 90, 0]
 
     async def work():
-        async with websockets.connect(f"ws://127.0.0.1:{port}/ws/space") as ws:
-            async def until(kind):
-                while True:
-                    data = await asyncio.wait_for(ws.recv(), 3)
-                    if (data[0] if isinstance(data, bytes) else "text") == kind:
-                        return data
-            assert "저장해 둔" in json.loads(await until("text"))["map"]
+        sent, messages = [], asyncio.Queue()
+
+        async def until(kind):
+            while True:
+                data = await asyncio.wait_for(messages.get(), 3)
+                if isinstance(data, bytes):
+                    number = int.from_bytes(data[:4], "little")
+                    sent.append(number)
+                    if number == kind:
+                        return data[4:]
+                elif kind == "text":
+                    return json.loads(data)
+
+        async def receive():
+            about = await until("text")
+            assert "저장해 둔" in about["map"]["scan"] and "cloud_share" in about["map"]["live"]
             data = await until(0)
-            assert np.allclose(np.frombuffer(data[4:16], "<f4"), [.1, .2, .3]) and data[16:19] == bytes([1, 2, 3])
-            before = await until(2)
-            assert len(before) > 4 and (len(before) - 4) % 20 == 0
-            robot.start_joint([20, 0, 90, 0, 90, 0], 20)
-            assert await until(2) != before
-            if shell.skin():                                 # 로봇 모델이 설치된 PC에서만
-                assert len(await until(4)) == 4 + 13 * 64
-            desk.link.scans["map"] = (time.monotonic(), b"x" * 16)
-            assert (await until(0))[4:] == b"x" * 16
-            desk.link.scans["map"] = (time.monotonic() - 9, b"x" * 16)
-            assert await until(0) == data
+            assert np.allclose(np.frombuffer(data[:12], "<f4"), [.1, .2, .3]) and data[12:15] == bytes([1, 2, 3])
+            assert await until(2) == bytes(20)
+            assert await until(3) == desk.space.hooks
+            if shell.skin():
+                before = await until(4)
+                assert len(before) == 13 * 64
+            assert await until(5) == desk.space.clean
+            scans["joints"] = time.monotonic(), [20, 0, 90, 0, 90, 0]
+            scans["live"] = time.monotonic(), b"l" * 16
+            scans["map"] = time.monotonic(), b"m" * 16
+            assert (await until("text"))["live"]
+            assert await until(1) == b"l" * 16
+            if shell.skin():
+                assert await until(4) != before
+            assert await until(6) == b"m" * 16
+            scans["live"] = time.monotonic() - 9, b"l" * 16
+            assert await until(1) == b""
+            assert desk.space.parts()[0][6] == b"m" * 16
+            scans["map"] = time.monotonic() - 9, b"m" * 16
+            assert await until(6) == b""
+            assert all(sent.count(n) == 1 for n in (0, 3, 5))
             assert desk.link.lookers == 1
-        await asyncio.sleep(0.2)
-        assert desk.link.lookers == 0
+            raise WebSocketDisconnect()
+
+        await endpoint(SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                       send_text=messages.put, send_bytes=messages.put))
+        assert desk.link.lookers == 0 and sent[-1] == 6
     asyncio.run(work())
 
 

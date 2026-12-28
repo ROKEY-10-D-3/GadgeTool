@@ -12,7 +12,9 @@
     <figure id="view" class="view">
       <img draggable="false" id="image" alt="로봇 손목 카메라 화면" hidden>
       <figcaption id="empty">카메라 화면을 기다리고 있습니다.</figcaption>
-      <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
+      <div class="stage">
+        <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
+      </div>
       <div class="see" role="group" aria-label="보는 방법">
         <button id="see-camera" aria-pressed="true">카메라</button>
         <button id="see-space" aria-pressed="false">3D</button>
@@ -24,6 +26,11 @@
         <button data-look="side">옆</button>
         <button data-look="rack">후크</button>
         <button id="see-balls" aria-pressed="false">부딪힘 공</button>
+        <div role="group" aria-label="맵 고르기">
+          <button data-map="clean" aria-pressed="true">깔끔하게</button>
+          <button data-map="scan" aria-pressed="false">실제 스캔</button>
+          <button data-map="live" aria-pressed="false">실시간</button>
+        </div>
         <span id="source"></span>
       </div>
       <div id="board" class="board">
