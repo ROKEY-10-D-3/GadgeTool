@@ -29,6 +29,8 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
+터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에 있습니다.
+
 ## 기획 문서
 
 | 문서 | 내용 |
