@@ -28,8 +28,12 @@ class Link:
 
     def scan(self, name):
         """cloud_share가 보낸 3D 자료. 끊기면 빈 것을 준다. 지도는 1초에 한 번 온다."""
+        return self.received(name)[0]
+
+    def received(self, name):
         when, data = self.scans.get(name, (0.0, b""))
-        return data if time.monotonic() - when < 4.0 else b""
+        age = time.monotonic() - when
+        return (data, age) if data and age < 4.0 else (b"", None)
 
     def take_tools(self, text):
         """tools_seen 하나를 받는다. 잘못된 글이 와도 화면과 통신은 계속되어야 한다."""
@@ -125,11 +129,10 @@ class RosLink(Link):
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
         node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
         node.create_subscription(String, "task_state", self.state, 10)
-        newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)      # 보내는 쪽 설정이 무엇이든 받는다
-        node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), newest)
+        self.newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)      # 보내는 쪽 설정이 무엇이든 받는다
+        node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), self.newest)
         node.create_timer(0.5, self.camera)
-        if lan:                                              # cloud_share는 유선랜으로만 보낸다
-            node.create_timer(0.5, self.space)
+        node.create_timer(0.5, self.space)
 
     def hear(self, message):
         """내가 보낸 명령도 되돌아온다. 그것을 뺀 나머지만 알린다."""
@@ -188,7 +191,7 @@ class RosLink(Link):
             from rclpy.qos import qos_profile_sensor_data
             from sensor_msgs.msg import CompressedImage, Image
             kind, name, work = (CompressedImage, LAN_CAMERA, self.small) if self.lan else (Image, CAMERA, self.image)
-            self.sub = self.node.create_subscription(kind, name, work, qos_profile_sensor_data)
+            self.sub = self.node.create_subscription(kind, name, work, self.newest if self.lan else qos_profile_sensor_data)
         elif not self.viewers and self.sub is not None:
             self.node.destroy_subscription(self.sub)
             self.sub = None
@@ -197,14 +200,16 @@ class RosLink(Link):
         """3D 화면을 볼 때만 받는다. cloud_share는 받는 쪽이 없으면 계산도 하지 않는다."""
         if self.lookers and not self.scan_subs:
             from sensor_msgs.msg import PointCloud2
-            from visualization_msgs.msg import MarkerArray
             self.scan_subs = [self.node.create_subscription(PointCloud2, "scan/map", lambda m: self.points("map", m), 1),
-                              self.node.create_subscription(PointCloud2, "scan/live", lambda m: self.points("live", m), 1),
-                              self.node.create_subscription(MarkerArray, "scan/robot", self.robot, 1)]
+                              self.node.create_subscription(PointCloud2, "scan/live", lambda m: self.points("live", m), self.newest)]
+            if self.lan:                                     # real은 직접 읽은 관절각을 쓴다
+                from visualization_msgs.msg import MarkerArray
+                self.scan_subs.append(self.node.create_subscription(MarkerArray, "scan/robot", self.robot, self.newest))
         elif not self.lookers and self.scan_subs:
             for sub in self.scan_subs:
                 self.node.destroy_subscription(sub)
             self.scan_subs = []
+            self.scans.clear()
 
     def points(self, name, message):
         if message.point_step == 16:                         # space3d.ROW와 같은 모양

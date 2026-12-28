@@ -11,14 +11,14 @@ import sys
 import tempfile
 
 SUBNET = "192.168.1."
-CONFIG = """<CycloneDDS xmlns="https://cdds.io/config">
+INSIDE = """<CycloneDDS xmlns="https://cdds.io/config">
 <Domain id="{inside}"><General><Interfaces><NetworkInterface name="lo" multicast="true"/></Interfaces>
 <AllowMulticast>true</AllowMulticast></General></Domain>
-<Domain id="{lan}"><General><Interfaces><NetworkInterface address="{address}"/></Interfaces>
+"""
+LAN = """<Domain id="{lan}"><General><Interfaces><NetworkInterface address="{address}"/></Interfaces>
 <AllowMulticast>false</AllowMulticast></General>
 <Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>30</MaxAutoParticipantIndex>
 <Peers><Peer address="{address}"/></Peers></Discovery></Domain>
-</CycloneDDS>
 """
 
 
@@ -28,16 +28,20 @@ def wired_address():
     return found[0] if found else None
 
 
-def connect(name, work):
-    """로봇 쪽과 유선랜 쪽 노드를 하나씩 만들어 work(robot, team)를 부르고, 끌 때까지 돈다."""
-    address = wired_address()
-    if not address:
+def connect(name, work, *, local=False):
+    """work(robot, team)를 부른다. local이면 안쪽만 켜고 team은 None이다."""
+    address = None if local else wired_address()
+    if not local and not address:
         sys.exit(f"유선랜 주소({SUBNET}x)가 없습니다. 랜선을 확인하세요.")
-    inside, lan = int(os.getenv("GT_INSIDE_DOMAIN", "70")), int(os.getenv("GT_LAN_DOMAIN", "71"))
+    inside = int(os.getenv("GT_INSIDE_DOMAIN", "70"))
+    lan = None if local else int(os.getenv("GT_LAN_DOMAIN", "71"))
     if inside == lan:
         sys.exit("안쪽과 유선랜의 도메인 번호가 같으면 안 됩니다.")
     with tempfile.NamedTemporaryFile("w", prefix="gt_bridge_", suffix=".xml", delete=False) as f:
-        f.write(CONFIG.format(inside=inside, lan=lan, address=address))
+        f.write(INSIDE.format(inside=inside))
+        if address:
+            f.write(LAN.format(lan=lan, address=address))
+        f.write("</CycloneDDS>")
     os.environ.update(CYCLONEDDS_URI="file://" + f.name, RMW_IMPLEMENTATION="rmw_cyclonedds_cpp")
     try:
         run(name, work, inside, lan, address)
@@ -49,21 +53,22 @@ def run(name, work, inside, lan, address):
     import rclpy                                       # 위에서 정한 통신 설정으로 켜지게 나중에 부른다
     from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
     from rclpy.signals import SignalHandlerOptions
-    contexts = [rclpy.Context(), rclpy.Context()]
+    domains = [inside, lan] if address else [inside]
+    contexts = [rclpy.Context() for _ in domains]
     nodes = []
-    for context, domain in zip(contexts, (inside, lan)):
+    for context, domain in zip(contexts, domains):
         rclpy.init(context=context, domain_id=domain, signal_handler_options=SignalHandlerOptions.NO)
         nodes.append(rclpy.create_node(name, context=context))
-    robot, team = nodes
-    work(robot, team)
-    robot.get_logger().info(f"{address}에서 옮깁니다. 로봇 도메인 {inside}, 유선랜 도메인 {lan}")
+    work(nodes[0], nodes[1] if address else None)
+    nodes[0].get_logger().info(f"로봇 도메인 {inside}" + (f", 유선랜 도메인 {lan} ({address})" if address else "만 씁니다."))
     executors = [SingleThreadedExecutor(context=c) for c in contexts]
     for executor, node in zip(executors, nodes):
         executor.add_node(node)
     try:
         while True:
             executors[0].spin_once(timeout_sec=0.01)
-            executors[1].spin_once(timeout_sec=0)      # 조용한 랜 쪽을 기다리느라 로봇 쪽 토픽이 밀리지 않게
+            if address:
+                executors[1].spin_once(timeout_sec=0)      # 조용한 랜 쪽을 기다리느라 로봇 쪽 토픽이 밀리지 않게
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
@@ -74,25 +79,23 @@ def run(name, work, inside, lan, address):
 
 
 def carry_topics(robot, team):
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
     from std_msgs.msg import String
 
     from gt_interfaces.msg import VoiceCommand
 
-    into_robot = [(VoiceCommand, "voice_command")]     # 유선랜 -> 로봇. 로봇이 움직일 수 있으니 꼭 필요한 것만 둔다
-    out_to_lan = [(String, "task_state")]              # 로봇 -> 유선랜. gt_task의 상태
-
-    def carry(kind, name, source, target, arrow):
-        publisher = target.create_publisher(kind, name, 10)
+    def carry(kind, name, source, target, arrow="", qos=10):
+        publisher = target.create_publisher(kind, name, qos)
 
         def pass_on(message):
-            robot.get_logger().info(f"{arrow} {name}: {message}")
+            if arrow:
+                robot.get_logger().info(f"{arrow} {name}: {message}")
             publisher.publish(message)
-        source.create_subscription(kind, name, pass_on, 10)
+        source.create_subscription(kind, name, pass_on, qos)
 
-    for kind, name in into_robot:
-        carry(kind, name, team, robot, "랜 -> 로봇")
-    for kind, name in out_to_lan:
-        carry(kind, name, robot, team, "로봇 -> 랜")
+    carry(VoiceCommand, "voice_command", team, robot, "랜 -> 로봇")
+    carry(String, "task_state", robot, team, "로봇 -> 랜")
+    carry(String, "tools_seen", robot, team, qos=QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
 
 
 def main():

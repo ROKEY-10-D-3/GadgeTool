@@ -180,12 +180,129 @@ function structure(items) {
   });
 }
 
-function layout(mode, all, off = new Set(mode === "knowledge" ? ["Alias"] : []),
+function overview({now, knowledge}) {
+  const nodes = {...knowledge.nodes, ...now.nodes};
+  const rack = Object.keys(nodes).find(id => nodes[id].kind === "Rack") ?? "Rack/view";
+  nodes[rack] ??= {kind: "Rack", props: {}};
+  const links = [...now.links, ...knowledge.links];
+  for (const [id, n] of Object.entries(nodes)) {
+    if (n.kind === "Hole") delete nodes[id];
+    if (n.kind === "Hook") links.push({src: id, rel: "ON", dst: rack, props: {}});
+  }
+  const unique = new Map();
+  for (const e of links) if (nodes[e.src] && nodes[e.dst])
+    unique.set(JSON.stringify([e.src, e.rel, e.dst, e.props]), e);
+  return {nodes, links: [...unique.values()]};
+}
+
+function initialOff(mode) {
+  return new Set(mode === "overview" ? ["Alias", "CAN_HANG_ON"] : mode === "knowledge" ? ["Alias"] : []);
+}
+
+// 이어진 원은 당기고 가까운 원은 민다. 마지막에는 겹침만 푼다.
+function relax(group, pairs, w, h) {
+  for (let step = 0; step < 220; step++) {
+    const k = Math.min(1, (190-step)/60);
+    for (const n of group) {
+      n.dx = -.008*n.x + .32*(Math.min(w, Math.max(-w, n.x)) - n.x);
+      n.dy = -.016*n.y + .32*(Math.min(h, Math.max(-h, n.y)) - n.y);
+    }
+    for (const {a, b, spring} of pairs) {
+      const x = a.x-b.x, y = a.y-b.y, d = Math.sqrt(x*x+y*y);
+      const gap = a.r+b.r+42;
+      if (k <= 0) {
+        if (d < gap) {
+          const f = (gap-d)/d/2;
+          a.x += x*f; a.y += y*f;
+          b.x -= x*f; b.y -= y*f;
+        }
+        continue;
+      }
+      const f = (Math.max(0, gap-d)*.43 + 180000/(d*d+1200) - spring*(d-gap))/d;
+      a.dx += x*f; a.dy += y*f;
+      b.dx -= x*f; b.dy -= y*f;
+    }
+    if (k > 0) for (const n of group) {
+      const f = k*Math.min(.55, 44/Math.hypot(n.dx,n.dy));
+      n.x += n.dx*f; n.y += n.dy*f;
+    }
+  }
+}
+
+function spread(items, edges, narrow) {
+  const near = new Map(items.map(n => [n, new Set()]));
+  for (const {a, b} of edges) {
+    near.get(a).add(b);
+    near.get(b).add(a);
+  }
+  const group = items.filter(n => near.get(n).size);
+  const alone = items.filter(n => !near.get(n).size);
+  const ratio = narrow ? .65 : 2.15;
+  const w = 58*Math.sqrt(group.length*ratio), h = w/ratio;
+  const pairs = [];
+  const points = group.map(n => ({x: 0, y: 0, dx: 0, dy: 0, r: n.r}));
+  group.forEach((a, i) => {
+    for (let j = 0; j < i; j++) {
+      const b = group[j];
+      const shared = [...near.get(a)].some(p => near.get(b).has(p));
+      pairs.push({a: points[i], b: points[j], spring: near.get(a).has(b) ? .23 : shared ? .025 : 0});
+    }
+  });
+
+  // 시작 각도를 바꿔 보고, 원을 가로지르거나 서로 엇갈리는 선이 적은 쪽을 쓴다.
+  let best = Infinity, positions;
+  const side = (a,b,p) => (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x);
+  for (let seed = 1; seed <= 5; seed++) {
+    points.forEach((n, i) => {
+      n.x = w*Math.cos(i*seed*2.4);
+      n.y = h*Math.sin(i*seed*2.4);
+    });
+    relax(points, pairs, w, h);
+    group.forEach((n, i) => { n.x = points[i].x; n.y = points[i].y; });
+    let score = 0;
+    for (const {a, b} of edges) {
+      score += ((a.x-b.x)**2 + (a.y-b.y)**2)/40000;
+      for (const n of group) if (n !== a && n !== b && !clearOf(n,a,b)) score += 6;
+      for (const {a:c,b:d} of edges)
+        if (side(a,b,c)*side(a,b,d)<0 && side(c,d,a)*side(c,d,b)<0) score++;
+    }
+    if (score < best) {
+      best = score;
+      positions = group.map(({x, y}) => ({x, y}));
+    }
+  }
+  group.forEach((n, i) => Object.assign(n, positions[i]));
+  const bottom = Math.max(0, ...group.map(n => n.y)) + 120;
+  const right = Math.max(0, ...group.map(n => n.x)) + 120;
+  const rows = Math.max(1, Math.ceil(Math.sqrt(group.length)/1.5));
+  const cols = Math.min(alone.length, Math.ceil(Math.sqrt(items.length*ratio)));
+  alone.forEach((n, i) => {
+    if (!narrow && alone.length <= rows) {
+      n.x = right;
+      n.y = (i - (alone.length-1)/2)*110;
+      return;
+    }
+    n.x = (i%cols - (cols-1)/2)*110;
+    n.y = bottom + Math.floor(i/cols)*110;
+  });
+}
+
+function layout(mode, all, off = initialOff(mode),
                 pins = new Map(), narrow = false) {
   const items = Object.entries(all.nodes).map(([id, n]) => ({id, ...n, r: 40}));
-  const byId = new Map(items.map(n => [n.id, n]));
-  const links = all.links.map(e => ({...e, a: byId.get(e.src), b: byId.get(e.dst)})).filter(e => e.a && e.b);
+  const visible = mode === "overview" ? items.filter(n => !off.has(n.kind)) : items;
+  if (mode === "overview") visible.sort((a, b) => a.id < b.id ? -1 : 1);
+  const byId = new Map(visible.map(n => [n.id, n]));
+  const links = all.links.map(e => ({...e, a: byId.get(e.src), b: byId.get(e.dst)}))
+    .filter(e => e.a && e.b && !off.has(e.rel));
   const zones = [];
+  if (mode === "overview") {
+    for (const n of visible) {
+      if (n.kind === "Alias") n.r = 31;
+      Object.assign(n, pins.get(n.id));
+    }
+    if (visible.some(n => n.x == null || overlaps(n, visible))) spread(visible, links, narrow);
+  }
   if (mode === "now") current(items, links, zones, narrow);
   if (mode === "knowledge") knowledge(items, links, zones, off, narrow);
   if (mode === "structure") structure(items);
@@ -220,6 +337,7 @@ function layout(mode, all, off = new Set(mode === "knowledge" ? ["Alias"] : []),
       e.offset = (group.indexOf(e) - (group.length - 1)/2)*42;
     }
     e.bend = (pair.indexOf(e) - (pair.length - 1)/2)*(e.a.id < e.b.id ? 74 : -74);
+    if (mode === "overview") e.bend *= .55;
   }
   return {nodes, edges, zones: zones.filter(z => !off.has(byId.get(z.id)?.kind))};
 }
@@ -296,6 +414,11 @@ function route({a, b, bend = 0, offset}, nodes, mode) {
       if (first.length && last.length) points = first.concat(last.slice(1));
     }
   }
+  if (!points && mode === "overview" && a !== b) {
+    // 먼저 직선에 걸리는 원만 돌아 본다.
+    const path = detour(a, b, others.filter(n => !clearOf(n, a, b)));
+    if (path.length && path.slice(1).every((p,i) => others.every(n => clearOf(n, path[i], p)))) points = path;
+  }
   if (!points) points = a === b ? [] : detour(a, b, others);
   function rim(n, p) {
     const k = (n.r + 3)/Math.hypot(p.x - n.x, p.y - n.y);
@@ -353,7 +476,7 @@ function labelPosition(points, width, boxes) {
   }
 }
 
-let data, mode = "now", view, graph, world, detail, nodes, edges, boxes, zones;
+let data, mode = "overview", view, graph, world, detail, nodes, edges, boxes, zones;
 const views = {};
 
 function add(parent, tag, text, style) {
@@ -386,6 +509,11 @@ function title(n) {
 
 function inspect() {
   const {chosen} = view, all = data[mode], n = all.nodes[chosen];
+  const collapsed = mode === "overview" && !n;
+  if (detail.hidden !== collapsed) {
+    detail.hidden = collapsed;
+    if (mode === "overview" && view.zoom && !view.manual) fit();
+  }
   detail.replaceChildren();
   for (const p of nodes) p.el.setAttribute("aria-pressed", p.id === chosen);
   const rack = nodes.find(p => p.id === chosen && p.hooks != null);
@@ -421,7 +549,7 @@ function inspect() {
       add(row, "b", title(all.nodes[other]));
       add(row, "small", e.rel + (e.count == null ? "" : " · " + e.count + "개"));
       row.onclick = () => {
-        const hidden = all.nodes[other].kind !== "Alias" && view.off.delete(all.nodes[other].kind);
+        const hidden = (mode === "overview" || all.nodes[other].kind !== "Alias") && view.off.delete(all.nodes[other].kind);
         view.chosen = other;
         if (hidden) draw(true);
         else inspect();
@@ -454,6 +582,10 @@ function highlight(n) {
   for (const e of edges) {
     const lit = e.a.id === id || e.b.id === id || jobs.has(e.src);
     if (lit) near.add(e.a.id).add(e.b.id);
+    if (mode === "overview") {
+      e.line.classList.toggle("lit", lit);
+      e.label.classList.toggle("lit", lit);
+    }
     e.line.classList.toggle("dim", !!id && !lit && mode !== "now");
     e.label?.classList.toggle("dim", !!id && !lit && mode !== "now");
   }
@@ -482,7 +614,8 @@ function circle(n) {
     n.badge = add(el, "text", "", "badge");
     n.badge.setAttribute("y", -43);
   }
-  const lines = n.badge ? [n.props.no + "번", "후크"] : n.count != null ? [title(n), n.count + "개"] :
+  const lines = mode === "overview" && n.kind === "Job" ? title(n).replace(" ", "\n").split("\n") :
+    n.badge ? [n.props.no + "번", "후크"] : n.count != null ? [title(n), n.count + "개"] :
     title(n).match(/.{1,4}(?: |$)|.{1,4}/gu) ?? [""];
   if (n.order) lines.push(n.order);
   if (n.missing) add(el, "text", "위치 모름", "missing").setAttribute("y", 50);
@@ -491,7 +624,9 @@ function circle(n) {
     mark.setAttribute("x", 28);
     mark.setAttribute("y", -28);
   }
-  const size = Math.min(18, n.r * (mode === "now" && lines.length === 1 ? 1.65 : 1.42) / Math.max(lines.length * 1.2, ...lines.map(s => s.trim().length)));
+  const wide = mode === "overview" || mode === "now" && lines.length === 1;
+  const width = Math.max(lines.length * 1.2, ...lines.map(s => s.trim().length));
+  const size = Math.min(mode === "overview" ? 21 : 18, n.r * (wide ? 1.65 : 1.42) / width);
   lines.forEach((s, i) => {
     const t = add(el, "text", s.trim());
     t.setAttribute("y", (i - (lines.length - 1) / 2) * size * 1.2);
@@ -515,11 +650,40 @@ function select(n) {
   detail.scrollTop = 0;
 }
 
+// 선을 따라 이름을 놓고, 다른 이름이나 원에 닿으면 조금 비켜 쓴다.
+function along(points, text, occupied) {
+  const a = points[0], b = points.at(-1);
+  const d = Math.hypot(b.x-a.x, b.y-a.y) || 1;
+  const u = (b.x-a.x)/d, v = (b.y-a.y)/d;
+  const angle = (Math.atan2(v,u)*180/Math.PI+450)%180-90;
+  const size = Math.max(10, Math.min(14, (d-10)/text.length));
+  const half = size*text.length/2;
+  const w = Math.abs(u)*half + Math.abs(v)*9, h = Math.abs(v)*half + Math.abs(u)*9;
+  const mid = {x:(a.x+b.x)/2, y:(a.y+b.y)/2};
+  if (points.length > 2) {
+    const bend = points[Math.floor(points.length/2)];
+    mid.x += (bend.x-mid.x)*.8;
+    mid.y += (bend.y-mid.y)*.8;
+  }
+  for (const offset of [0, -12, 12]) {
+    const delta = Math.min(d*.18, Math.max(0, d/2-half-6));
+    for (const shift of [0, -delta, delta]) {
+      const x = mid.x + u*shift - v*offset, y = mid.y + v*shift + u*offset;
+      if (occupied.every(p => Math.abs(p.x-x) >= p.w+w || Math.abs(p.y-y) >= p.h+h)) {
+        occupied.push({x, y, w, h});
+        return {x, y, angle, size};
+      }
+    }
+  }
+  occupied.push({...mid, w, h});
+  return {...mid, angle, size};
+}
+
 function paint(moved) {
   boxes = nodes.map(n => ({x: n.x, y: n.y, w: n.r + 6, h: n.r + 6}));
   for (const n of nodes) n.el.setAttribute("transform", `translate(${n.x} ${n.y})`);
   for (const z of zones) boxes.push({x: z.x + (z.w||0)/2, y: z.y + (z.h||0)/2, w: z.w/2||32, h: z.h/2||16});
-  const occupied = boxes.slice(0, nodes.length);
+  const occupied = mode === "overview" ? [] : boxes.slice(0, nodes.length);
   for (const z of zones) occupied.push({x: z.w ? z.x + z.w/2 : z.x, y: z.y + (z.w ? 22 : 0), w: 54, h: 16});
   for (const e of edges) {
     // 지금 상태는 두 줄 사이의 곡선도 다시 확인한다.
@@ -532,6 +696,12 @@ function paint(moved) {
     for (const {x, y} of points) boxes.push({x, y, w: 4, h: 4});
     if (e.label && points.length) {
       const line = e.offset != null && points.length === 4 ? points.slice(1, 3) : points;
+      if (mode === "overview") {
+        const {x, y, angle, size} = along(line, e.text, occupied);
+        e.label.style.fontSize = size+"px";
+        e.label.setAttribute("transform", `translate(${x} ${y}) rotate(${angle})`);
+        continue;
+      }
       const {x, y} = labelPosition(line, e.width, occupied);
       boxes.push(occupied.at(-1));
       e.label.setAttribute("transform", `translate(${x} ${y})`);
@@ -545,14 +715,16 @@ function transform() {
 
 function fit(whole = false) {
   if (!boxes?.length || !graph.clientWidth) return;
+  view.manual = false;
   const left = Math.min(...boxes.map(p => p.x - p.w)), top = Math.min(...boxes.map(p => p.y - p.h));
   const w = Math.max(...boxes.map(p => p.x + p.w)) - left, h = Math.max(...boxes.map(p => p.y + p.h)) - top;
   view.zoom = Math.max(.05, Math.min(1.45, (graph.clientWidth - 36) / w, (graph.clientHeight - 72) / h));
   view.x = (graph.clientWidth - w * view.zoom) / 2 - left * view.zoom;
   view.y = (graph.clientHeight - h * view.zoom) / 2 - top * view.zoom - 16;
   const mobile = matchMedia("(max-width: 760px)").matches;
-  if (!whole && (mobile || mode === "now" && view.zoom < .55)) {
-    view.zoom = Math.max(view.zoom, mobile ? (mode === "now" ? 1 : .92) : .55);
+  const least = mode === "overview" ? 0 : mode === "knowledge" ? .85 : .55;       // 이보다 작으면 글자를 읽기 어렵다
+  if (!whole && (mobile || view.zoom < least)) {
+    view.zoom = Math.max(view.zoom, mobile ? (mode === "now" ? 1 : .92) : least);
     const tool = mode === "structure" && nodes.find(n => n.kind === "Tool");
     view.x = graph.clientWidth/2 - (tool ? tool.x : left + w/2)*view.zoom;
     view.y = 12 - top*view.zoom;
@@ -581,9 +753,12 @@ function zone(z) {
 }
 
 function draw(refit = false) {
+  if (frame) { cancelAnimationFrame(frame); frame = null; }
   const focused = nodes?.find(n => n.el === document.activeElement)?.id;
   const all = data[mode];
-  view = views[mode] ??= {off: new Set(mode === "knowledge" ? ["Alias"] : []), pins: new Map()};
+  view = views[mode] ??= {off: initialOff(mode), pins: new Map()};
+  graph.classList.toggle("overview", mode === "overview");
+  detail.hidden = mode === "overview" && !view.chosen;
   const filters = $("#filters"), counts = new Map();
   filters.replaceChildren();
   world.replaceChildren();
@@ -591,6 +766,7 @@ function draw(refit = false) {
   for (const tab of $("nav").children) tab.setAttribute("aria-pressed", tab.id === mode);
   for (const n of Object.values(all.nodes)) counts.set(n.kind, (counts.get(n.kind) ?? 0) + (n.count ?? 1));
   if (mode === "now" && !counts.has("Rack")) counts.set("Rack", 1);
+  if (mode === "overview") counts.set("CAN_HANG_ON", all.links.filter(e => e.rel === "CAN_HANG_ON").length);
   for (const [kind, count] of counts) {
     const button = add(filters, "button", (names[kind] ?? kind) + " " + count);
     button.style.setProperty("--color", colors[kind] ?? "#b4cabd");
@@ -603,12 +779,14 @@ function draw(refit = false) {
     };
   }
   const narrow = matchMedia("(max-width: 760px)").matches;
-  ({nodes, edges, zones} = layout(mode, all, view.off, view.pins, narrow));
+  const pins = mode === "overview" && !refit && view.last ?
+    new Map([...view.last].map(([id,{x,y}]) => [id,{x,y}])) : view.pins;
+  ({nodes, edges, zones} = layout(mode, all, view.off, pins, narrow));
   for (const z of zones) zone(z);
   for (const e of edges) e.line = add(world, "path", null, "edge" + (mode === "now" ? " " + e.rel : ""));
   for (const e of edges) if (e.text) {
     e.label = add(world, "text", e.text, "label");
-    e.width = e.label.getComputedTextLength();
+    if (mode !== "overview") e.width = e.label.getComputedTextLength();
   }
   if (!all.nodes[view.chosen] && !nodes.some(n => n.id === view.chosen)) view.chosen = null;
   for (const n of nodes) circle(n);
@@ -630,9 +808,36 @@ function draw(refit = false) {
   inspect();
 }
 
+// 끈 거리의 일부만 이웃에 전하고, 남은 거리가 작아지면 다음 프레임을 잡지 않는다.
+let frame;
+function follow(target) {
+  let dx = 0, dy = 0;
+  const neighbors = new Set();
+  for (const {a, b} of edges) {
+    if (a === target) neighbors.add(b);
+    if (b === target) neighbors.add(a);
+  }
+  function step() {
+    const x = dx*.28, y = dy*.28;
+    for (const n of neighbors) {
+      n.x += x; n.y += y;
+      if (overlaps(n, nodes)) { n.x -= x; n.y -= y; }
+      view.pins.set(n.id, {x: n.x, y: n.y});
+    }
+    dx -= x; dy -= y;
+    paint();
+    if (Math.hypot(dx, dy) > .5) frame = requestAnimationFrame(step);
+    else frame = null;
+  }
+  return (x, y) => {
+    dx += x*.35; dy += y*.35;
+    if (!frame) frame = requestAnimationFrame(step);
+  };
+}
+
 function gestures() {
   const pointers = new Map();
-  let target, moved, start, origin;
+  let target, moved, start, origin, pull;
   function point(e) {
     const rect = graph.getBoundingClientRect();
     return {x: e.clientX - rect.left, y: e.clientY - rect.top};
@@ -642,6 +847,7 @@ function gestures() {
     return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1};
   }
   function zoom(from, to, factor) {
+    view.manual = true;
     const scale = Math.max(.05, Math.min(6, view.zoom * factor));
     view.x = to.x - (from.x - view.x) * scale / view.zoom;
     view.y = to.y - (from.y - view.y) * scale / view.zoom;
@@ -655,11 +861,14 @@ function gestures() {
   };
   graph.onpointerdown = e => {
     if (e.button !== 0 || !nodes?.length || e.target.closest(".zone text[role]")) return;
+    if (frame) { cancelAnimationFrame(frame); frame = null; paint(); }
     graph.setPointerCapture(e.pointerId);
     start = point(e);
     pointers.set(e.pointerId, start);
     moved = pointers.size > 1;
     target = moved ? null : nodes.find(n => n.el.contains(e.target));
+    pull = target && mode === "overview" && !matchMedia("(prefers-reduced-motion: reduce)").matches ?
+      follow(target) : null;
     if (target) origin = {x: target.x, y: target.y};
   };
   graph.onpointermove = e => {
@@ -675,11 +884,12 @@ function gestures() {
     target.y = origin.y + (at.y - start.y) / view.zoom;
     if (overlaps(target, nodes)) Object.assign(target, {x, y});
     view.pins.set(target.id, {x: target.x, y: target.y, location: target.location});
-    paint(target);
+    if (pull) pull(target.x-x, target.y-y);
+    else paint(target);
   };
   graph.onpointerup = graph.onlostpointercapture = graph.onpointercancel = e => {
     if (!pointers.delete(e.pointerId)) return;
-    if (moved && target) paint();
+    if (moved && target && !frame) paint();
     if (e.type === "pointerup" && !moved) select(target);
     target = null;
   };
@@ -699,7 +909,8 @@ async function refresh() {
       $("#stamp").textContent = "조회 실패";
       return;
     }
-    if (!active.size) {
+    if (!active.size && !frame) {
+      next.overview = overview(next);
       const changed = JSON.stringify(data?.[mode]) !== JSON.stringify(next[mode]);
       data = next;
       if (changed) {
@@ -719,7 +930,7 @@ async function refresh() {
   }
 }
 
-if (typeof document === "undefined") module.exports = {layout, route, pathData, labelPosition};
+if (typeof document === "undefined") module.exports = {overview, layout, route, pathData, labelPosition, along};
 else {
   graph = $("#graph");
   world = $("#world");

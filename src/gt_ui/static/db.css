@@ -76,3 +76,14 @@ aside p { padding: 8px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 760px) {
   #legend { gap: 5px 12px; padding: 6px 10px; }
 }
+
+main:has(aside[hidden]) { grid-template-columns: 100%; grid-template-rows: 1fr; }
+#graph.overview .edge { stroke-width: 1.8; opacity: .68; }
+#graph.overview .label { stroke-width: 5; opacity: .65; font-weight: 500; }
+#graph.overview .edge.lit { opacity: 1; stroke-width: 3; stroke: var(--ink); }
+#graph.overview .label.lit { opacity: 1; font-size: 16px !important; font-weight: 750; fill: var(--ink); }
+#graph.overview .dim { opacity: .12; }
+@media (max-width: 760px) {
+  main:has(aside[hidden]) { grid-template-rows: max(95dvh, 740px); }
+  nav button { font-size: 14px; }
+}

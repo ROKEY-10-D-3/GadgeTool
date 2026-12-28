@@ -4,12 +4,12 @@ from gt_voice.command import parse
 
 # db/tools.cypher의 공구 목록과 맞춘다
 ALIASES = {
-    '망치': {'hammer'}, '해머': {'hammer'},
+    '망치': {'hammer'}, '해머': {'hammer'}, '장도리': {'hammer'},
     '커터칼': {'cutter'}, '커터': {'cutter'}, '칼': {'cutter'},
     '쇠자': {'ruler'},
     '드라이버': {'screwdriver'}, '도라이바': {'screwdriver'},
     '몽키': {'monkey_wrench'}, '몽키렌치': {'monkey_wrench'}, '몽키스패너': {'monkey_wrench'},
-    '렌치': {'wrench'},
+    '렌치': {'wrench'}, '스패너': {'wrench'},
     '쇠줄': {'file'},
     '직각자': {'square'},
     '톱': {'saw'}, '줄톱': {'saw'},
@@ -20,6 +20,9 @@ ALIASES = {
 @pytest.mark.parametrize('text, tool', [
     ('망치 줘', 'hammer'),
     ('해머 줘.', 'hammer'),
+    ('장도리 줘', 'hammer'),
+    ('스패너 줘', 'wrench'),
+    ('몽키스패너 줘', 'monkey_wrench'),
     ('망치를 좀 가져다 주세요', 'hammer'),
     ('망치줘', 'hammer'),
     ('뺀찌 갖다줘', 'pliers'),

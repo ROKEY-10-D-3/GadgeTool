@@ -3,9 +3,10 @@ import { $ } from "./common.js";
 
 const POINT = `#version 300 es
 in vec3 p; in vec4 c; uniform mat4 m; uniform float s; out vec3 v;
-void main() { gl_Position = m * vec4(p, 1.); gl_PointSize = clamp(s / gl_Position.w, 1.5, 16.); v = c.bgr; }`;
+void main() { gl_Position = m * vec4(p, 1.); gl_PointSize = clamp(s / gl_Position.w, 1., 9.); v = c.bgr; }`;
 const PLAIN = `#version 300 es
-precision mediump float; in vec3 v; out vec4 o; void main() { o = vec4(v, 1.); }`;
+precision mediump float; in vec3 v; out vec4 o; uniform bool dots;
+void main() { if (dots && distance(gl_PointCoord, vec2(.5)) > .5) discard; o = vec4(v, 1.); }`;
 // 로봇을 감싸는 공. 네모 점을 둥글게 깎고 깊이도 공처럼 넣는다.
 const BALL = `#version 300 es
 in vec3 p; in vec2 k; uniform mat4 m; uniform float s; out float r; out float w; flat out float kind;
@@ -19,19 +20,19 @@ void main() {
   float light = .45 + .55 * max(0., dot(vec3(d.x, -d.y, h), normalize(vec3(-.4, .7, .6))));
   o = vec4((kind > 3.5 ? vec3(.98, .93, .82) : kind > 2.5 ? vec3(.45, .85, .4) : kind > 1.5 ? vec3(1., .45, .2) : kind > .5 ? vec3(.96, .74, .12) : vec3(.93, .95, .94)) * light, a);
 }`;
-// 로봇의 실제 겉모양. 부분마다 자리(u)를 곱하고, 면의 방향은 화면에서 구한다.
+// 로봇의 실제 겉모양. 부분마다 자리(u)를 곱한다.
 const SHELL = `#version 300 es
-in vec3 p; in vec3 c; in float part; uniform mat4 m; uniform mat4 u[13]; out vec3 at; flat out vec3 v;
-void main() { vec4 q = u[int(part + .5)] * vec4(p, 1.); at = q.xyz; v = c; gl_Position = m * q; }`;
+in vec3 p; in vec3 c; in float part; in vec3 n; uniform mat4 m; uniform mat4 u[13]; out vec3 at; out vec3 side; flat out vec3 v;
+void main() { mat4 t = u[int(part + .5)]; vec4 q = t * vec4(p, 1.); at = q.xyz; side = mat3(t) * n; v = c; gl_Position = m * q; }`;
 const FACE = `#version 300 es
-precision highp float; in vec3 at; flat in vec3 v; out vec4 o; uniform vec3 eye;
+precision highp float; in vec3 at; in vec3 side; flat in vec3 v; out vec4 o; uniform vec3 eye;
 void main() {
-  vec3 n = normalize(cross(dFdx(at), dFdy(at))), e = normalize(eye - at); if (dot(n, e) < 0.) n = -n;
+  vec3 n = normalize(side), e = normalize(eye - at); if (dot(n, e) < 0.) n = -n;
   float light = .38 + .5 * max(0., dot(n, normalize(vec3(-.3, .5, .8)))) + .2 * max(0., dot(n, e));
   o = vec4(v * light, 1.);
 }`;
 const NEAR = 0.02, FAR = 20, FOCUS = 1.6;
-const START = { yaw: 0.95, pitch: 0.62, far: 1.45, at: [0.38, -0.1, 0.2] };
+const START = { yaw: 0.95, pitch: 0.62, far: 1.3, at: [0.38, -0.1, 0.2] };
 const VIEWS = { home: {}, top: { yaw: -Math.PI, pitch: 1.55 }, side: { yaw: Math.PI / 2, pitch: 0.12 },
   rack: { yaw: 1.15, pitch: 0.3, far: 0.32, at: [0.48, -0.43, 0.45] } };
 
@@ -76,8 +77,11 @@ function scene(canvas) {
   let X = [1, 0, 0], Y = [0, 1, 0];
   const map = thing(points, 16, cloud), live = thing(points, 16, cloud), grid = thing(points, 16, cloud);
   const ball = [["p", 3, g.FLOAT, 0], ["k", 2, g.FLOAT, 12]];
-  const robot = thing(round, 20, ball), hooks = thing(round, 20, ball);
-  const shell = thing(face, 16, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15]]);
+  const robot = thing(round, 20, ball), growing = thing(points, 16, cloud);
+  const mesh = () => thing(face, 20, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15], ["n", 3, g.BYTE, 16]]);
+  const shell = mesh(), hooks = mesh(), clean = mesh();
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  let mode = "clean";
   let bones = null, bubbles = false;
   let tags = [];
 
@@ -103,18 +107,31 @@ function scene(canvas) {
       g.uniform1f(g.getUniformLocation(prog, "s"), size);
     };
     const put = (what, kind) => { if (what.count) { g.bindVertexArray(what.array); g.drawArrays(kind, 0, what.count); } };
-    use(points, h * f * 0.0042);
-    put(grid, g.LINES); put(map, g.POINTS); put(live, g.POINTS);
+    use(points, h * f * 0.0023);
+    const dots = g.getUniformLocation(points, "dots");
+    g.uniform1i(dots, 0);
+    if (mode === "scan") put(grid, g.LINES);
+    g.uniform1i(dots, 1);
+    if (mode === "scan") put(map, g.POINTS);
+    const overlay = mode === "live" && (live.count || growing.count);
+    if (overlay) { put(live, g.POINTS); put(growing, g.POINTS); }
+    use(face, 0);
+    g.uniform3fv(g.getUniformLocation(face, "eye"), eye);
+    g.uniformMatrix4fv(g.getUniformLocation(face, "u"), false, identity);
+    if (overlay) {                                  // 면 뒤에 찍힌 점도 비쳐 보인다
+      g.enable(g.BLEND); g.blendColor(0, 0, 0, .55); g.blendFunc(g.CONSTANT_ALPHA, g.ONE_MINUS_CONSTANT_ALPHA);
+    }
+    if (mode !== "scan") put(clean, g.TRIANGLES);
+    g.disable(g.BLEND);
+    put(hooks, g.TRIANGLES);
     use(round, h * f);
     g.uniform2f(g.getUniformLocation(round, "z"), -k, q);
     const real = bones && shell.count;
     g.uniform1f(g.getUniformLocation(round, "a"), 1);
-    put(hooks, g.POINTS);
     if (!real) put(robot, g.POINTS);                  // 겉모양을 모르면 공이라도 보여 준다
     if (real) {
       use(face, 0);
       g.uniformMatrix4fv(g.getUniformLocation(face, "u"), false, bones);
-      g.uniform3fv(g.getUniformLocation(face, "eye"), eye);
       put(shell, g.TRIANGLES);
       if (bubbles) {                                  // 로봇이 비쳐 보이게. 공끼리는 앞의 것만 그린다
         use(round, h * f);
@@ -125,10 +142,32 @@ function scene(canvas) {
         g.disable(g.BLEND); g.depthFunc(g.LESS);
       }
     }
-    for (const [tag, p] of tags) {                    // 이름표를 가리키는 곳 바로 위에 둔다
+    const placed = [], width = canvas.clientWidth, height = canvas.clientHeight;
+    for (const [tag, p] of tags) {
       const [x, y, , e] = [0, 1, 2, 3].map((i) => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
-      tag.hidden = e < NEAR;
-      tag.style.transform = `translate(${(x / e + 1) / 2 * canvas.clientWidth}px, ${(1 - y / e) / 2 * canvas.clientHeight}px) translate(-50%, -130%)`;
+      tag.hidden = e < NEAR || Math.abs(x) > e || Math.abs(y) > e;
+      if (tag.hidden) continue;
+      const w = tag.offsetWidth, h = tag.offsetHeight, at = (1 - y / e) * height / 2;
+      const cx = (x / e + 1) * width / 2;
+      let best, distance = Infinity;
+      // 바로 위와 아래부터 살피고, 자리가 없으면 옆줄도 쓴다.
+      for (const shift of [0, -1, 1]) {
+        const left = Math.max(0, Math.min(width - w, cx - w / 2 + shift * (w + 3)));
+        const near = placed.filter((r) => left < r.right + 3 && left + w + 3 > r.left);
+        for (const top of [at - h - 5, at + 5, ...near.flatMap((r) => [r.top - h - 3, r.bottom + 3])]) {
+          if (top < 0 || top + h > height || near.some((r) => top + h + 2 > r.top && top < r.bottom + 2)) continue;
+          const d = Math.hypot(left + w / 2 - cx, top + h / 2 - at);
+          if (d < distance) { best = { left, top, right: left + w, bottom: top + h }; distance = d; }
+        }
+      }
+      if (!best) { tag.hidden = true; continue; }
+      placed.push(best);
+      const { left, top } = best, dx = cx - left - w / 2, dy = at - top - h / 2;
+      tag.style.transform = `translate(${left}px, ${top}px)`;
+      tag.style.setProperty("--angle", `${Math.atan2(-dx, dy)}rad`);
+      tag.style.setProperty("--length", `${distance}px`);
+      const edge = Math.min(w / (2 * Math.abs(dx)), h / (2 * Math.abs(dy)), 1);
+      tag.style.setProperty("--edge", `${distance * edge}px`);
     }
   }
 
@@ -179,13 +218,34 @@ function scene(canvas) {
   };
   new ResizeObserver(ask).observe(canvas);
   const pose = { fill(data) { bones = data.byteLength === 13 * 64 ? new Float32Array(data.slice().buffer) : null; ask(); } };
-  return { parts: [map, live, robot, hooks, pose], shell, floor, label, balls(want) { bubbles = want; ask(); }, turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); } };
+  return {
+    parts: [map, live, robot, hooks, pose, clean, growing], shell, floor, label,
+    show(name) { mode = name; ask(); },
+    balls(want) { bubbles = want; ask(); },
+    turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); },
+  };
 }
 
 const KEPT = "gt-balls";
 export function three() {
   const box = $("view");
-  let on = false, made, socket, level;
+  let on = false, made, socket, level, now, timer;
+  const maps = [...box.querySelectorAll("[data-map]")];
+  let mode = "clean";
+  try {
+    const saved = localStorage.getItem("gt-map");
+    if (maps.some((b) => b.dataset.map === saved)) mode = saved;
+  } catch { /* 이번만 */ }
+  function show() {
+    for (const b of maps) b.setAttribute("aria-pressed", b.dataset.map === mode);
+    made?.show(mode);
+    if (now) $("source").textContent = [now.map[mode], now.robot ? "" : "로봇 자세를 모름", now.hooks, now.practice].filter(Boolean).join(", ");
+  }
+  for (const b of maps) b.onclick = () => {
+    mode = b.dataset.map;
+    try { localStorage.setItem("gt-map", mode); } catch { /* 이번만 */ }
+    show();
+  };
   const bubbles = $("see-balls");
   let round = false;
   try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
@@ -197,22 +257,37 @@ export function three() {
   function open() {
     if (!on || document.hidden || socket) return;
     const mine = socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/space`);
+    $("source").textContent = "3D 연결 중";
     mine.binaryType = "arraybuffer";
+    mine.onclose = () => {
+      if (socket !== mine) return;
+      close();
+      $("source").textContent = "3D 연결이 끊겨 다시 잇는 중";
+      setTimeout(open, 1000);
+    };
     mine.onmessage = ({ data }) => {
+      if (socket !== mine) return;
       if (typeof data === "string") {
-        const now = JSON.parse(data);
+        now = JSON.parse(data);
+        clearTimeout(timer);
+        if (now.live) timer = setTimeout(mine.onclose, 4000);
         if (now.floor !== level) { level = now.floor; made.floor(level); }
         made.label(now.labels);
-        $("source").textContent = [now.map, now.live ? "카메라가 보는 점" : "", now.robot ? "" : "로봇 자세를 모름", now.hooks, now.practice].filter(Boolean).join(", ");
+        show();
       } else made.parts[new DataView(data).getUint32(0, true)].fill(new Uint8Array(data, 4));
     };
-    mine.onclose = () => { if (socket === mine) { socket = null; made.label([]); $("source").textContent = "3D 연결이 끊겨 다시 잇는 중"; setTimeout(open, 1000); } };
   }
-  function close() { const old = socket; socket = null; old?.close(); made?.label([]); }        // 옛 위치를 남기지 않는다
+  function close() {
+    clearTimeout(timer);
+    const old = socket; socket = null; old?.close();
+    now = null;
+    made?.label([]);
+    for (const part of made?.parts || []) part.fill(new Uint8Array());
+  }
   function choose(want, board = false) {
     if (want && !made) {
       made = scene($("space"));
-      if (made) { swell(); dress(); } else $("source").textContent = "이 브라우저는 3D를 그리지 못합니다";
+      if (made) { show(); swell(); dress(); } else $("source").textContent = "이 브라우저는 3D를 그리지 못합니다";
     }
     on = want && !!made;
     box.classList.toggle("three", want);
