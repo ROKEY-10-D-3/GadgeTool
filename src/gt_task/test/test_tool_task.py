@@ -20,9 +20,17 @@ class FakeReturn(tt.VoiceReturn):
         self.setup = Mock(wraps=self.setup)
 
 
+class FakeTake(tt.VoiceTake):
+    def __init__(self):
+        self.ros, self.robot, self.rg, self.expected, self.wide = Mock(), Mock(), Mock(), 17.0, 29.0
+        self.ros.node.get_node_names.return_value = ["gt_control"]
+        self.run, self.close, self.setup = Mock(return_value=True), Mock(), Mock()
+
+
 @pytest.fixture
 def task(monkeypatch):
-    db, node, move = Mock(), Mock(), FakeReturn()
+    db, node, move, take = Mock(), Mock(), FakeReturn(), FakeTake()
+    db.take_plan.side_effect = lambda tool: [{"tool": tool, "from": [STRAIGHT], "to": "table"}]
     db.ready.return_value = [1, 2]                 # 1번과 3번을 바꿨다
     db.state.return_value = dict(homes={"hammer": [RIGHT, LEFT]}, hooks=[
         dict(id=RIGHT, no=1, state=EMPTY, tools=[]),
@@ -31,6 +39,7 @@ def task(monkeypatch):
     node.get_node_names.return_value = []
     monkeypatch.setattr(tt, "Places", Mock(return_value=db))
     monkeypatch.setattr(tt, "VoiceReturn", Mock(return_value=move))
+    monkeypatch.setattr(tt, "VoiceTake", Mock(return_value=take))
     monkeypatch.setattr(tt.settings, "load", dict)
     monkeypatch.setattr(tt.grip, "robot_lock", Mock(side_effect=nullcontext))
     monkeypatch.setattr(tt, "log", Mock())
@@ -38,7 +47,7 @@ def task(monkeypatch):
     _, topic, put, _ = node.create_subscription.call_args.args
     assert topic == "voice_command"
     task.send = lambda action, tool="hammer": put(SimpleNamespace(action=action, tool=tool))
-    task.db, task.fake = db, move
+    task.db, task.fake, task.take = db, move, take
     yield task
     task.close()
 
@@ -101,13 +110,10 @@ def test_시작할_수_없으면_연결하지_않음(task, why):
     tt.log.warning.assert_called_once()
 
 
-def test_자_명령은_무시하고_전달은_안_된다고_알림(task):
-    task.send("hold")
-    task.send("release")
-    assert not tt.log.mock_calls
-    task.send("deliver")
-    assert "빼는 동작" in tt.log.warning.call_args.args[0]
-    assert task.job is None
+def test_다른_노드의_명령은_무시함(task):
+    for action in ("hold", "release", "register", "stop"):
+        task.send(action)
+    assert not tt.log.mock_calls and task.job is None
     tt.Places.assert_not_called()
     tt.VoiceReturn.assert_not_called()
 
@@ -307,3 +313,140 @@ def test_걸고_난_뒤의_오류로_같은_후크에_또_가지_않음(task, wh
     task.job.result(3)
     task.db.hung.assert_called_once()
     assert bool(task.stuck) == (where == "DB")
+
+
+@pytest.mark.parametrize("action, x", [("deliver", 450), ("deliver_left", 550), ("deliver_right", 350)])
+def test_말한_쪽에_놓고_기록(task, action, x):
+    task.send(action, "wrench")
+    task.job.result(3)
+    task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
+    assert any(f"x {x}" in told for told in task.take.unsure)                          # 놓을 자리가 비었는지 묻는다
+    task.db.hung.assert_not_called()
+    task.db.lies.assert_called_once_with("wrench", "책상", "tool_task", left=EMPTY)
+    tt.VoiceReturn.assert_not_called()
+    assert not task.stuck
+
+
+@pytest.mark.parametrize("plan, why", [
+    ([{"tool": "hammer", "from": [STRAIGHT]}, {"tool": "wrench", "from": [STRAIGHT]}], "망치에 가려"), ([{"tool": "wrench", "from": []}], "이미 책상")])
+def test_뺄_수_없으면_움직이지_않음(task, plan, why):
+    task.db.take_plan.side_effect = lambda tool: plan
+    task.send("deliver", "wrench")
+    task.job.result(3)
+    assert why in tt.log.warning.call_args.args[0]
+    tt.VoiceTake.assert_not_called()
+
+
+def test_오래된_기록은_움직이기_전에_물음(task):
+    task.db.take_plan.side_effect = lambda tool: [{"tool": tool, "from": [STRAIGHT], "recheck": True}]
+    assert tt.taking(task.db, "wrench") == ([STRAIGHT], [], ["3번에 렌치"])
+
+
+@pytest.mark.parametrize("stage, stuck, lost, desk", [("앞", False, 0, 0), ("후크", True, 0, 0), ("쥠", True, 1, 0), ("놓음", True, 0, 1)])
+def test_빼다가_멈춘_곳에_따라_기록(task, monkeypatch, stage, stuck, lost, desk):
+    take, widths = task.take, []
+    raw = take.rg.move
+    monkeypatch.setattr(tt.Take, "connect_gripper", lambda self: setattr(self.rg, "move", raw))
+    monkeypatch.setattr(tt.Take, "follow", lambda *a: None)
+    monkeypatch.setattr(tt.Take, "open_hand", lambda self: self.rg.move(self.wide, 30))
+
+    def run():
+        take.connect_gripper()
+        take.open_hand()                                 # 가기 전에 벌리는 것은 놓은 것이 아니다
+        if stage != "앞":
+            take.follow([], "자루 감싸기")
+        if stage in ("쥠", "놓음"):
+            take.rg.move(7, 30)
+        if stage == "놓음":
+            take.open_hand()
+        raise tt.Stop("멈춤")
+    take.run.side_effect = run
+    task.send("deliver", "wrench")
+    task.job.result(3)
+    assert bool(task.stuck) == stuck and task.db.lost.call_count == lost and task.db.lies.call_count == desk
+    task.send("return")
+    task.job.result(3)
+    assert tt.VoiceReturn.called != stuck
+
+
+def test_진짜_순서로_끝까지_가면_풀림(monkeypatch):
+    take = FakeTake()
+    take.engaged = True
+    del take.run
+    monkeypatch.setattr(tt.Take, "run", lambda self: False)
+    assert take.run() is False and take.engaged
+    monkeypatch.setattr(tt.Take, "run", lambda self: True)
+    assert take.run() is True and not take.engaged
+
+
+def test_빼러_가는_중에도_취소하면_바로_정지(task):
+    move, started, stopped = task.take, threading.Event(), threading.Event()
+    move.robot.halt.side_effect = stopped.set
+
+    def start():
+        started.set()
+        assert stopped.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.send("cancel")
+    task.job.result(3)
+    assert stopped.is_set() and not move.moving
+    task.db.lies.assert_not_called()
+
+
+def test_확인하는_사이에_옮겨졌으면_빼지_않음(task):
+    task.db.state.return_value["hooks"][2].update(state=EMPTY, tools=[])
+    with pytest.raises(PlaceError, match="바뀌었습니다"):
+        tt.taking(task.db, "wrench")
+
+
+def test_노드를_찾는_사이에_취소해도_그리퍼를_움직이지_않음(task, gripper):
+    def names():
+        task.cancel.set()
+        return ["gt_control"]
+
+    def run():
+        grab(task.fake)
+        task.fake.ros.node.get_node_names.side_effect = names
+        task.fake.fingers(8)
+    task.fake.run.side_effect = run
+    task.send("return")
+    task.job.result(3)
+    gripper.sent.assert_not_called()
+
+
+def test_정지에_답이_없어도_멈출_때까지_다시_보냄(task):
+    move, started, tries, enough = task.take, threading.Event(), [], threading.Event()
+
+    def halt():
+        tries.append(1)
+        if len(tries) >= 3:
+            enough.set()
+        raise RuntimeError("답 없음")
+    move.robot.halt.side_effect = halt
+
+    def start():
+        started.set()
+        assert enough.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    move.close.side_effect = lambda: tries.append("닫음") or (not task.halter.is_alive() or tries.append("너무 이름"))
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.send("stop")
+    task.job.result(3)
+    assert len(tries) >= 4 and tries[-1] == "닫음"
+
+
+def test_벌렸는데도_잡음_신호가_있으면_쥔_것으로_봄(task, gripper):
+    def run():
+        grab(task.fake)
+        task.fake.fingers(8)
+        gripper.width.return_value = 60
+        gripper.wait.return_value = tt.grip.GRIPPED
+        task.fake.fingers(60)
+        raise tt.Stop("멈춤")
+    task.fake.run.side_effect = run
+    task.send("return")
+    task.job.result(3)
+    assert task.stuck

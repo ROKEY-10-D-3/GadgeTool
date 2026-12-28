@@ -82,6 +82,10 @@ export function board(send, write) {
       $("chosen").textContent = hooks.length ? `${told(nos(hooks))} 후크` : "후크와 공구 자리";
       $("about").textContent = hooks.length ? "여기에 걸 공구를 아래에서 고르세요." : "공구를 고르고 후크를 누르면 자리를 정할 수 있어요. 머리를 얹는 공구는 후크 두 개를 고르세요.";
     }
+    if (!hooks.length) {                   // 누르면 같은 뜻의 말을 대신 써 준다
+      act("지금 상태 저장해 놔", () => write("거치대 상태 저장해 놔"));
+      act("정리해 줘", () => write("정리해 줘"));
+    }
     for (const name of Object.keys(now.homes).sort((a, b) => nos(home(a))[0] - nos(home(b))[0])) {
       const row = document.createElement("li"), button = document.createElement("button"), side = document.createElement("span");
       button.textContent = labels[name];
@@ -93,7 +97,8 @@ export function board(send, write) {
     }
     const last = Math.max(0, ...now.hooks.map((h) => h.checked_at || 0));
     const unknown = now.hooks.filter((h) => h.state === "확인 못 함" && !h.tools.length).map((h) => h.no);
-    $("checked").textContent = [last ? `마지막 확인 ${when(last)}` : "", unknown.length ? `${told(unknown)}은 지금 상태를 몰라요. 스캔하거나 직접 알려 주세요.` : ""].filter(Boolean).join("\n");
+    $("checked").textContent = [last ? `마지막 확인 ${when(last)}` : "", unknown.length ? `${told(unknown)}은 지금 상태를 몰라요. 스캔하거나 직접 알려 주세요.` : "",
+      now.saved ? `${when(now.saved.at)}에 저장한 상태${now.saved.changes.length ? "에서: " + now.saved.changes.join(" ") : "와 같음"}` : ""].filter(Boolean).join("\n");
   }
 
   function draw() {
@@ -125,6 +130,7 @@ export function board(send, write) {
   $("see-board").addEventListener("click", () => { drawn = ""; draw(); });
   return {
     pick,
+    point(ids) { tool = ""; hooks = now.ok ? ids.filter(byId) : []; draw(); },      // 말로 물은 후크를 짚어 준다
     names(all) { labels = all; draw(); },
     show(shelf) {
       now = shelf;

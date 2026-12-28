@@ -1,0 +1,93 @@
+"""걸이판 전체에 관한 말과 대답. DB는 쓰지 않는다."""
+import time
+
+import pytest
+from gt_task import rack_words as r
+from gt_task.places import EMPTY, FULL, UNKNOWN, Board
+
+BOARD = Board()
+A, B, C = BOARD.order
+ALIASES = {"망치": {"hammer"}, "커터칼": {"cutter"}, "칼": {"cutter"}}
+
+
+def rack(*hooks, homes=None, lying=()):
+    """hooks는 1번부터 (상태, 걸린 공구들)"""
+    return {"hooks": [{"id": i, "no": n + 1, "state": s, "tools": [{"tool": t} for t in tools], "checked_at": time.time() if s != UNKNOWN else None}
+                      for n, (i, (s, tools)) in enumerate(zip(BOARD.order, hooks))],
+            "homes": homes or {}, "lying": [{"tool": t, "place": "책상", "seen_at": time.time()} for t in lying]}
+
+
+@pytest.mark.parametrize("text, want", [
+    ("2번 후크 봐봐", ("look", [2])), ("23번 후크 확인해줘", ("look", [2, 3])), ("이번 후크 봐줘", ("look", [2])), ("1번 비었어?", ("look", [1])),
+    ("지금 후크에 뭐 걸려있는지 확인해봐", ("list", [])), ("거치대 상태 알려줘", ("list", [])), ("뭐 걸려 있어?", ("list", [])),
+    ("지금 거치대 상태를 저장해놔", ("save", [])), ("이대로 기억해 놔", ("save", [])),
+    ("저장한 거랑 비교해줘", ("diff", [])), ("거치대 뭐 바뀌었어?", ("diff", [])),
+    ("정리해줘", ("tidy", "home")), ("공구 전부 제자리에 정리해줘", ("tidy", "home")), ("아까 상태대로 정리해줘", ("tidy", "saved")),
+    ("망치 어디 있어?", ("where", "hammer")), ("커터칼 어디 있는지 알려줘", ("where", "cutter"))])
+def test_알아듣는_말(text, want):
+    assert r.understand(text, ALIASES, {1, 2, 3}) == want
+
+
+@pytest.mark.parametrize("text", ["망치 줘", "망치 걸어놔", "커터칼 정리해줘", "망치 2번에 걸어놔", "봐봐", "오늘 회의 정리해줘", "멈춰", "이거 자를 거야",
+                                  "정리하지 마", "2번 후크 보지 마", "뭐 있어", "", "뭐가" * 100])
+def test_다른_말은_넘김(text):
+    assert r.understand(text, ALIASES, {1, 2, 3}) is None
+
+
+def test_없는_번호():
+    assert r.understand("7번 후크 봐봐", ALIASES, {1, 2, 3})[0] == "ask"
+
+
+def test_모르는_것은_모른다고_함():
+    state = rack((EMPTY, []), (FULL, ["hammer"]), (UNKNOWN, []))
+    assert r.look(state, [1]).startswith("1번은 비어 있어요. ") and "다를 수" not in r.look(state, [1])
+    assert r.look(state, [2]).startswith("2번에는 망치가 걸려 있어요.")
+    assert "아직 몰라요" in r.look(state, [3]) and "확인했어요" not in r.look(state, [3])
+    text = r.everything(state)
+    assert all(w in text for w in ("망치는 2번에 걸려", "1번은 비어", "3번은 아직"))
+    state["hooks"][0]["checked_at"] -= 3600
+    assert "다를 수 있어요" in r.look(state, [1])
+    assert "2번에 걸려" in r.where(state, "hammer") and "몰라요" in r.where(state, "saw")
+
+
+def test_달라진_것():
+    saved = {"at": 1, "hooks": {A: {"state": FULL, "tools": ["wrench"]}, B: {"state": FULL, "tools": ["hammer"]}, C: {"state": FULL, "tools": ["hammer"]}}}
+    assert r.changes(saved, rack((FULL, ["wrench"]), (FULL, ["hammer"]), (FULL, ["hammer"]))) == []
+    assert r.changes(saved, rack((EMPTY, []), (UNKNOWN, []), (UNKNOWN, []))) == ["망치가 2, 3번에 아직 있는지 몰라요.", "렌치가 1번에서 없어졌어요."]
+    assert r.changes(saved, rack((FULL, ["saw"]), (FULL, ["wrench"]), (EMPTY, []))) == [
+        "망치가 2, 3번에서 없어졌어요.", "톱이 1번에 새로 걸렸어요.", "렌치가 1번에서 2번으로 옮겨졌어요."]
+    saved["hooks"]["r9c1-2"] = {"state": FULL, "tools": ["saw"]}                    # 그 뒤에 뺀 후크
+    assert r.changes(saved, rack((FULL, ["wrench"]), (FULL, ["hammer"]), (FULL, ["hammer"]))) == ["톱이 뺀 후크에서 없어졌어요."]
+
+
+def test_정리할_것():
+    homes = {"hammer": [B, C], "wrench": [A]}
+    state = rack((UNKNOWN, []), (EMPTY, []), (EMPTY, []), homes=homes, lying=["wrench", "cutter"])
+    steps = r.tidy(state, BOARD, homes)
+    assert [(s["tool"], bool(s["why"])) for s in steps] == [("hammer", False), ("wrench", True), ("cutter", True)]
+    text, tool = r.tidy_words(state, steps)
+    assert tool == "hammer" and "2, 3번에 걸까요?" in text and "렌치는 직접" in text and "커터칼은 직접" in text
+    for hook in (EMPTY, ["wrench"]), (FULL, []):                                    # 자리가 비지 않았으면 묻지 않는다
+        now = rack((EMPTY, []), (FULL, hook[1]), (EMPTY, []), homes=homes)
+        assert r.tidy_words(now, r.tidy(now, BOARD, {"hammer": [B, C]}))[1] == ""
+    now = rack((EMPTY, []), (EMPTY, []), (EMPTY, []), homes={"hammer": []})          # 저장한 곳이 지금 자리와 다르다
+    assert "달라요" in r.tidy(now, BOARD, {"hammer": [B, C]})[0]["why"]
+    done = rack((FULL, ["wrench"]), (FULL, ["hammer"]), (FULL, ["hammer"]), homes=homes)
+    assert r.tidy_words(done, r.tidy(done, BOARD, homes)) == ("모두 제자리에 있어요.", "")
+    assert "정해 둔 자리가 아직" in r.tidy_words(rack(), [])[0]
+
+
+def test_확인하지_못한_후크는_공구를_본_때로_말함():
+    state = rack((UNKNOWN, ["hammer"]), (EMPTY, []), (FULL, []))
+    state["hooks"][0].update(checked_at=time.time(), tools=[{"tool": "hammer", "seen_at": time.time() - 7200}])
+    assert "확인하지 못했어요" in r.look(state, [1]) and "다를 수 있어요" in r.look(state, [1])
+    assert "다를 수 있어요" in r.where(state, "hammer") and "다를 수 있어요" in r.everything(state)
+
+
+def test_저장한_뒤_생긴_것도_알림():
+    saved = {"at": 1, "hooks": {i: {"state": EMPTY, "tools": []} for i in (A, B, C)}}
+    state = rack((FULL, []), (EMPTY, []), (EMPTY, []))
+    assert r.changes(saved, state) == ["1번에 모르는 물건이 있어요."]
+    assert "모르는 물건" in r.tidy_words(state, r.tidy(state, BOARD, {}))[0]
+    state = rack((FULL, ["wrench"]), (EMPTY, []), (EMPTY, []), homes={"hammer": [B, C]})
+    assert [s["tool"] for s in r.tidy(state, BOARD, {})] == ["wrench"]

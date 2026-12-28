@@ -8,6 +8,9 @@ DELIVER_WORDS = {
     '가져다', '가져다줘', '가져다주세요', '갖다', '갖다줘', '갖다주세요',
     '건네줘', '건네주세요', '꺼내줘', '꺼내주세요',
 }
+# 사람이 로봇을 마주 보고 말하는 쪽. 이때는 "놔줘"도 달라는 말이다
+SIDES = {'left': re.compile('(?:왼쪽|왼편|좌측)(?:에|으로|에다|에다가)?'), 'right': re.compile('(?:오른쪽|오른편|바른쪽|우측)(?:에|으로|에다|에다가)?')}
+PUT_WORDS = {'놔', '놔줘', '놓아줘', '둬', '놓아주세요', '놔주세요'}
 # 있어도 뜻이 바뀌지 않는 말
 FILLER_WORDS = {
     '을', '를', '이', '가', '은', '는', '도', '좀', '하나', '나', '나한테', '내게', '저',
@@ -49,12 +52,18 @@ def parse(text, aliases):
         # 긴 별명부터 찾고("커터칼" 먼저, "칼" 나중) 띄어 써도("커터 칼") 찾는다
         names = sorted(aliases, key=len, reverse=True)
         pattern = '|'.join(r'\s*'.join(map(re.escape, name)) for name in names)
+        if re.search(rf'(?:왼쪽|왼편|좌측|오른쪽|오른편|바른쪽|우측)\s*(?:{pattern})', rest):      # 왼쪽에 있는 망치라는 말일 수도 있다
+            return Result(ask='어느 쪽에 드릴까요? "망치 왼쪽에 줘"처럼 말해 주세요.')
         rest = re.sub(pattern, take, rest)
 
     # 음성 인식이 "줘"를 "조, 죠, 져"로 자주 잘못 적는다
     words = [re.sub(r'[조죠져](요?)$', r'줘\1', word) for word in rest.split()]
+    sides = {side for word in words for side, name in SIDES.items() if name.fullmatch(word)}
+    words = [w for w in words if not any(name.fullmatch(w) for name in SIDES.values())]
+    if sides:
+        words = ['줘' if w in PUT_WORDS else w for w in words]
     wants = any(word in DELIVER_WORDS for word in words)
-    unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS]
+    unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS or sides and w == '가']      # "왼쪽으로 가 줘"는 달라는 말이 아니다
     tools = set().union(*(aliases[name] for name in found))
 
     if len(tools) > 1:
@@ -66,4 +75,6 @@ def parse(text, aliases):
     if not wants or unknown:
         return Result(ask=f'{found[0]}, 가져다드릴까요? "{found[0]} 줘"라고 말해 주세요.',
                       unsure=not wants and tools == {'ruler'})
-    return Result(action='deliver', tool=tools.pop())
+    if len(sides) > 1:
+        return Result(ask='왼쪽과 오른쪽 중 어디에 드릴까요?')
+    return Result(action='_'.join(['deliver', *sides]), tool=tools.pop())

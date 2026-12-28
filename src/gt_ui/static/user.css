@@ -10,7 +10,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 32vw);
 #task:empty, #mode:empty { display: none; }
 
 .tools {
-  display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 4px; padding: 14px 14px 12px;
+  display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 4px; padding: 14px 14px 12px; border-top: 3px solid var(--shadow);
   background: radial-gradient(circle, var(--enamel-deep) 0 3px, transparent 3.5px) 0 0 / 24px 24px var(--enamel);
 }
 .tools button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 2px 6px; background: none; border-radius: 9px; font-size: 16px; font-weight: 700; white-space: nowrap; }
@@ -20,7 +20,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 32vw);
 .tools button.on { background: var(--signal); } .tools button.on span { background: none; }
 .tools button.on svg { fill: var(--ink); } .tools button.on .hole { fill: var(--signal); }
 
-.talk { display: flex; flex-direction: column; min-height: 0; background: var(--plate); }
+/* 왼쪽은 보는 곳, 오른쪽은 말하는 곳. 바탕색과 굵은 선으로 나눈다 */
+.talk { display: flex; flex-direction: column; min-height: 0; background: #fff; border-left: 5px solid var(--ink); }
 .ear { padding: 20px 24px 18px; background: var(--shadow); color: #fff; }
 .ear.listening { background: var(--signal); color: var(--ink); }
 .ear.quiet { background: #d5e0d9; color: var(--ink); }
@@ -43,7 +44,7 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .said q { background: var(--enamel); padding: 8px 14px; border-radius: 14px 14px 2px 14px; font-size: 20px; font-weight: 600; quotes: none; overflow-wrap: anywhere; }
 .said small { color: var(--soft); font-size: 14px; margin-top: 3px; }
 .reply { display: flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 18px; font-weight: 600; }
-.reply svg { flex: none; width: 32px; height: 54px; fill: var(--shadow); } .reply .hole { fill: var(--plate); }
+.reply svg { flex: none; width: 32px; height: 54px; fill: var(--shadow); } .reply .hole { fill: #fff; }
 .ask .reply, .miss .reply { border-left: 6px solid var(--signal); padding-left: 12px; }
 .error .reply { border-left: 6px solid var(--stop); padding-left: 12px; }
 
@@ -61,14 +62,14 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .racked .board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 340px); }
 .racked #image, .racked #empty, .racked .plate, .racked .seen { display: none; }
 #front { width: 100%; height: 100%; min-height: 0; padding: 14px; }
-.sheet { fill: var(--plate); } .pin { fill: var(--enamel-deep); }
+.sheet { fill: var(--plate); stroke: var(--shadow); stroke-width: 3; } .pin { fill: var(--enamel-deep); }
 .home { fill: var(--enamel); stroke: var(--enamel-deep); stroke-width: 2; } .home .hole { fill: var(--plate); }
 .hung { fill: var(--shadow); } .hung .hole { fill: var(--plate); }
 .hook { cursor: pointer; } .hook:focus-visible { outline: none; } .hook:focus-visible .hit { stroke: var(--ink); stroke-width: 3; }
 .hit { fill: transparent; } .moon { fill: #fff; stroke: var(--ink); stroke-width: 1.5; } .rod { fill: var(--ink); }
 .badge { fill: var(--ink); } .hook text { fill: #fff; font-size: 16px; font-weight: 800; text-anchor: middle; }
 .hook.on .badge, .hook.on .moon { fill: var(--signal); } .hook.on text { fill: var(--ink); }
-.panel { display: flex; flex-direction: column; gap: 10px; padding: 78px 18px 16px; background: var(--plate); overflow: auto; }
+.panel { display: flex; flex-direction: column; gap: 10px; padding: 78px 18px 16px; background: var(--plate); border-left: 3px solid var(--shadow); overflow: auto; }
 .panel h2 { font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
 .panel p { white-space: pre-line; font-size: 16px; } .panel .checked { margin-top: auto; color: var(--soft); font-size: 15px; }
 .acts { display: flex; flex-direction: column; gap: 8px; } .acts:empty { display: none; }
@@ -82,6 +83,7 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
   main { display: flex; flex-direction: column; height: auto; }
   .view { flex: none; aspect-ratio: 16/10; } .plate { left: 12px; top: 12px; } .state { font-size: 20px; }
   .tools { order: 0; grid-template-columns: repeat(11, 78px); overflow-x: auto; }
+  .talk { border-left: 0; border-top: 5px solid var(--ink); } .panel { border-left: 0; border-top: 3px solid var(--shadow); }
   .ear { order: -1; } .turns { min-height: 200px; max-height: 46vh; } .talk { padding-bottom: 112px; }
   .racked.view { aspect-ratio: auto; height: auto; } .racked .board { position: static; width: 100%; grid-template-columns: minmax(0, 1fr); }
   .racked #front { aspect-ratio: 1; padding: 66px 8px 8px; height: auto; } .panel { padding: 16px; }

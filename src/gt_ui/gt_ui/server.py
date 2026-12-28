@@ -88,11 +88,11 @@ class Desk:
                 log.error(f"{work.__name__}: {error!r}", throttle_duration_sec=5.0)
 
     # 대화 --------------------------------------------------------------------
-    def turn(self, how, heard, kind, answer, action="", tool=""):
+    def turn(self, how, heard, kind, answer, action="", tool="", hooks=()):
         """한 번 말하고 답한 것. how: 말, 글, 다른 화면. kind: command, ask(되묻기), miss(못 들음), error"""
         self.number += 1
         self.turns.append({"id": self.number, "time": time.strftime("%H:%M"), "how": how, "heard": heard, "kind": kind,
-                           "answer": answer, "action": action, "tool": tool})
+                           "answer": answer, "action": action, "tool": tool, "hooks": list(hooks)})
 
     def accepted(self, how, heard, action, tool):
         """음성 노드가 명령을 이미 보냈다. 이해한 뜻과 받을 노드가 있는지를 보여 준다."""
@@ -177,6 +177,7 @@ class Desk:
     def command(self, action, tool, who):
         if action not in ACTIONS or (action == "deliver") != (tool in TOOLS):
             raise Refused("모르는 명령입니다.")
+        self.shelf.forget()
         count = self.link.send(action, tool or "")
         text = f"{who}: {TOOLS[tool] + ' ' if tool else ''}{ACTIONS[action]}"
         if not count and action != "stop":
@@ -187,6 +188,7 @@ class Desk:
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
         done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
+        self.shelf.forget()
         count = self.link.send("stop", "")
         self.say("warn", f"{who}: 멈춤")
         if self.robot is None and not count:

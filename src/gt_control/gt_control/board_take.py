@@ -28,7 +28,10 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP
 from gt_vision.grasp import SQUEEZE
 
 log = get_logger("board_take")
-SPOT = (600, 200, 0)          # 실제 책상에서 확인 필요
+SPOT = (450, 0, -90)        # 손잡이가 사람 쪽(+y)을 본다. 실제 책상에서 확인 필요
+DESK_END = 290               # 맵에서 책상을 확인한 끝(y 303)의 조금 안쪽. 놓은 공구가 넘으면 안 된다
+FRONT = 400                  # 팔과 공구가 사람 쪽(+y)으로 나가도 되는 한계
+MIDDLE = (450, 0, 250)        # 작업 공간 가운데 위의 거는 점(x, y)과 손끝 높이. 크게 도는 일은 여기까지에서 끝낸다
 DROP = 5.0                    # 공구 밑면이 책상에서 이만큼 떠 있을 때 놓는다
 ARM_POST = balls(ARM + [(0, (0, 0, -130), (0, 0, 0), 110)])
 
@@ -88,6 +91,9 @@ class Take(Return):
             if why:
                 raise Stop(why)
             c, r = body(q, ARM_POST)
+            hand, radii = body(q, hang.PARTS)
+            if max((c[:, 1] + r).max(), (hand[:, 1] + radii).max()) > FRONT:
+                raise Stop(f"팔이 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
             # 자루를 감싸는 손가락만 목표 공구에 가까이 갈 수 있다.
             obstacles = self.hung if near and not carrying else others
             if (near or low) and hang.gap(q, self.rack, self.sticks, obstacles) < hang.CLOSE:
@@ -109,10 +115,11 @@ class Take(Return):
                 board, side = hang.tool_gap(T, self.tool, self.rack, self.rest if near else self.sticks, others)
                 P, radius = hang.solid(self.tool)
                 P = P @ T[:3, :3].T + T[:3, 3]
+                if P[:, 1].max() + radius > FRONT:
+                    raise Stop(f"든 공구가 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
                 floor = P[:, 2].min() - radius - self.table
                 if board < (hang.SPARE if near else hang.TOOL_CLOSE) or side < side_min or floor < floor_min:
                     raise Stop(f"공구 여유 부족(판 {board:.1f}, 옆 {side:.1f}, 책상 {floor:.1f}mm).")
-                hand, radii = body(q, hang.PARTS)
                 if min((cdist(P, c) - r).min(), (cdist(P, hand) - radii).min()) - radius < posture.SELF:
                     raise Stop("든 공구가 팔이나 그리퍼 몸통에 너무 가깝습니다.")
 
@@ -122,8 +129,11 @@ class Take(Return):
         a = np.radians(yaw)
         xy = [x, y] - self.tool["grip"] * np.array([np.cos(a), np.sin(a)])
         z = self.table + DROP + self.tool["thick"] / 2 + hang.reach(self.tool) - TCP_LENGTH - TIP
-        F = posture.tool_pose(*xy, yaw + (-90 if self.camera_up else 90), z + ABOVE)
-        above = pose(F)
+        turn = yaw + (-90 if self.camera_up else 90)
+        F = posture.tool_pose(*xy, turn, z + ABOVE)
+        middle = pose(posture.tool_pose(*(xy - [x, y] + MIDDLE[:2]), turn, MIDDLE[2]))
+        toward = line(middle, [F[:3, 3]])                    # 사람 쪽으로는 손 방향을 바꾸지 않고 천천히 곧게 간다
+        above = toward[-1]
         down = line(above, [F[:3, 3] - [0, 0, ABOVE]])
 
         # 이미 걸린 공구를 비틀 수 없으므로 정면으로만 들어간다.
@@ -132,30 +142,33 @@ class Take(Return):
         away = self.rack.n * hang.AWAY
         front, _ = hang.hand(points[-1][1] + away, self.tool, self.rack, 0, self.camera_up)
         q = pose(front)
-        q[5] = above[5] + posture.turn(above, q)[5]
+        q[5] = middle[5] + posture.turn(middle, q)[5]
         enter = line(q, [grip_at])
         lift = line(enter[-1], pull[:1])
         out = line(lift[-1], pull[1:])
         back = line(out[-1], [pull[-1] + away])
-        go, carry, home = between(HOME, q), between(back[-1], above), between(above, HOME)
+        go, carry, home = between(HOME, q), between(back[-1], middle), between(middle, HOME)
         close = max(0.0, self.expected - SQUEEZE)
         both = (self.expected, self.wide)
         self.clear_path(go, [self.wide], self.hung)
         self.clear_path(enter, both, self.others, near=True)
         self.clear_path(enter[-1:], [close], self.others, near=True)
         self.clear_path(np.vstack([lift, out]), both, self.others, True, near=True)
-        self.clear_path(np.vstack([back, carry]), [self.expected], self.others, True)
+        self.clear_path(np.vstack([back, carry, toward]), [self.expected], self.others, True)
         self.clear_path(down, both, self.others, True, low=True)
         self.clear_path(down[-1:], [close], self.others, low=True)
         P, radius = hang.solid(self.tool)
         T = hang.held(down[-1], self.tool, self.camera_up)
         placed = P @ T[:3, :3].T + T[:3, 3] - [0, 0, DROP]
-        self.clear_path(home, [self.wide], [*self.others, (placed, radius)])
+        if placed[:, 1].max() + radius > DESK_END:
+            raise Stop(f"놓은 공구가 책상 끝(y {DESK_END})을 넘습니다.")
+        self.clear_path(np.vstack([toward[::-1], home]), [self.wide], [*self.others, (placed, radius)])
         return [Move("공구 앞으로", go, False), Move("자루 감싸기", enter, True, close),
                 Move("위로 들기", lift, True), Move("막대를 따라 빼기", out, True),
-                Move("뒤로 물러나기", back, True), Move("놓을 자리 위로", carry, False),
+                Move("뒤로 물러나기", back, True), Move("작업 공간 가운데로", carry, False),
+                Move("놓을 자리 위로", toward, True),
                 Move("내려놓기", down, True, self.wide), Move("위로 빠지기", down[::-1], True),
-                Move("홈포즈로", home, False)]
+                Move("가운데로 돌아가기", toward[::-1], True), Move("홈포즈로", home, False)]
 
     def check(self):
         self.moves = None
@@ -183,7 +196,7 @@ class Take(Return):
             if hasattr(self, "rg"):
                 self.rg.client.close()
         finally:
-            if hasattr(self, "robot"):
+            if hasattr(self, "K"):               # 연결하다 실패했으면 이미 닫혔다
                 super().close()
 
     def ask(self, text, note):

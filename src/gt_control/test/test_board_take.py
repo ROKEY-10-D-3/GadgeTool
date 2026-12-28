@@ -38,40 +38,43 @@ def test_걸린_자리부터_책상까지(name, hooks, hung):
     for i, k in ((1, -1), (2, -2), (3, 0)):
         assert np.allclose(at(i), points[k][1])
     assert np.allclose(at(4) - at(3), hang.AWAY * t.rack.n)
-    assert np.allclose(at(6), [*bt.SPOT[:2], CFG["table_z"] - bt.TIP + t.tool["thick"] / 2 + bt.DROP])
-    assert np.allclose(at(5) - at(6), [0, 0, bt.ABOVE])
-    assert np.allclose(moves[6].path, moves[7].path[::-1])
+    assert np.allclose(at(5)[:2], bt.MIDDLE[:2])
+    turned = [hang.held(moves[i].path[-1], t.tool, t.camera_up)[:3, :3] for i in (5, 6, 7)]
+    assert np.allclose(turned[0], turned[1]) and np.allclose(turned[0], turned[2])      # 가운데를 지나면 더 돌지 않는다
+    assert np.allclose(at(7), [*bt.SPOT[:2], CFG["table_z"] - bt.TIP + t.tool["thick"] / 2 + bt.DROP])
+    assert np.allclose(at(6) - at(7), [0, 0, bt.ABOVE])
+    assert np.allclose(moves[7].path, moves[8].path[::-1])
 
 
 def test_먼_자리는_건너뛰고_두번째_자리로():
     t = bt.Take(CFG)
-    t.setup("hammer", [2, 3], SCENE, spot=[(1500, 0, 0), (420, 60, -90)])
-    down = t.check()[6].path[-1]
+    t.setup("hammer", [2, 3], SCENE, spot=[(1500, 0, 0), (420, 20, -90)])
+    down = t.check()[7].path[-1]
     T = hang.held(down, t.tool, t.camera_up)
-    assert np.allclose(T[:2, 3], [420, 60]) and np.allclose(T[:3, 1], [0, -1, 0])
+    assert np.allclose(T[:2, 3], [420, 20]) and np.allclose(T[:3, 1], [0, -1, 0])
 
 
-def test_기본_자리는_두_공구_모두_판에서_멀리():
-    """책상 가운데를 5cm 간격으로 본다. 공구 전체가 들어가는 자리만 쓴다."""
-    rack, tools = hang.load(SCENE)
-    sticks = hang.rods(rack)
+@pytest.mark.parametrize("name, hooks, hung", [("hammer", [2, 3], [("wrench", [1])]), ("wrench", [1], [("hammer", [2, 3])])])
+@pytest.mark.parametrize("x", [350, 550])
+def test_왼쪽과_오른쪽에도_놓고_크게_도는_동안_사람_쪽으로_나가지_않음(name, hooks, hung, x):
+    t = bt.Take(CFG)
+    t.setup(name, hooks, SCENE, hung, (x, *bt.SPOT[1:]))
+    moves = t.check()
+    P, r = hang.solid(t.tool)
 
-    def room(x, y, yaw):
-        a, T = np.radians(yaw), np.eye(4)
-        T[:2, :2] = [[np.sin(a), np.cos(a)], [-np.cos(a), np.sin(a)]]
-        gaps = []
-        for tool in (tools["hammer"], tools["wrench"]):
-            P, r = hang.solid(tool)
-            T[:3, 3] = [x, y, CFG["table_z"] - bt.TIP + r]
-            points = P @ T[:3, :3].T + T[:3, 3]
-            if (np.abs(points[:, :2] - [450, 0]) + r > [200, 250]).any():
-                return -1
-            gaps.append(hang.tool_gap(T, tool, rack, sticks)[0])
-        return min(gaps)
-
-    grid = [(x, y, a) for x in range(250, 651, 50) for y in range(-250, 251, 50) for a in range(0, 360, 90)]
-    assert max(grid, key=lambda p: room(*p)) == bt.SPOT
-    assert room(*bt.SPOT) > 500
+    def far(path):
+        """손과 든 공구가 가장 멀리 나간 y"""
+        out = []
+        for q in path[::3]:
+            T = hang.held(q, t.tool, t.camera_up)
+            c, radius = bt.body(q, hang.PARTS)
+            out += [((P @ T[:3, :3].T + T[:3, 3])[:, 1] + r).max(), (c[:, 1] + radius).max()]
+        return max(out)
+    assert max(far(m.path) for m in moves) < bt.FRONT + 5
+    T = hang.held(moves[7].path[-1], t.tool, t.camera_up)
+    placed = P @ T[:3, :3].T + T[:3, 3]
+    assert np.allclose(T[:2, 3], [x, 0]) and placed[:, 1].max() + r < bt.DESK_END          # 손잡이가 +y를 보고, 지도에 있는 책상 안에 든다
+    assert placed[:, 1].max() - T[1, 3] > 100
 
 
 class Fake(bt.Take):
@@ -144,7 +147,7 @@ def test_단계마다_묻고_끝까지_가야_성공():
     t = Fake()
     assert t.run() is True
     assert t.asked == ["둘레를 비우고 홈포즈로", "손가락 벌리기", "공구 앞으로", "자루 감싸기", "잡기", "위로 들기",
-                       "막대를 따라 빼기", "뒤로 물러나기", "놓을 자리 위로", "내려놓기", "책상에 놓기 전에 확인하고 벌리기", "위로 빠지기", "홈포즈로"]
+                       "막대를 따라 빼기", "뒤로 물러나기", "작업 공간 가운데로", "놓을 자리 위로", "내려놓기", "책상에 놓기 전에 확인하고 벌리기", "위로 빠지기", "가운데로 돌아가기", "홈포즈로"]
     assert t.widths == [29, 7, 29] and t.held is None and np.allclose(t.q, HOME)
 
 
@@ -183,7 +186,7 @@ def test_놓고도_홈에_안_가면_완료가_아님():
     t = Fake()
     t.refuse = "홈포즈로"
     assert t.run() is False
-    assert t.widths == [29, 7, 29] and t.commands[-1] == "위로 빠지기"
+    assert t.widths == [29, 7, 29] and t.commands[-1] == "가운데로 돌아가기"
 
 
 @pytest.mark.parametrize("when", ["위로 들기", "뒤로 물러나기", "책상에 놓기 전에 확인하고 벌리기"])
@@ -203,9 +206,17 @@ def test_여유가_없으면_시작하지_않음(monkeypatch, where):
     elif where == "손가락":
         monkeypatch.setattr(hang, "finger_gap", lambda q, w, *a: (100, 5 if w == t.wide else 100))
     elif where == "놓을 자리":
-        t.others.append((np.array([[600, 200, 30]]), 15))
+        t.others.append((np.array([[450, 0, 30]]), 15))
     else:
         monkeypatch.setattr(hang, "cramped", lambda q, w, *a: w == t.opening)
     with pytest.raises(Stop):
         t.run()
     assert not t.commands and not t.widths
+
+
+@pytest.mark.parametrize("spot, why", [((450, 160, -90), "책상 끝|사람 쪽"), ((450, 200, 90), "책상 끝|사람 쪽|여유|자세|손목")])
+def test_책상이나_사람_쪽_한계를_넘는_자리는_거절(spot, why):
+    t = bt.Take(CFG)
+    t.setup("hammer", [2, 3], SCENE, [("wrench", [1])], spot)
+    with pytest.raises(Stop, match=why):
+        t.check()

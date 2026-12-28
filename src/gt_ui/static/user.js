@@ -16,6 +16,7 @@ $("meter").append(...holes);
 
 let voice = {};
 let seen = 0;
+let loaded = false;
 const show = camera($("image"), $("empty"));
 const mark = overlay($("image"));
 three();
@@ -28,7 +29,11 @@ const send = connect("/ws/user", {
     show(now.camera);
     mark(now.seen, now.mode === "fake");
     rack.show(now.shelf);
-    for (const turn of now.turns) if (turn.id > seen) { seen = turn.id; add(turn); }
+    for (const turn of now.turns) if (turn.id > seen) {
+      seen = turn.id; add(turn);
+      if (turn.action === "look" && loaded) { $("see-board").click(); rack.point(turn.hooks); }     // 새로 연 화면에서 옛 대화를 따라가지 않는다
+    }
+    loaded = true;
   },
   voice(now) {
     voice = now;

@@ -259,3 +259,23 @@ def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):
         places.ready("hammer")
     for _ in range(2):
         assert places.sync() == before
+
+
+def test_판과_구멍을_넣고_상태를_저장함(places):
+    [[facts], plugs, [[holes]]] = places.graph.run(
+        ("MATCH (k:Rack {name: 'main'}) RETURN k.rows, k.cols, k.pitch, k.lean", {}),
+        ("MATCH (h:Hook {id: $id})-[:PLUGGED_IN]->(o:Hole)-[:OF]->(:Rack) RETURN o.row, o.col, h.reach ORDER BY o.col", {"id": LEFT}),
+        ("MATCH (o:Hole) RETURN count(o)", {}))
+    assert facts == [20, 20, 25.15, 12.0] and [x[:2] for x in plugs] == [[2, 15], [2, 16]] and plugs[0][2] > 40 and holes == 400
+    assert places.saved() is None
+    with pytest.raises(p.PlaceError, match="저장할 것이 없어요"):
+        places.save("사람")
+    places.hung("hammer", [LEFT, RIGHT], "사람")
+    places.save("사람")
+    places.hung("hammer", [], "사람")
+    places.sync()                                                    # 다시 맞춰도 저장한 것은 남는다
+    assert places.saved()["hooks"][LEFT] == {"state": p.FULL, "tools": ["hammer"]}
+    places.hung("wrench", [STRAIGHT], "사람")
+    places.save("사람")
+    kept = places.saved()["hooks"]
+    assert kept[STRAIGHT]["tools"] == ["wrench"] and kept[LEFT] == {"state": p.EMPTY, "tools": []}

@@ -18,7 +18,11 @@
 
 ## 무엇부터 꺼낼까
 
-`Hook`은 `ON`으로 걸이판(`Rack`)에 이어진다. 공구에서 후크로 가는 `HOME`은 정한 자리, `CAN_HANG_ON`은 치수상 걸 수 있는 자리, `HANGS_ON`은 지금 걸린 곳이다. 책상은 `LIES_ON`으로 `Place`에 연결한다.
+걸이판(`Rack`)에는 구멍 행과 열 수, 간격(`pitch`, mm), 뒤로 누운 각도(`lean`)와 위치를 둔다. 구멍(`Hole`) 400개는 `OF`로 걸이판에, 후크는 `PLUGGED_IN`으로 꽂힌 구멍 두 개에 이어진다. 후크에는 굵기(`rod`), 길이(`reach`), 끝이 올라간 높이(`rise`)를 둔다.
+
+저장한 상태(`Snapshot`)는 `SAW {state, tools, checked_at}`으로 그때의 후크마다 이어진다.
+
+`Hook`은 `ON`으로 걸이판에 이어진다. 공구에서 후크로 가는 `HOME`은 정한 자리, `CAN_HANG_ON`은 치수상 걸 수 있는 자리, `HANGS_ON`은 지금 걸린 곳이다. 책상은 `LIES_ON`으로 `Place`에 연결한다.
 
 `(앞:Tool)-[:BLOCKS {how, seen_at, by}]->(뒤:Tool)`에 가리는 방법, 확인 시각과 확인한 사람이나 장치를 남긴다. 같은 후크 바깥쪽이면 `hook`, 다른 후크에서 꺼내는 길을 막으면 `front`, 책상 위에 겹치면 `table`이다.
 

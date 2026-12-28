@@ -4,7 +4,7 @@
 
 ```bash
 ros2 run gt_control board_take check hammer 2 3 --hung wrench 1
-ros2 run gt_control board_take check wrench 1 --hung hammer 2 3 --spot 420 60 -90
+ros2 run gt_control board_take check wrench 1 --hung hammer 2 3 --spot 420 20 -90
 ros2 run gt_control board_take run hammer 2 3 --hung wrench 1   # 실제 로봇이 움직인다
 ```
 
@@ -16,13 +16,15 @@ ros2 run gt_control board_take run hammer 2 3 --hung wrench 1   # 실제 로봇�
 
 `--spot X Y YAW`는 [작업장 맵](scene/README.md)의 로봇 좌표다. x, y(mm)는 망치 머리 밑면 가운데나 렌치 구멍 가운데, yaw(도)는 자루에서 머리로 향하는 방향이다. +x가 0도, +y가 90도다.
 
-**기본값 (600, 200, 0)은 실제 책상에서 확인 필요.** [책상 가운데](posture.md) x 250~650, y -250~250에서 50mm 간격, 네 방향으로 비교했다. 망치와 렌치가 각각 통째로 들어가면서 두 공구 중 판에 더 가까운 쪽의 여유가 가장 큰 자리다. 놓은 뒤 판까지 망치 500mm, 렌치 520mm다. 계산은 `test_board_take.py`에 있다.
+**기본값 (450, 0, -90)은 실제 책상에서 확인 필요.** 사람이 +y 쪽에 있다고 보고 손잡이를 그쪽으로 둔다. 손잡이 끝은 y 165쯤이다. 맵에서 책상은 y 300쯤까지만 확인해서, 놓은 공구가 `DESK_END`(290)를 넘는 자리는 거절한다.
 
-`--spot 600 200 0 --spot 420 60 -90`처럼 여러 자리를 주면 앞에서부터 길이 되는 **한 자리**를 쓴다. 책상 끝과 이미 내려놓은 물건은 자동으로 찾지 않는다. 다른 공구를 치울 때는 사람이 비었다고 확인한 자리만 넘기고, 다음 호출에서 쓴 자리는 뺀다.
+걸이판(-y)에서 사람 쪽으로 크게 돌지 않도록 **작업 공간 가운데 위 `MIDDLE`(450, 0)을 꼭 거친다.** 손의 방향은 여기까지 오면서 다 맞추고, 놓을 자리까지는 방향을 바꾸지 않고 20mm/초로 곧게 간다. 놓은 뒤에도 가운데로 되돌아와서 홈포즈로 간다. 팔은 손보다 사람 쪽으로 더 나오므로, 모든 구간에서 팔과 공구가 `FRONT`(y 400)를 넘으면 시작하지 않는다. 망치와 렌치를 세 자리에 놓을 때 계산한 최대는 y 373이다. **사람은 y 400 밖에 있다가 로봇이 홈포즈로 돌아온 뒤 가져간다.**
+
+`--spot 450 0 -90 --spot 420 20 -90`처럼 여러 자리를 주면 앞에서부터 길이 되는 **한 자리**를 쓴다. 책상 끝과 이미 내려놓은 물건은 자동으로 찾지 않는다. 다른 공구를 치울 때는 사람이 비었다고 확인한 자리만 넘기고, 다음 호출에서 쓴 자리는 뺀다.
 
 ## 움직이는 순서
 
-홈 → 벌리고 공구 앞으로 → 자루 감싸기 → 잡기 → 위로 들기 → 막대를 따라 빼기 → 뒤로 물러나기 → 놓을 자리 위 → 내려가기 → 벌리기 → 위로 → 홈
+홈 → 벌리고 공구 앞으로 → 자루 감싸기 → 잡기 → 위로 들기 → 막대를 따라 빼기 → 뒤로 물러나기 → 작업 공간 가운데 위 → 놓을 자리 위 → 내려가기 → 벌리기 → 위로 → 홈
 
 - 판에서 120mm 물러난 손 자세에서 정면으로 들어간다. `hang.points`의 길을 거꾸로 따라 빼고 120mm 더 물러난다. 홈의 어깨, 팔꿈치, 손목 조합을 유지한다.
 - 손과 판·후크·옆 공구는 20mm, 이동 중 손가락과 든 공구는 12mm를 띄운다. 후크 바로 앞은 걸기와 같이 옆으로 6mm, 공구와 판은 5mm를 남긴다. 목표 막대와 공구가 맞는지는 `hang.fit`으로 본다.
@@ -41,9 +43,9 @@ from gt_control.hang_run import scene_dir
 
 with closing(Take(settings.load())) as move:
     move.setup("hammer", ["r2c15-16", "r2c17-18"], scene_dir(),
-               hung=[("wrench", ["r2c9-10"])], spot=[(600, 200, 0), (420, 60, -90)])
+               hung=[("wrench", ["r2c9-10"])], spot=[(450, 0, -90), (420, 20, -90)])
     moves = move.check()
     # ok = move.run()   # 실기
 ```
 
-`setup(name, hooks, scene, hung=(), spot=SPOT)`의 후크는 번호나 DB id 목록이다. `check()`는 이동 목록을 돌려주고 고른 자리를 `move.spot`에 둔다. `run()`은 다시 계산하며 홈까지 돌아오면 True, 사람이 그만두면 False, 이상이면 `Stop`이다. 음성 정지는 `VoiceReturn`처럼 `show`, `watch`, `fingers`, `ask`를 덮어쓴다. ROS 연결은 `run()` 안에서 시작한다. DB는 읽거나 쓰지 않는다.
+`setup(name, hooks, scene, hung=(), spot=SPOT)`의 후크는 번호나 DB id 목록이다. `check()`는 이동 목록을 돌려주고 고른 자리를 `move.spot`에 둔다. `run()`은 다시 계산하며 홈까지 돌아오면 True, 사람이 그만두면 False, 이상이면 `Stop`이다. 음성 명령은 `gt_task/tool_task.py`의 `VoiceTake`가 받는다. 취소와 정지는 `Guard`를 `VoiceReturn`과 함께 쓴다. ROS 연결은 `run()` 안에서 시작한다. DB는 읽거나 쓰지 않는다.

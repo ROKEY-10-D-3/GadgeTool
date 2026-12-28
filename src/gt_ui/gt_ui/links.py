@@ -61,7 +61,7 @@ class FakeLink(Link):
 
     def send(self, action, tool):
         self.turn += 1
-        if action == "deliver":
+        if action.startswith("deliver"):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
             self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
