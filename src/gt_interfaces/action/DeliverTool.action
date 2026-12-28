@@ -1,8 +1,17 @@
-# 초안: 공구 하나를 집어서 전달
+# 초안: 공구 하나를 집어서 전달. gt_control이 수행한다
+# 취소하면 공구를 내려놓고 안전한 자세가 된 뒤에 결과를 보낸다. 비상정지가 아니다
 string tool
-geometry_msgs/PointStamped position    # 단위 m, 기준 좌표계는 header.frame_id
+geometry_msgs/PoseStamped grasp    # GetToolPosition의 답을 그대로 넣는다
+float32 width                      # 잡을 곳의 폭 (m)
 ---
 bool success
 string message
+bool holding    # 끝났을 때 아직 공구를 잡고 있는지. 내려놓지 못했으면 true
 ---
-string state    # 현재 단계
+string APPROACH=approach    # 공구로 가는 중
+string GRASP=grasp          # 오므리는 중
+string LIFT=lift            # 들어 올리는 중
+string MOVE=move            # 전달 위치로 가는 중
+string RELEASE=release      # 내려놓는 중
+string state
+bool holding                # 그리퍼 폭으로 확인한 결과. 오므리라고 명령한 것만으로 true가 되지 않는다

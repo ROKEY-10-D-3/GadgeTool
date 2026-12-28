@@ -21,6 +21,11 @@ setup(
     description='전체 실행 launch와 공용 설정',
     license='TODO: License declaration',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'fake_vision = gt_bringup.fakes:vision',
+            'fake_control = gt_bringup.fakes:control',
+            'camera_share = gt_bringup.camera_share:main',
+            'lan_bridge = gt_bringup.lan_bridge:main',
+        ],
     },
 )
