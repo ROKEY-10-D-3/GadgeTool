@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-말로 시켜서 자를 고정하고 놓는다. 듣는 것은 gt_voice, 움직이는 것은 gt_control이 한다.
+말로 시켜서 자를 고정하고 놓는다. 듣는 것은 gt_voice의 listen, 움직이는 것은 gt_control이 한다.
+명령은 voice_command 토픽의 hold와 release로 받는다. 다른 터미널에서 ros2 run gt_voice listen을 먼저 켠다.
 
   ros2 run gt_task ruler_task run      비상정지 버튼을 잡고 사람이 실행한다. y를 한 번 누르면 그 뒤로는 말로 움직인다. (10N)
   ros2 run gt_task ruler_task run 15   누르는 힘을 바꾼다(5~15N).
@@ -16,19 +17,18 @@ from rclpy.logging import get_logger
 
 from gt_control import ruler_hold as rl
 from gt_control import ruler_hover as rh
-from gt_voice import ruler_voice as rv
+from gt_task.voice_ears import TopicEars, wait_hold
+from gt_voice.ruler_voice import COUNT, beep
 
 log = get_logger("ruler_task")
-COUNT = rv.COUNT
 
 
 def run():
     rl.set_force(sys.argv[2:])
-    brain = rv.Brain()
     rh.WAIT = 25.0                                         # 말로 시켰는데 자가 안 보이면 1분이나 기다리지 않는다
 
     class Voice(rl.Hold):
-        TELL = '선을 그으세요.\n다 그었으면 손을 빼고 "하이 가제툴, 놔줘" (또는 Enter): '
+        TELL = '선을 그으세요.\n다 그었으면 손을 빼고 부른 뒤 "놔줘" (또는 Enter): '
         moved = False
 
         def move(self, *a, **k):
@@ -45,9 +45,9 @@ def run():
         def let_go(self):
             got = self.ears.take()
             if got:
-                out = got[0] == "release"
-                log.info(f'  들은 말: "{got[1]}" -> {"놓겠습니다." if out else "계속 누르고 있겠습니다."}')
-                rv.beep(*((1175, 880) if out else (300,)))
+                out = got == "release"
+                log.info(f'  받은 명령: {got} -> {"놓겠습니다." if out else "계속 누르고 있겠습니다."}')
+                beep(*((1175, 880) if out else (300,)))
                 if out:
                     return True
             return super().let_go()
@@ -58,7 +58,7 @@ def run():
             self.make_plan()
             log.info(f"{COUNT}초 뒤 움직입니다. 손을 치워 주세요. (취소 = 영상 창에서 Esc)")
             for _ in range(COUNT):
-                rv.beep(660)
+                beep(660)
                 t0 = time.time()
                 while time.time() - t0 < 1:
                     self.show("STARTING SOON")
@@ -71,7 +71,7 @@ def run():
 
     h = Voice()
     try:
-        h.ears = rv.Ears(brain)
+        h.ears = TopicEars(h.ros.node)
         cv2.namedWindow(rh.WINDOW)
         log.info(f"말로 시키면 로봇이 {rl.PRESS:.0f}N으로 자를 누릅니다. {rl.rt.TOO_MUCH:.0f}N을 넘으면 올라옵니다.")
         log.info("y를 누르면, 그 뒤로는 다시 묻지 않고 말만으로 로봇이 움직입니다. 비상정지 버튼을 늘 손 닿는 곳에 두세요.")
@@ -82,7 +82,7 @@ def run():
             h.show("SAY HI GADGETOOL")
             time.sleep(0.08)
 
-        while rv.wait_hold(h.ears, idle):
+        while wait_hold(h.ears, idle):
             try:
                 h.once()
             except rh.Stop as e:
@@ -90,7 +90,7 @@ def run():
                     raise
                 log.info(f"움직이지 않았습니다: {e}")
                 rh.note(f"움직이지 않음: {e}")
-                rv.beep(300)
+                beep(300)
         log.info("끝냅니다.")
     finally:
         h.close()

@@ -36,6 +36,11 @@ ALIASES = {
     ('드라이버 줘', 'screwdriver'),
     ('톱 줘', 'saw'),
     ('플라이어 줘', 'pliers'),
+    ('망치죠', 'hammer'),     # 마이크 시험에서 실제로 나온 글
+    ('직각자조', 'square'),   # 마이크 시험에서 실제로 나온 글
+    ('쇠자 져', 'ruler'),
+    ('렌치 죠요', 'wrench'),
+    ('톱 가져다죠', 'saw'),
 ])
 def test_전달_명령(text, tool):
     result = parse(text, ALIASES)
@@ -53,6 +58,10 @@ def test_전달_명령(text, tool):
     '망치 치워줘',
     '망치 주지 마',           # 부정
     '망치 안 줘도 돼',
+    '망치 안 죠',
+    '이건 망치죠',            # 달라는 말이 아님
+    '커터칼 좀',              # 마이크 시험에서 실제로 나온 글
+    '조',
     '가위 줘',                # 목록에 없는 공구
     '자 줘',                  # 쇠자로만 부른다
     '줄 줘',                  # 쇠줄로만 부른다
@@ -66,3 +75,36 @@ def test_확실하지_않으면_되묻기(text):
 
 def test_한_별명이_두_공구를_가리키면_되묻기():
     assert parse('집게 줘', {'집게': {'pliers', 'clamp'}}).ask
+
+
+@pytest.mark.parametrize('text, action', [
+    ('자 좀 잡아줘', 'hold'),
+    ('쇠자 꽉 잡아 주세요.', 'hold'),
+    ('이거 고정해줘', 'hold'),
+    ('눌러줘', 'hold'),
+    ('차 좀 잡아줘', 'hold'),   # "자"를 잘못 적은 글
+    ('놔줘', 'release'),
+    ('이제 놔 줘', 'release'),
+    ('나죠', 'release'),        # "놔줘"를 잘못 적은 글
+])
+def test_자_고정과_놓기(text, action):
+    result = parse(text, ALIASES)
+    assert (result.action, result.tool, result.ask) == (action, '', '')
+
+
+@pytest.mark.parametrize('text', [
+    '잡지 마', '아직 놓지 마', '망치 잡아줘', '직각자 잡아줘', '자 잡아줘 하지 마', '자, 시작하자',
+])
+def test_자_명령으로_넘겨짚지_않기(text):
+    assert not parse(text, ALIASES).action
+
+
+@pytest.mark.parametrize('text, unsure', [
+    ('선 그을 거니까 잡고 있어', True),
+    ('쇠자 안 움직이게 해줘', True),
+    ('망치 치워 줘', False),
+    ('커피 줘', False),
+    ('', False),
+])
+def test_자_이야기일_수_있을_때만_더_판단(text, unsure):
+    assert parse(text, ALIASES).unsure is unsure
