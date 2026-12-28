@@ -58,6 +58,8 @@ def test_denied(path):
 
 def test_page():
     page = Path(get("/db").path).read_text()
+    assert '<button id="overview" aria-pressed="true">한눈에' in page
+    assert page.index('id="overview"') < page.index('id="now"')
     assert "지식" in page and "지금 상태" in page and "전체 구조" in page and "/static/db.js" in page
     assert "DB를 쓰지" in get("/db/data")["error"]
 
@@ -109,7 +111,7 @@ def test_script():
 def check_layout(case):
     subprocess.run(["node", "-e", """
         const assert = require("node:assert/strict");
-        const {layout, route, pathData, labelPosition} = require(process.argv[1]);
+        const {overview, layout, route, pathData, labelPosition, along} = require(process.argv[1]);
         const nodes = {}, links = [];
         const add = (id,kind,props={},count) => nodes[id] = {kind,title:id,props,count};
         const link = (src,rel,dst,props={}) => links.push({src,rel,dst,props});
@@ -128,6 +130,7 @@ def check_layout(case):
             }
           }
           const boxes = list.map(n => ({x:n.x,y:n.y,w:n.r,h:n.r}));
+          const labels = [];
           for (const e of result.edges) {
             e.points = route(e,list,mode);
             const path = pathData(e,list,mode);
@@ -150,7 +153,10 @@ def check_layout(case):
               }
             }
             assert(line.length >= 2);
-            if (e.text) {
+            if (mode==="overview") {
+              const label = along(e.points,e.text,labels);
+              assert([label.x,label.y,label.angle,label.size].every(Number.isFinite));
+            } else if (e.text) {
               labelPosition(e.points, e.text.length*14, boxes);
               const a = boxes.at(-1);
               for (const b of boxes.slice(0,-1))
@@ -275,4 +281,74 @@ def test_structure_layout():
         assert(get("Extra") && get("Job").y<get("Tool").y && get("Tool").y<get("Rack").y);
         assert(get("Hole").r>get("Hook").r);
         assert.equal(new Set(edges.map(e=>JSON.stringify(route(e,list)))).size,5);
+    """)
+
+
+def test_overview():
+    check_layout("""
+        const now = {nodes,links};
+        const facts = {}, rules = [];
+        const fact = (kind,title) => {
+          const id = kind+"/"+title;
+          facts[id] = {kind,title,props:{}};
+          return id;
+        };
+        const tools = "망치 커터칼 쇠자 드라이버 몽키 렌치 쇠줄 직각자 톱 플라이어 가위".split(" ");
+        add("Place/table","Place").title="책상";
+        add("Hole/1","Hole");
+        for (const [i,t] of tools.entries()) {
+          const tool = fact("Tool",t), hook = "Hook/"+i;
+          add(tool,"Tool",{name:t}).title=t;
+          if (i<8) {
+            add(hook,"Hook",{no:i+1}).title=(i+1)+"번 후크";
+            link(tool,"HOME",hook);
+            if (i<4) link(tool,"HANGS_ON",hook);
+          }
+          link(tool,"CAN_HANG_ON","Hook/0");
+        }
+        for (const [action,materials,needed] of [
+          ["박기","못","망치"], ["자르기","종이 필름","커터칼 가위"], ["자르기","골판지 폼보드","커터칼"],
+          ["자르기","나무","톱"], ["구부리기","철사","플라이어"], ["다듬기","금속","쇠줄"],
+          ["선 긋기","종이 폼보드 나무","쇠자"], ["직각 재기","나무","직각자"],
+          ...["풀기","조이기"].flatMap(a=>[[a,"볼트 너트","렌치 몽키"],[a,"나사","드라이버"]])
+        ]) for (const m of materials.split(" ")) {
+          const src = fact("Job",m+" "+action);
+          const edge = (rel,dst) => rules.push({src,rel,dst,props:{}});
+          edge("MATERIAL",fact("Material",m));
+          edge("ACTION",fact("Action",action));
+          for (const t of needed.split(" ")) edge("NEEDS","Tool/"+t);
+        }
+        for (const [dst,n] of Object.entries(facts)) if (["Tool","Material"].includes(n.kind))
+          for (let i=0;i<2;i++) rules.push({src:fact("Alias",n.title+i),rel:"REFERS_TO",dst,props:{}});
+        rules.push({...rules[0]});
+        const all = overview({now,knowledge:{nodes:facts,links:rules}});
+        assert.equal(all.links.length,links.length+rules.length-1+8);
+        assert.equal(all.nodes["Tool/망치"].props.name,"망치");
+        assert(!all.nodes["Hole/1"] && !now.nodes["Rack/view"]);
+        for (const id of Object.keys(nodes)) delete nodes[id];
+        Object.assign(nodes,all.nodes);
+        links.splice(0,links.length,...all.links);
+        const first = check("overview");
+        assert.equal(first.nodes.filter(n=>n.kind==="Tool").length,11);
+        assert.equal(first.nodes.filter(n=>n.kind==="Rack").length,1);
+        assert.equal(first.edges.filter(e=>e.rel==="ON").length,8);
+        assert(!first.nodes.some(n=>n.kind==="Alias"));
+        assert(!first.edges.some(e=>e.rel==="CAN_HANG_ON"));
+        const coords = result => result.nodes.map(n=>[n.id,n.x,n.y]);
+        assert.deepEqual(coords(first),coords(layout("overview",all)));
+        const desk = first.get("Place/table");
+        assert(first.nodes.every(n=>n.x<=desk.x));
+        const pins = new Map(first.nodes.map(n=>[n.id,{x:n.x,y:n.y}]));
+        pins.get(desk.id).x+=50;
+        const updated = layout("overview",{nodes,links:links.slice(1)},undefined,pins);
+        for (const n of updated.nodes) assert.deepEqual({x:n.x,y:n.y},pins.get(n.id));
+        const start = performance.now();
+        const full = check("overview",new Set(["CAN_HANG_ON"]));
+        const elapsed = performance.now()-start;
+        assert(elapsed < 1000, elapsed+" ms");
+        assert(full.nodes.length>=100);
+        assert.equal(new Set(full.nodes.map(n=>n.id)).size,full.nodes.length);
+        assert.equal(new Set(full.edges.map(e=>[e.src,e.rel,e.dst].join())).size,full.edges.length);
+        assert(check("overview",new Set(["Alias","Hook"]),undefined,true).edges.every(e=>e.rel!=="ON"));
+        assert(check("overview",new Set(["Alias"])).edges.some(e=>e.rel==="CAN_HANG_ON"));
     """)
