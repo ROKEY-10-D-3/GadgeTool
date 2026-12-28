@@ -3,7 +3,7 @@
 자를 여러 각도와 거리에서 보며 인식이 되는지 시험한다. 자는 책상에 놓아 두고 로봇(카메라)이 움직인다.
 
   ros2 run gt_control ruler_views check    자를 찾아 어떤 자세로 볼지 계산만 한다. 로봇을 움직이지 않는다.
-  ros2 run gt_control ruler_views run      천천히 움직이며 시험한다. 비상정지 버튼을 잡고 사람이 실행한다.
+  ros2 run gt_control ruler_views run      천천히 움직이며 시험한다.
 
 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 그리퍼와 TCP는 바꾸지 않는다.
 사진과 결과는 기록 폴더의 views_날짜_시간/ 에 저장한다.
@@ -180,7 +180,7 @@ def main():
         v.make_plan()
         if cmd == "check":
             return log.info("계산만 했습니다. 로봇은 움직이지 않았습니다.")
-        log.info("이제 로봇이 움직입니다. 자는 그대로 두고, 팔 둘레에서 손을 치우고 비상정지 버튼을 잡으세요.")
+        log.info("이제 로봇이 움직입니다. 자는 그대로 두고, 팔 둘레에서 손을 치우세요.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() != "y":
             return log.info("움직이지 않고 끝냅니다.")
         v.run()

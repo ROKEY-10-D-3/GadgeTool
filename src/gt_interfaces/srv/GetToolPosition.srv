@@ -1,6 +1,11 @@
-# 초안: 공구 이름으로 3차원 위치 조회
+# 초안: 공구 이름으로 잡을 위치와 방향, 폭 조회. gt_vision이 답한다
 string tool
+float32 ratio    # 머리 끝에서 전체 길이의 몇 배 되는 곳을 잡을지(0~1). 0이면 gt_vision이 정한다
 ---
 bool success
-string message
-geometry_msgs/PointStamped position    # 단위 m, 기준 좌표계는 header.frame_id
+string message    # 실패한 이유
+# 잡을 점과 방향. 카메라가 찍은 시각과 좌표계는 header에 있다.
+# z축은 책상으로 내려가는 방향, x축은 손가락이 오므라드는 방향이다. x축은 앞뒤가 바뀌어도 같은 뜻이다
+geometry_msgs/PoseStamped grasp
+float32 width     # 잡을 곳의 폭 (m)
+float32 ratio     # 실제로 고른 비율. 집기에 성공하면 DB에 남긴다

@@ -29,6 +29,10 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
+터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에, 바닥에 누운 공구를 집는 `tool_pick`은 [집기 문서](docs/tool_pick.md)에 있습니다.
+
+책상과 걸이판의 위치, 걸이판 구멍 400개의 로봇 좌표는 [작업장 맵](docs/scene/README.md)에 있습니다.
+
 ## 기획 문서
 
 | 문서 | 내용 |
@@ -41,6 +45,7 @@ source install/setup.bash
 ## 협업
 
 - `main`에 직접 push하지 않고 브랜치에서 PR로 합칩니다.
+- 브랜치를 불필요하게 만들지 않습니다. 한 사람이 한 브랜치에서 이어서 작업하고, 작은 기능이나 수정마다 새로 만들지 않습니다. 합친 브랜치는 지웁니다.
 - 패키지 이름은 `gt_`로 시작합니다. (예: `gt_vision`)
 - 커밋 형식: `feat(vision): 공구 인식 추가`
 - 패키지 간 인터페이스(msg·srv·action, 좌표계, 단위)는 팀에 알리고 바꿉니다.

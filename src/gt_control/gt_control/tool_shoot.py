@@ -4,7 +4,7 @@
 
   ros2 run gt_control tool_shoot plan 12     몇 바퀴를 어떻게 찍을지 보여 준다. 로봇과 카메라가 없어도 된다.
   ros2 run gt_control tool_shoot check       연결, 책상 높이, 찍을 자세를 확인한다. 로봇은 움직이지 않는다.
-  ros2 run gt_control tool_shoot run 12      공구 12개를 찍는다. 비상정지 버튼을 잡고 사람이 실행한다.
+  ros2 run gt_control tool_shoot run 12      공구 12개를 찍는다.
 
 SSH로 실행하면 영상 창 대신 브라우저에서 볼 주소를 알려 준다(--web을 붙이면 노트북에서도 그렇게 한다).
 개수를 빼면 물어본다. 찍다가 꺼지면 run을 다시 실행해 이어서 찍는다.
@@ -712,7 +712,7 @@ def main():
                 raise Stop("멈추기 전과 계획이 달라 이어 찍을 수 없습니다. 다시 실행해서 n을 고르세요.")
         else:
             home = s.plan_home()
-        log.info("이제부터 로봇이 움직입니다. 팔 둘레를 비우고 비상정지 버튼을 잡으세요.")
+        log.info("이제부터 로봇이 움직입니다. 팔 둘레를 비우세요.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() not in ("y", "ㅛ"):
             return log.info("움직이지 않고 끝냅니다.")
         if old:

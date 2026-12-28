@@ -14,15 +14,29 @@ FILLER_WORDS = {
     '빨리', '지금', '여기', '이제',
 }
 
+# 자 고정과 놓기. 띄어쓰기와 문장부호를 뺀 문장 전체가 맞아야 한다. "차, 짜, 좌, 쟈"는 "자"를 잘못 적은 것이다
+_PLEASE = '(?:줘|조|죠|져|주세)요?'
+HOLD = re.compile(
+    '(?:이제)?(?:(?:이|그)?(?:쇠자|[자차짜좌쟈])|이거|그거|이것)?(?:좀|즘|를|을)*(?:꽉|꼭|잘|단단히)?(?:좀)?'
+    f'(?:잡아|고정(?:좀)?해|고정시켜|눌러){_PLEASE}')
+RELEASE = re.compile(f'(?:이제|그만|자)*(?:(?:놔|나|놓아|노아|놰){_PLEASE}|놔|놓아)')
+
 
 class Result(NamedTuple):
     action: str = ''
     tool: str = ''
     ask: str = ''  # 비어 있지 않으면 명령 대신 되물을 말
+    unsure: bool = False  # 자를 고정하거나 놓으라는 말일 수도 있어 더 판단해 볼 만함
 
 
 def parse(text, aliases):
-    """aliases는 {별명: 공구 이름 집합}. 지금은 공구 전달(deliver)만 해석한다."""
+    """aliases는 {별명: 공구 이름 집합}. 공구 전달(deliver), 자 고정(hold), 놓기(release)를 해석한다."""
+    whole = re.sub(r'[\W_]', '', text)
+    if HOLD.fullmatch(whole):
+        return Result(action='hold')
+    if RELEASE.fullmatch(whole):
+        return Result(action='release')
+
     found = []
 
     def take(match):
@@ -36,7 +50,8 @@ def parse(text, aliases):
         pattern = '|'.join(r'\s*'.join(map(re.escape, name)) for name in names)
         rest = re.sub(pattern, take, rest)
 
-    words = rest.split()
+    # 음성 인식이 "줘"를 "조, 죠, 져"로 자주 잘못 적는다
+    words = [re.sub(r'[조죠져](요?)$', r'줘\1', word) for word in rest.split()]
     wants = any(word in DELIVER_WORDS for word in words)
     unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS]
     tools = set().union(*(aliases[name] for name in found))
@@ -44,7 +59,10 @@ def parse(text, aliases):
     if len(tools) > 1:
         return Result(ask=f'{", ".join(dict.fromkeys(found))} 중 어느 것을 드릴까요?')
     if not tools:
-        return Result(ask='어떤 공구를 드릴까요?' if wants else '잘 못 알아들었어요. 다시 말해 주세요.')
+        if wants:
+            return Result(ask='어떤 공구를 드릴까요?')
+        return Result(ask='잘 못 알아들었어요. 다시 말해 주세요.', unsure=bool(whole))
     if not wants or unknown:
-        return Result(ask=f'{found[0]}, 가져다드릴까요? "{found[0]} 줘"라고 말해 주세요.')
+        return Result(ask=f'{found[0]}, 가져다드릴까요? "{found[0]} 줘"라고 말해 주세요.',
+                      unsure=not wants and tools == {'ruler'})
     return Result(action='deliver', tool=tools.pop())

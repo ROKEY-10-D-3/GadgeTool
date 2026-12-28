@@ -2,7 +2,7 @@
 """
 자를 누른 채 사람이 자와 종이를 밀어 보고, 옆으로 얼마나 버티는지 잰다.
 
-  ros2 run gt_control ruler_shake run      비상정지 버튼을 잡고 사람이 실행한다. (10N)
+  ros2 run gt_control ruler_shake run      자를 누르고 흔들림을 시험한다. (10N)
   ros2 run gt_control ruler_shake run 15   15N으로 누른다.
 
 세 가지를 차례로 한다. 하나가 끝날 때마다 터미널에서 Enter. 마지막 Enter에 놓고 처음 위치로 돌아간다.

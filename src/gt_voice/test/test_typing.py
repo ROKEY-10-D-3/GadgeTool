@@ -1,0 +1,42 @@
+from types import SimpleNamespace
+
+import numpy as np
+
+from gt_voice.listen_node import ListenNode
+from gt_voice.utterance import FRAME
+
+LOUD = np.full(FRAME, 3000, dtype=np.int16)
+
+
+class Keys:
+    """프레임마다 하나씩 나오는 키보드 입력"""
+
+    def __init__(self, *inputs, muted=False):
+        self._inputs, self.muted = list(inputs), muted
+
+    def read(self):
+        return self._inputs.pop(0) if self._inputs else None
+
+
+def listen(keys, wake=None, monkeypatch=None):
+    monkeypatch.setattr('gt_voice.listen_node.rclpy.ok', lambda: True)
+    node = SimpleNamespace(
+        _button=keys, _wake=wake, _notify=lambda *a: None,
+        get_logger=lambda: SimpleNamespace(info=lambda text: None))
+    return ListenNode.listen_once(node, lambda: LOUD)
+
+
+def test_대기_중에_친_글(monkeypatch):
+    assert listen(Keys(None, '망치 줘'), monkeypatch=monkeypatch) == '망치 줘'
+
+
+def test_녹음_중에_친_글이_먼저다(monkeypatch):
+    assert listen(Keys('', None, None, '놔줘'), monkeypatch=monkeypatch) == '놔줘'
+
+
+def test_마이크를_끄면_시동어와_버튼을_무시(monkeypatch):
+    def fail(*_):
+        raise AssertionError('마이크를 껐는데 들었음')
+    wake = SimpleNamespace(phrase='', score=None, reset=lambda: None, feed=fail)
+    keys = Keys(None, '', None, '자 잡아줘', muted=True)
+    assert listen(keys, wake, monkeypatch) == '자 잡아줘'

@@ -3,7 +3,7 @@
 쇠자를 두 손가락 끝으로 10N 정도로 눌러 고정한다. 사람은 그동안 선을 긋는다.
 
   ros2 run gt_control ruler_hold check    계산만 한다. 로봇을 움직이지 않는다.
-  ros2 run gt_control ruler_hold run      비상정지 버튼을 잡고 사람이 실행한다. y를 한 번 누르면 누를 때까지 묻지 않고 간다.
+  ros2 run gt_control ruler_hold run      y를 한 번 누르면 누를 때까지 묻지 않고 간다.
   ros2 run gt_control ruler_hold run 15   누르는 힘을 바꾼다(5~15N, 안 쓰면 10N). 멈추는 한계는 그 힘 + 5N이다.
 
 누르고 있을 때 터미널에서 Enter(또는 영상 창에서 Esc) = 놓고 처음 위치로 돌아간다.
@@ -215,7 +215,7 @@ def main(kind=Hold, text=__doc__):
         log.info(f"  6. {PRESS:.0f}N으로 누르고 유지합니다. 닿은 곳보다 {DEEPEST:.0f}mm 넘게는 내려가지 않고, {rt.TOO_MUCH:.0f}N을 넘으면 올라옵니다.")
         if cmd == "check":
             return log.info("계산만 했습니다. 로봇은 움직이지 않았습니다.")
-        log.info("y를 누르면 자를 누를 때까지 다시 묻지 않습니다. 자와 팔 둘레에서 손을 치우고 비상정지 버튼을 잡으세요.")
+        log.info("y를 누르면 자를 누를 때까지 다시 묻지 않습니다. 자와 팔 둘레에서 손을 치우세요.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() != "y":
             return log.info("움직이지 않고 끝냅니다.")
         h.go()
