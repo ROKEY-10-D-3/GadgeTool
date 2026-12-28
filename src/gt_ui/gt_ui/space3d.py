@@ -133,7 +133,7 @@ def sources(mode, clean, saved, camera, growing):
     elif mode == "remote":
         live = "수신 없음 · 로봇 노트북에서 ros2 run gt_bringup cloud_share를 켜세요"
     else:
-        live = "실시간 맵은 유선랜의 remote 화면에서 받습니다"
+        live = "수신 없음 · 다른 터미널에서 GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share를 켜세요"
     return {"clean": "깔끔하게 · 등록한 작업장" if clean else "작업장 면이 없음",
             "scan": "실제 스캔 · 저장해 둔 작업장 맵" if saved else "저장한 맵이 없음", "live": live}
 

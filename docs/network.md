@@ -9,37 +9,54 @@
 
 **SSH도 유선 주소로 접속한다:** `ssh 계정@192.168.1.32`
 
-## 무엇을 어디서 돌리나
+## 한 대로 쓸 때(시연 기본)
 
-| 로봇 노트북 | 다른 노트북 |
-|---|---|
-| 드라이버, 카메라, `gt_vision`, `gt_control`, `gt_task`, `lan_bridge`, `camera_share` | `gt_voice`(마이크), 화면, 개발 |
+로봇 노트북에서 터미널을 나눠 쓴다. 각 터미널에서 먼저 `source env.bash`를 한다. `lan_bridge`와 `camera_share`는 필요 없다.
 
-- **카메라 원본은 랜으로 보내지 않는다.** 1280x720, 30fps의 컬러와 깊이를 합치면 약 1,100Mbps인데 유선의 실제 속도는 738Mbps였다.
-- **드라이버는 로봇 노트북 안(`lo`)에만 둔다.** 랜에 열면 아무 노트북에서나 로봇을 움직일 수 있다.
-- 그래서 `lan_bridge`와 `camera_share`가 아래 토픽만 옮긴다. 늘릴 때는 팀에 알린다.
+1. 드라이버와 카메라를 켜고 [인식 노드](tool_model.md#화면에-인식한-공구-보내기)를 켠다.
+2. 실시간 3D를 보려면 `GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share`를 켠다. 유선랜 주소를 찾지 않고 안쪽만 쓴다.
+3. `bin/gt-ui --robot real`로 화면과 음성을 켠다. 화면은 카메라 원본과 직접 읽은 로봇 자세를 쓴다.
+4. 작업에 맞춰 `tool_task`와 `ruler_task` 중 하나만 켠다. [화면 문서](ui.md)를 참고한다.
 
-| 토픽 | 방향 |
-|---|---|
-| `voice_command` | 다른 노트북 → 로봇 노트북 |
-| `task_state` (`std_msgs/String`) | 로봇 노트북 → 다른 노트북 |
-| `camera_view/compressed` (JPEG) | 로봇 노트북 → 다른 노트북 |
+## 두 대로 나눌 때
 
-## 실행
+음성과 화면만 다른 노트북으로 옮긴다. **두 노트북의 DB 설정은 같은 Neo4j 한 곳으로 맞춘다.** 서로 다른 DB를 쓰면 화면의 공구 자리와 작업 노드가 읽은 자리가 다를 수 있다.
 
-```bash
-# 로봇 노트북
-source env.bash
-ros2 run gt_bringup lan_bridge
+1. 로봇 노트북에서 위와 같이 드라이버, 카메라, 인식 노드를 켠다.
+2. 로봇 노트북에서 아래 명령을 터미널마다 하나씩 켠다. 각 터미널에서 먼저 `source env.bash`를 한다.
 
-# 다른 노트북. env.bash 대신 lan.bash
-source lan.bash
-ros2 topic echo /task_state
-```
+   ```bash
+   ros2 run gt_bringup lan_bridge
+   ros2 run gt_bringup camera_share
+   ros2 run gt_bringup cloud_share    # 실시간 3D를 볼 때. GT_CLOUD_LOCAL은 끈다
+   ```
+
+3. 다른 노트북에서 `source lan.bash`를 하고 `bin/gt-ui --robot remote`를 켠다. 마이크는 한 곳에서만 쓴다.
+4. 로봇 노트북에서 작업 노드 하나를 켠다.
 
 로봇 노트북 안은 도메인 70, 유선랜은 71을 쓴다. 로봇 노트북의 유선 주소가 바뀌면 `GT_ROBOT_HOST`에 새 주소를 넣고 `lan.bash`를 다시 source한다.
 
 **랜으로 온 음성 명령으로도 로봇이 움직일 수 있다.** 로봇을 쓸 때만 `lan_bridge`를 켠다. 음성 정지는 통신이 끊기면 전달되지 않으므로 비상정지를 대신하지 않는다.
+
+## 토픽과 전송 방식
+
+방향은 두 대로 나눴을 때 기준이다. 드라이버와 카메라 원본은 로봇 노트북 안(`lo`)에만 둔다. 1280x720, 30fps의 컬러와 깊이를 합치면 약 1,100Mbps인데 유선의 실제 속도는 738Mbps였다.
+
+| 토픽 | 메시지 형 | 방향 | QoS |
+|---|---|---|---|
+| `voice_command` | `gt_interfaces/msg/VoiceCommand` | 다른 노트북 → 로봇 | RELIABLE, KEEP_LAST 10 |
+| `task_state` | `std_msgs/msg/String` | 로봇 → 다른 노트북 | RELIABLE, KEEP_LAST 10 |
+| `tools_seen` | `std_msgs/msg/String` (JSON) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `camera_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `scan/live` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
+| `scan/map` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | RELIABLE, KEEP_LAST 1 |
+| `scan/robot` | `visualization_msgs/msg/MarkerArray` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
+
+- 모두 VOLATILE이다. 늦게 켠 작업 노드가 옛 명령을 받아 움직이지 않도록 TRANSIENT_LOCAL을 쓰지 않는다.
+- `lan_bridge`는 앞의 세 토픽만 옮긴다. 랜에서 로봇으로 받는 것은 `voice_command` 하나다. `tools_seen`은 인식 쪽에서 따로 보내야 한다.
+- `scan/map`은 한 번에 최대 2.4MB다. 조각 하나를 잃어도 지도 한 장을 버리게 되어 재전송하는 RELIABLE을 쓴다.
+- 옛 화면과 RViz 설정(RELIABLE)은 새 `scan/live`, `scan/robot`(BEST_EFFORT)을 받지 못한다. 새 화면은 옛 RELIABLE 발행도 받는다. 옛 브리지는 `tools_seen`을 옮기지 않는다.
+- 한 대로 쓰는 길은 2026-12-28에 저장한 스캔을 토픽으로 흘려 화면 쪽까지 오는 것을 확인했다. 실제 카메라, 두 도메인 동시 전송, 모두 켰을 때의 부하는 확인하지 않았다.
 
 ## 카메라 화면 보기
 
