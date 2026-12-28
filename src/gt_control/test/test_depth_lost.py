@@ -16,7 +16,7 @@ def bgr(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", [ts.Shoot, rh.Hover])
-@pytest.mark.parametrize("case", ["이동 중 끊김", "두 장 뒤 회복", "출발 전 끊김", "오래된 깊이", "검사 안 함"])
+@pytest.mark.parametrize("case", ["이동 중 끊김", "두 장 뒤 회복", "출발 전 회복", "Esc", "출발 전 끊김", "오래된 깊이", "검사 안 함"])
 def test_이동_중_깊이(monkeypatch, bgr, kind, case):
     h = kind.__new__(kind)
     now = 10.0
@@ -39,22 +39,34 @@ def test_이동_중_깊이(monkeypatch, bgr, kind, case):
         nonlocal now
         if not start.called:
             assert case != "검사 안 함"
+            if case in ("출발 전 회복", "Esc", "출발 전 끊김", "오래된 깊이"):
+                now += 0.0625
+                if now == 10.0625 and case != "오래된 깊이":
+                    return now, bgr, None
             return now - (case == "오래된 깊이"), bgr, None if case == "출발 전 끊김" else dep
+        if case == "출발 전 회복":
+            assert now >= 10.125
         now += 0.0625
-        return now, bgr, dep if case == "두 장 뒤 회복" and now > 10.125 else None
+        return now, bgr, dep if case == "출발 전 회복" or (case == "두 장 뒤 회복" and now > 10.125) else None
 
     h.ros = SimpleNamespace(frame=frame)
-    if case in ("두 장 뒤 회복", "검사 안 함"):
+    if case == "Esc":
+        monkeypatch.setattr(rh.cv2, "waitKey", Mock(side_effect=[-1, 27]))
+        with pytest.raises(Stop, match="Esc"):
+            move(goal, note)
+        start.assert_not_called()
+        h.robot.stop.assert_called_once()
+    elif case in ("두 장 뒤 회복", "출발 전 회복", "검사 안 함"):
         move(goal, note)
         start.assert_called_once()
         h.robot.stop.assert_not_called()
-        assert h.hand.called == (case == "두 장 뒤 회복")
+        assert h.hand.called == (case != "검사 안 함")
     else:
         with pytest.raises(Stop, match="깊이 영상") as error:
             move(goal, note)
         assert type(error.value) is Stop
         assert start.called == (case == "이동 중 끊김")
-        assert now == (10.25 if start.called else 10)
+        assert now == 10.25
         h.robot.stop.assert_called_once()
 
 

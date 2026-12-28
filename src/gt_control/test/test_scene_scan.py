@@ -135,7 +135,7 @@ def test_본_적_없는_곳으로는_손을_보내지_않음():
     assert not s.clear(sp.between(ss.HOME, np.array(ss.HOME, float) + [60, 0, 0, 0, 0, 0]))
 
 
-@pytest.mark.parametrize("case", ["이동 중 끊김", "두 장 뒤 회복", "출발 전 끊김", "오래된 깊이", "검사 안 함"])
+@pytest.mark.parametrize("case", ["이동 중 끊김", "두 장 뒤 회복", "출발 전 회복", "출발 전 끊김", "오래된 깊이", "검사 안 함"])
 def test_이동할_때_깊이_영상(monkeypatch, case):
     s = ss.Scan.__new__(ss.Scan)
     s.robot = Mock(push=lambda: np.zeros(3), busy=lambda: False)
@@ -151,22 +151,28 @@ def test_이동할_때_깊이_영상(monkeypatch, case):
     def frame():
         nonlocal now
         if not start.called:
+            if case in ("출발 전 회복", "출발 전 끊김", "오래된 깊이"):
+                now += 0.0625
+                if case == "출발 전 회복" and now == 10.0625:
+                    return now, bgr, None
             if case == "오래된 깊이":
                 return now - 1, bgr, dep
             return now, bgr, None if case in ("출발 전 끊김", "검사 안 함") else dep
+        if case == "출발 전 회복":
+            assert now >= 10.125
         now += 0.05
-        return now, bgr, dep if case == "두 장 뒤 회복" and now > 10.12 else None
+        return now, bgr, dep if case == "출발 전 회복" or (case == "두 장 뒤 회복" and now > 10.12) else None
 
     s.ros = SimpleNamespace(frame=frame)
 
     def move():
         s.watch(start, lambda: (float(now < 10.5), 0), 5, "이동")
 
-    if case in ("두 장 뒤 회복", "검사 안 함"):
+    if case in ("두 장 뒤 회복", "출발 전 회복", "검사 안 함"):
         move()
         start.assert_called_once()
         s.robot.stop.assert_not_called()
-        assert s.blocked.called == (case == "두 장 뒤 회복")
+        assert s.blocked.called == (case != "검사 안 함")
     else:
         with pytest.raises(Stop, match="깊이 영상") as error:
             move()
@@ -177,6 +183,7 @@ def test_이동할_때_깊이_영상(monkeypatch, case):
             assert 10.2 <= now <= 10.31
         else:
             start.assert_not_called()
+            assert now == 10.25
 
 
 def test_가는_길에_손이_들어오면_알아챔():

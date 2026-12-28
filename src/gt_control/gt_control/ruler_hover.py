@@ -61,6 +61,35 @@ def check_depth(t, dep, now, last=None):
     return last
 
 
+def wait_depth(rig, clock):
+    """출발 전에 컬러와 깊이가 맞는 한 장을 기다린다."""
+    end = clock() + DEPTH_LIMIT
+    check_stop = getattr(rig, "check_stop", None)
+    web = getattr(rig, "web", None)
+    cancel = getattr(rig, "cancel", None)
+    while clock() < end:
+        t, _, dep = rig.ros.frame()
+        if web:
+            if rig.blind():
+                raise Stop(rig.what)
+        elif cv2.waitKey(1) & 0xFF == 27:
+            raise Stop("Esc를 눌러 멈췄습니다.")
+        if check_stop:
+            check_stop()
+        now = clock()
+        if now >= end:
+            break
+        if dep is not None and now - t < DEPTH_LIMIT:
+            return t
+        if web:
+            delay = min(0.005, end - now)
+            if cancel is None:
+                time.sleep(delay)
+            elif cancel.wait(delay):
+                check_stop()
+    raise Stop("깊이 영상이 끊겼습니다. USB 선과 realsense 터미널을 확인하세요.")
+
+
 class Eyes:
     """컨테이너에서 자 인식을 켜고 결과를 받는다."""
 
@@ -285,8 +314,7 @@ class Hover(ac.Rig):
     def move(self, pose, note):
         if note.startswith("MOVING"):
             try:
-                t, _, dep = self.ros.frame()
-                self.last_depth = check_depth(t, dep, time.monotonic())
+                self.last_depth = wait_depth(self, time.monotonic)
             except BaseException:
                 self.robot.stop()
                 raise

@@ -29,7 +29,7 @@ from scipy.spatial.transform import Rotation
 from gt_control import settings
 from gt_control.auto_calib import follow_line, forward, mat_to_pose
 from gt_control.robot import OK_STATES, STATE_NAMES, Robot, Ros, Stop, pose_to_mat, tilt_deg
-from gt_control.ruler_hover import check_depth, start
+from gt_control.ruler_hover import check_depth, start, wait_depth
 
 warnings.filterwarnings("ignore", message="Gimbal lock")
 log = get_logger("tool_shoot")
@@ -484,8 +484,7 @@ class Shoot:
         t0 = moved = time.monotonic()
         try:
             if note.startswith("이동") and type(self).show is Shoot.show:  # Scan은 지나갈 길에 따라 따로 검사한다
-                t, _, dep = self.ros.frame()
-                self.last_depth = check_depth(t, dep, time.monotonic())
+                self.last_depth = wait_depth(self, time.monotonic)
             start()
             while True:
                 self.show(note)
