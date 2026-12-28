@@ -168,3 +168,20 @@ def test_찾은_뒤_옮기면_다시_찾음():
     f.look = look
     f.run(1)
     assert f.log == [] and sum("그대로" in c for c in count) == 1
+
+
+def test_팔의_케이블이_가까이_보여도_멀어지는_길은_감():
+    from gt_control.space import MARGIN, Space, between
+    from gt_control.tool_shoot import HOME
+    s = Space(11.6, HOME)
+    s.free[:] = True
+    s.solid[:] = s.centers[..., 2] < 11.6
+    start = np.array(tp.look_pose(), float)
+    away, closer = start + [12, 0, 0, 0, 0, 0], start + [-12, 0, 0, 0, 0, 0]
+    near = np.linalg.norm(s.centers - [140, 180, 250], axis=-1) < 25
+    s.solid |= near                                          # 실기에서 케이블이 보인 자리
+    s.refresh()
+    assert 30 < s.room(start)[1] < MARGIN
+    assert not s.clear(between(start, away))
+    s.stand(start)
+    assert s.clear(between(start, away)) and not s.clear(between(start, closer))

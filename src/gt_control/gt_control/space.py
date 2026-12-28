@@ -14,6 +14,7 @@ MARGIN = 45.0                 # 로봇 모양과 물체 사이에 꼭 남길 거
 AROUND = 200.0                # 시작할 때 사람이 비어 있다고 확인해 주는, 로봇 둘레의 거리
 FAR = 1300.0                  # 이보다 먼 깊이는 쓰지 않는다
 NEAR = 280.0                  # D435i가 이보다 가까운 거리는 재지 못한다
+CABLE = 30.0                  # 팔에 달린 케이블이 물체로 보일 때, 팔의 여유를 줄여도 되는 한계
 HITS = 3                      # 한 장에서 점이 이만큼 모이면 물체로 본다
 
 # 로봇을 감싸는 캡슐: 관절 번호, 두 끝점(관절 좌표), 반지름.
@@ -82,7 +83,7 @@ def between(a, b, step=2.0):
 class Space:
     def __init__(self, table, start):
         """table: 책상 면의 높이. start: 지금 관절각. 이 둘레 AROUND는 사람이 비었다고 확인한 것으로 본다."""
-        self.table = table
+        self.table, self.arm_margin = table, MARGIN
         shape = np.round((HIGH - LOW) / CELL).astype(int)
         self.free, self.solid = np.zeros(shape, bool), np.zeros(shape, bool)
         self.centers = np.stack(np.meshgrid(*[LOW[k] + CELL * (np.arange(shape[k]) + 0.5) for k in range(3)], indexing="ij"), -1)
@@ -141,9 +142,22 @@ class Space:
             out.append(float((d - r).min()))
         return out
 
+    def stand(self, q):
+        """지금 서 있는 자리를 알려 준다. (손, 팔)의 여유를 돌려준다.
+
+        팔에 달린 케이블이 물체로 보이면 서 있는 자리의 팔 여유가 이미 MARGIN보다 작을 수 있다.
+        그때는 지금보다 더 가까워지지 않는 길을 허락한다. 손의 기준은 바꾸지 않는다."""
+        hand, arm = self.room(q)
+        self.arm_margin = min(MARGIN, max(CABLE, arm - 1))
+        return hand, arm
+
     def clear(self, path):
         """길 전체에서 여유가 남는지"""
-        return all(min(self.room(q)) > MARGIN and own_gap(q) > MARGIN for q in path)
+        for q in path:
+            hand, arm = self.room(q)
+            if hand <= MARGIN or arm <= self.arm_margin or own_gap(q) <= MARGIN:
+                return False
+        return True
 
 
 def own_gap(q):

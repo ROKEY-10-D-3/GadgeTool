@@ -28,7 +28,7 @@ from gt_control.auto_calib import forward, joints_for
 from gt_control.cloud_view import save_ply
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
-from gt_control.space import AROUND, MARGIN, NEAR, TOOL_BALLS, Space, between, body, inside
+from gt_control.space import AROUND, CABLE, MARGIN, NEAR, Space, TOOL_BALLS, between, body, inside
 from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 
 log = get_logger("scene_scan")
@@ -371,8 +371,9 @@ class Scan(Shoot):
             self.planner.todo = [v for v in self.planner.todo if v[0] in self.only]
         self.shots = [self.look("첫 화면 확인")]
         self.space.add(self.shots[0][1], self.K, self.camera(self.shots[0][2]), self.shots[0][2])
-        room = min(self.space.room(self.q_now))
-        if room < MARGIN:
+        hand, arm = self.space.stand(self.q_now)
+        room = min(hand, arm)
+        if hand < MARGIN or arm < CABLE:
             raise Stop(f"지금 자리는 둘레에 여유가 {room:.0f}mm뿐입니다. 직접교시로 책상 가운데 위로 옮긴 뒤 다시 실행하세요.")
         back = between(self.q_now, HOME)
         if not self.space.clear(back):

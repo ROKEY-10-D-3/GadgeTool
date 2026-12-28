@@ -154,6 +154,7 @@ class Pick(Scan):
         self.space = Space(self.table, first[2])
         for d, j in ((first[1], first[2]), (dep, q)):
             self.space.add(d, self.K, self.camera(j), j)
+        self.space.stand(q)
         self.path = None
         ways = candidates(*g.point, g.close_deg, self.table, q, (0,), z - TIP - self.table, ABOVE)
         for _, name, above, _, why in ways:
