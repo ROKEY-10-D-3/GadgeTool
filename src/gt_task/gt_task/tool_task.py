@@ -204,12 +204,8 @@ class ToolTask:
             return
         if self.job and not self.job.done():
             if action in ("stop", "cancel"):
-                self.cancel.set()
                 log.info(f"{action} 명령을 받았습니다.")
-                with self.lock:
-                    if self.move and not (self.halter and self.halter.is_alive()):
-                        self.halter = threading.Thread(target=self.move.halt, daemon=True)
-                        self.halter.start()
+                self.halt()
             else:
                 log.warning(f"다른 작업 중이라 {action} 명령을 받지 않았습니다.")
         elif action != "return" and action not in SPOTS:
@@ -220,6 +216,13 @@ class ToolTask:
             self.cancel.clear()
             self.halter = None
             self.job = self.pool.submit(self.work, action, msg.tool)
+
+    def halt(self):
+        self.cancel.set()
+        with self.lock:
+            if self.move and not (self.halter and self.halter.is_alive()):
+                self.halter = threading.Thread(target=self.move.halt, daemon=True)
+                self.halter.start()
 
     def drop(self, places, tool, ids, where):
         """공구를 쥐었거나 후크 사이에서 실패했다. 사람이 풀 때까지 새 명령을 받지 않는다."""
@@ -287,10 +290,7 @@ class ToolTask:
             log.error(f"{tool} {'빼기' if spot else '반납'} 오류: {error!r}")
 
     def close(self):
-        self.cancel.set()
-        move = self.move
-        if move and not self.halter:
-            self.halt(move)
+        self.halt()
         self.pool.shutdown()
 
 

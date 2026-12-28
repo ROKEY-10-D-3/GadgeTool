@@ -450,3 +450,18 @@ def test_벌렸는데도_잡음_신호가_있으면_쥔_것으로_봄(task, grip
     task.send("return")
     task.job.result(3)
     assert task.stuck
+
+
+def test_이동_중에_노드를_끄면_정지하고_끝남(task):
+    move, started, stopped = task.take, threading.Event(), threading.Event()
+    move.robot.halt.side_effect = stopped.set
+
+    def start():
+        started.set()
+        assert stopped.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.close()
+    assert stopped.is_set() and task.job.done()
+    move.close.assert_called_once()
