@@ -1,0 +1,17 @@
+{
+ "hooks": [
+  {"row": 2, "cols": [3, 4], "type": "bent"},
+  {"row": 2, "cols": [5, 6], "type": "bent"},
+  {"row": 2, "cols": [8, 9], "type": "bent"},
+  {"row": 2, "cols": [10, 11], "type": "bent"},
+  {"row": 2, "cols": [13, 14], "type": "bent"},
+  {"row": 2, "cols": [15, 16], "type": "bent"},
+  {"row": 11, "cols": [5, 6], "type": "bent"},
+  {"row": 11, "cols": [13, 14], "type": "bent"}
+ ],
+ "tools": {
+  "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0},
+  "wrench_small": {"way": "hole", "hole": 18.8, "thick": 7.0, "grip": 62.0, "width": 13.0},
+  "hammer": {"way": "head", "neck": 17.0, "left": 37.0, "right": 33.0, "thick": 25.0, "grip": 70.0, "width": 17.0}
+ }
+}
