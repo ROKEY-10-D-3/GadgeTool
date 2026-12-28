@@ -1,11 +1,12 @@
 """걸이판 전체에 관한 말과 대답. DB는 쓰지 않는다."""
 import time
+from pathlib import Path
 
 import pytest
 from gt_task import rack_words as r
 from gt_task.places import EMPTY, FULL, UNKNOWN, Board
 
-BOARD = Board()
+BOARD = Board(Path(__file__).resolve().parents[2] / "gt_control/test/scene")
 A, B, C = BOARD.order
 ALIASES = {"망치": {"hammer"}, "커터칼": {"cutter"}, "칼": {"cutter"}}
 
@@ -91,3 +92,21 @@ def test_저장한_뒤_생긴_것도_알림():
     assert "모르는 물건" in r.tidy_words(state, r.tidy(state, BOARD, {}))[0]
     state = rack((FULL, ["wrench"]), (EMPTY, []), (EMPTY, []), homes={"hammer": [B, C]})
     assert [s["tool"] for s in r.tidy(state, BOARD, {})] == ["wrench"]
+
+
+@pytest.mark.parametrize("text, want", [
+    ("망치 2, 3번에 걸려 있어", ("hung", ("hammer", [2, 3]))),
+    ("망치는 2번하고 3번에 걸려 있어요", ("hung", ("hammer", [2, 3]))),
+    ("망치는 책상에 있어", ("lies", "hammer")), ("3번 비었어", ("empty", 3)),
+    ("커터칼이 망치 앞에 있어", ("front", ("cutter", "hammer"))), ("칼 치웠어", ("gone", "cutter")),
+    ("3번에 뭐 있어", ("look", [3])), ("망치 2번에 걸려 있어?", ("where", "hammer")),
+    ("망치 3번에 걸려 있을걸", None), ("망치 치워 줘", None), ("망치 2번에 걸어 놔", None),
+    ("칼이 다른 망치 앞에 있어", None), ("망치 치웠어 아니야", None)])
+def test_알려_주는_말(text, want):
+    assert r.understand(text, ALIASES, {1, 2, 3}) == want
+
+
+def test_모르는_공구나_번호를_추측하지_않음():
+    assert r.understand("칼 치웠어", {"칼": {"saw", "cutter"}}, {1}) is None
+    for text in ("7번 비었어", "망치 7번에 걸려 있어", "망치가 망치 앞에 있어"):
+        assert r.understand(text, ALIASES, {1})[0] == "ask"
