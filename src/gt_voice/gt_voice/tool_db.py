@@ -18,8 +18,8 @@ class ToolDB:
         self._url = url + '/db/neo4j/tx/commit'
         self._headers = {'Authorization': f'Basic {token}', 'Content-Type': 'application/json'}
 
-    def _query(self, statement):
-        body = json.dumps({'statements': [{'statement': statement}]}).encode()
+    def _query(self, statement, **parameters):
+        body = json.dumps({'statements': [{'statement': statement, 'parameters': parameters}]}).encode()
         request = urllib.request.Request(self._url, body, self._headers)
         try:
             with urllib.request.urlopen(request, timeout=3.0) as response:
@@ -35,3 +35,44 @@ class ToolDB:
         rows = self._query(
             'MATCH (a:Alias)-[:REFERS_TO]->(t:Tool) RETURN a.text, collect(t.name)')
         return {text: set(tools) for text, tools in rows}
+
+    def materials(self):
+        """{별명: 소재 이름}을 돌려준다."""
+        return dict(self._query('MATCH (a:Alias)-[:REFERS_TO]->(m:Material) RETURN a.text, m.name'))
+
+    def needs(self, action, material=None):
+        """{소재: [(공구, 있어야 하는 공구, 없어야 하는 공구)]}를 돌려준다. 조건이 없으면 None이다."""
+        rows = self._query(
+            'MATCH (j:Job)-[:ACTION]->(:Action {name: $action}), (j)-[:MATERIAL]->(m:Material), '
+            '(j)-[n:NEEDS]->(t:Tool) WHERE $material IS NULL OR m.name = $material '
+            'RETURN m.name, t.name, n.present, n.absent ORDER BY t.name',
+            action=action, material=material)
+        out = {}
+        for material, *need in rows:
+            out.setdefault(material, []).append(tuple(need))
+        return out
+
+    def tools_for(self, action, material):
+        rows = self.needs(action, material).get(material, [])
+        return [dict(tool=t, present=p, absent=a) for t, p, a in rows]
+
+    def list_known(self):
+        tools, materials, actions = self._query(
+            'MATCH (t:Tool) WITH collect(t.name) AS tools '
+            'OPTIONAL MATCH (m:Material) WITH tools, collect(m.name) AS materials '
+            'OPTIONAL MATCH (a:Action) RETURN tools, materials, collect(a.name)')[0]
+        return dict(tools=tools, materials=materials, actions=actions)
+
+    def tool_info(self, tool):
+        rows = self._query("""
+            MATCH (t:Tool {name: $tool})
+            OPTIONAL MATCH path=(front:Tool)-[:BLOCKS*1..]->(t)
+            WITH t, front, max(length(path)) AS depth, max(head(relationships(path)).seen_at) AS seen
+            ORDER BY depth DESC, front.name
+            WITH t, collect(front { .name, seen_at: seen }) AS blockers
+            RETURN {aliases: [(a:Alias)-[:REFERS_TO]->(t) | a.text],
+                    hangs_on: [(t)-[r:HANGS_ON]->(h:Hook) | {hook: h.id, seen_at: r.seen_at}],
+                    lies_on: [(t)-[r:LIES_ON]->(p:Place) | {place: p.name, seen_at: r.seen_at}],
+                    home: [(t)-[:HOME]->(h:Hook) | h.id], blockers: blockers}
+            """, tool=tool)
+        return rows[0][0] if rows else None

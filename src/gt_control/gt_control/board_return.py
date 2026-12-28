@@ -33,7 +33,7 @@ from gt_control.tool_shoot import HOME, Web
 log = get_logger("board_return")
 GRIP = 55.0                   # 머리 밑면에서 잡을 곳까지. 46보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다
 TALL = 30.0                   # 머리 끝에서 머리 밑면까지. hang.solid의 머리와 같은 값
-UP = 5.0                      # 계산보다 이만큼 높게 들어가 놓는다. 머리 밑면을 조금 틀리게 봐도 후크를 치지 않게
+UP = 10.0                     # 계산보다 이만큼 높게 들어가 놓는다. 모의실험에서 후크가 맵보다 5mm 높아도 걸린 값이다
 LINE = 20.0                   # 후크 앞에서 곧게 움직이는 속도(mm/초)
 QUIT = ("q", "ㅂ")
 
@@ -67,10 +67,14 @@ class Return(Pick):
         held, camera_up, _ = hang.carry(down, [*under, self.found.floor + tool["thick"] / 2], tool)
         if camera_up != self.camera_up:
             return False
+        real = dict(held)
         held["grip"] -= self.up                              # 머리가 실제보다 낮다고 보고 그만큼 높이 든다
         steps, how = hang.plan(held, self.hooks, self.rack, table, now=above, flips=(camera_up,), others=self.others)
         if steps is None:
             log.info(f"이 자세로는 걸 수 없습니다: {how}")
+            return False
+        if not self.roomy(real, steps, above, camera_up):
+            log.info("이 자세로는 높여 든 공구가 옮기는 길에 닿습니다.")
             return False
         back, wide = between(steps[-1].q, HOME), g.width + hang.OPEN
         hung = [*self.others, hang.hung(held, self.hooks, self.rack)]
@@ -79,6 +83,22 @@ class Return(Pick):
             return False
         self.steps, self.back, self.wide = steps, back, wide
         log.info(f"걸기: {how}")
+        return True
+
+    def roomy(self, tool, steps, above, flip):
+        """계획은 머리가 up만큼 낮다고 보고 세웠다. 실제 공구의 자리로도 걸이판, 후크, 책상에서 떨어져 있는지 본다."""
+        P, r = hang.solid(tool)
+        low = min(hang.TOOL_CLOSE, hang.low_start(above, tool, flip, self.table))
+        every, rest = hang.rods(self.rack), hang.rods(self.rack, [h[0] for h in self.hooks])
+        for s in steps:
+            T = hang.held(s.q, tool, flip)
+            if s.name == "후크 앞으로":
+                if min(hang.tool_gap(T, tool, self.rack, every, self.others)) < hang.TOOL_CLOSE or (P @ T[2, :3] + T[2, 3]).min() - r - self.table < low:
+                    return False
+            elif s.name != "놓고 빠지기":
+                board, side = hang.tool_gap(T, tool, self.rack, rest, self.others)
+                if board < hang.SPARE - 0.5 or side < hang.BESIDE:
+                    return False
         return True
 
     def left(self, goal):
@@ -174,24 +194,26 @@ class Return(Pick):
     def check(self):
         self.connect_gripper()
         self.begin()
-        self.search(*self.shots[0][1:])
-        log.info("확인만 했습니다. 로봇은 움직이지 않았습니다.")
+        found = self.search(*self.shots[0][1:])
+        log.info("확인만 했습니다. 로봇은 움직이지 않았습니다." if found else "걸 수 있는지 확인하지 않고 끝냈습니다.")
 
     def run(self):
+        """걸고 홈포즈까지 돌아왔을 때만 True. 사람이 그만두면 False, 이상이 있으면 Stop."""
         self.connect_gripper()
         back = self.begin()
         if self.ask("  팔 둘레를 비우고 Enter (홈포즈로 갑니다, 끝내기 q): ", "둘레를 확인하세요") in QUIT:
-            return
+            return False
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
         self.back_to(look_pose(), "이동: 볼 자리로")
         _, dep, q = self.look("공구 찾는 중")
         if not self.search(dep, q):
             self.back_to(HOME, "이동: 홈포즈로")
-            return
+            return False
         self.pick_up()
         self.hang_up()
         log.info("다 끝났습니다. 홈포즈에 있습니다.")
+        return True
 
 
 def main():

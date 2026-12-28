@@ -70,6 +70,7 @@ export const quote = (text) => `\u201c${text}\u201d`;
 export function ear_text(now) {
   if (now.state === "loading") return ["마이크를 준비하고 있어요", "잠시만 기다려 주세요."];
   if (!now.mic) return ["글로 써 주세요", now.note];
+  if (now.note && now.state === "waiting" && !now.muted) return ["소리가 들어오지 않아요", now.note];
   if (now.muted) return ["마이크를 껐어요", "글로 쓰거나 마이크를 다시 켜세요."];
   if (now.state === "listening") return ["듣고 있어요", `${quote("망치 줘")}, ${quote("자 좀 잡아줘")}처럼 말하세요.`];
   if (now.state === "transcribing") return ["들은 말을 옮기고 있어요", "잠시만 기다려 주세요."];

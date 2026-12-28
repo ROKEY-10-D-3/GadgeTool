@@ -23,7 +23,8 @@ UNWIND [
   {tool: 'file',          aliases: ['쇠줄']},  // '줄'은 "망치 줄래"와 겹쳐 넣지 않는다
   {tool: 'square',        aliases: ['직각자']},
   {tool: 'saw',           aliases: ['톱', '줄톱']},
-  {tool: 'pliers',        aliases: ['플라이어', '펜치', '뺀찌']}
+  {tool: 'pliers',        aliases: ['플라이어', '펜치', '뺀찌']},
+  {tool: 'scissors',      aliases: ['가위']}
 ] AS row
 MERGE (t:Tool {name: row.tool})
 WITH t, row
@@ -33,11 +34,14 @@ MERGE (a)-[:REFERS_TO]->(t);
 
 // 소재
 UNWIND [
-  {material: '못',   aliases: ['못']},
-  {material: '볼트', aliases: ['볼트']},
-  {material: '너트', aliases: ['너트']},
-  {material: '종이', aliases: ['종이']},
-  {material: '나무', aliases: ['나무', '목재']}
+  {material: '못',     aliases: ['못']},
+  {material: '볼트',   aliases: ['볼트']},
+  {material: '너트',   aliases: ['너트']},
+  {material: '종이',   aliases: ['종이', '색종이', '도화지']},
+  {material: '필름',   aliases: ['필름', '비닐', '시트지', '코팅지']},
+  {material: '폼보드', aliases: ['폼보드', '폼 보드', '우드락', '스티로폼', '아이소핑크']},
+  {material: '골판지', aliases: ['골판지', '박스', '상자', '하드보드지', '두꺼운 종이']},
+  {material: '나무',   aliases: ['나무', '목재', '합판']}
 ] AS row
 MERGE (m:Material {name: row.material})
 WITH m, row
@@ -46,17 +50,22 @@ MERGE (a:Alias {text: text})
 MERGE (a)-[:REFERS_TO]->(m);
 
 // 작업. 공구가 여럿이면 사용자에게 되묻는다.
+// present: 작업 영역에 이 공구가 있을 때만, absent: 없을 때만 쓴다. 비우면 늘 쓴다.
+// 얇은 것은 가위로 자르되 자가 있으면 자를 대고 칼로 긋는다. 두꺼운 것은 가위가 들어가지 않아 늘 칼이다.
 UNWIND [
-  {action: '박기',   material: '못',   tools: ['hammer']},
-  {action: '자르기', material: '종이', tools: ['cutter']},
-  {action: '자르기', material: '나무', tools: ['saw']}
+  {action: '박기',   material: '못',     tool: 'hammer'},
+  {action: '자르기', material: '종이',   tool: 'cutter',   present: 'ruler'},
+  {action: '자르기', material: '종이',   tool: 'scissors', absent: 'ruler'},
+  {action: '자르기', material: '필름',   tool: 'cutter',   present: 'ruler'},
+  {action: '자르기', material: '필름',   tool: 'scissors', absent: 'ruler'},
+  {action: '자르기', material: '폼보드', tool: 'cutter'},
+  {action: '자르기', material: '골판지', tool: 'cutter'},
+  {action: '자르기', material: '나무',   tool: 'saw'}
 ] AS row
-MATCH (m:Material {name: row.material})
+MATCH (m:Material {name: row.material}), (t:Tool {name: row.tool})
 MERGE (c:Action {name: row.action})
 MERGE (j:Job {name: row.material + ' ' + row.action})
 MERGE (j)-[:ACTION]->(c)
 MERGE (j)-[:MATERIAL]->(m)
-WITH j, row
-UNWIND row.tools AS tool
-MATCH (t:Tool {name: tool})
-MERGE (j)-[:NEEDS]->(t);
+MERGE (j)-[n:NEEDS]->(t)
+SET n.present = row.present, n.absent = row.absent;

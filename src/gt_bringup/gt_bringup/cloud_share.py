@@ -118,6 +118,7 @@ def share(robot, team):
                 m = Marker(header=Header(frame_id="base_link"), ns=f"robot{i}", id=int(size), type=Marker.SPHERE_LIST,
                            scale=Vector3(x=size / 500, y=size / 500, z=size / 500), color=ColorRGBA(r=rgb[0], g=rgb[1], b=rgb[2], a=.35))
                 m.pose.orientation.w = 1.0
+                m.text = " ".join(f"{v:.2f}" for v in history[-1][1])      # 화면이 실제 겉모양을 그릴 관절각
                 m.points = [Point(x=p[0] / 1000, y=p[1] / 1000, z=p[2] / 1000) for p in centers[radius == size].tolist()]
                 out.markers.append(m)
         shape.publish(out)

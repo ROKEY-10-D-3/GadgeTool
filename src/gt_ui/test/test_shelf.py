@@ -8,7 +8,7 @@ from gt_ui.links import FakeLink
 from gt_ui.voice import TOOLS, Voice
 
 NAMES = {label: {tool} for tool, label in TOOLS.items()}
-A, B, C = "r3c10-11", "r3c16-17", "r3c18-19"
+A, B, C = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 class Memory(Places):
@@ -33,7 +33,7 @@ class Memory(Places):
             raise PlaceError("걸 수 없습니다.")
         self.homes[tool] = ids
 
-    def hung(self, tool, ids, by, at=None):
+    def hung(self, tool, ids, by, at=None, *, front=False):
         self.hangs[tool] = ids
 
 
@@ -72,10 +72,10 @@ def test_이미_다른_공구가_있으면_보내지_않음(desk):
     assert kind == "error" and "렌치" in why and desk.sent == []
 
 
-def test_실제_모드에서는_아직_움직이지_않는다고_알림(desk):
+def test_실제_모드에서는_동작을_알림(desk):
     desk.mode = "real"
     desk.shelf.home("wrench", [A])
-    assert shelf.NOT_YET in hear(desk, "렌치 걸어놔")[1][1]
+    assert "tool_task가 켜져 있으면 확인 후 로봇이 움직입니다." in hear(desk, "렌치 걸어놔")[1][1]
 
 
 def test_다른_말은_넘김(desk):
@@ -114,3 +114,17 @@ def test_3D_이름표에_번호와_자리가_나옴(desk):
     desk.shelf.home("hammer", [B, C])
     found, _ = hooks.read()
     assert sorted(t["text"] for t in hooks.numbered(found, desk.shelf.now)) == ["1번", "2, 3번 망치 자리"]
+
+
+def test_가려진_공구는_순서만_알려_줌(desk):
+    desk.shelf.now["blocks"] = [{"front": "wrench", "back": "hammer"}]
+    desk.shelf.places.take_plan = lambda tool: [{"tool": "wrench"}, {"tool": tool}]
+    assert hear(desk, "망치 줘") == (True, ("ask", "렌치를 먼저 치우고 망치를 꺼내야 해요."))
+    assert hear(desk, "가위 줘") == (False, None)
+    assert desk.sent == []
+
+
+def test_오래된_기록과_가위():
+    assert TOOLS["scissors"] == "가위"
+    plan = [{"tool": "scissors"}, {"tool": "cutter", "recheck": True}, {"tool": "hammer"}]
+    assert shelf.take_words(plan) == "위치를 다시 확인한 뒤 가위와 커터칼을 차례로 치우고 망치를 꺼내야 해요."
