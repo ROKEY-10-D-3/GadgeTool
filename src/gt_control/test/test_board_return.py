@@ -51,7 +51,7 @@ def world(deg=-90.0):
 @pytest.mark.parametrize("deg", [-90.0, 90.0])
 def test_찾아서_집고_걸고_홈으로_옴(deg):
     f = SimReturn(world(deg), answers=[""] * 5, thing=18.0)
-    f.run()
+    assert f.run() is True
     assert np.abs(f.q - HOME).max() < 0.1 and not f.answers
     a = np.radians(deg)
     end = np.array([400.0, 40.0]) + 95 * np.array([np.cos(a), np.sin(a)])        # 진짜 머리 끝
@@ -79,9 +79,10 @@ def test_못_잡으면_걸러_가지_않음():
     assert not f.track
 
 
-def test_그만두면_집지_않고_홈으로():
-    f = SimReturn(world(), answers=["", "q"], thing=18.0)
-    f.run()
+@pytest.mark.parametrize("answers", [["q"], ["", "q"]])
+def test_그만두면_집지_않고_홈으로(answers):
+    f = SimReturn(world(), answers=answers, thing=18.0)
+    assert f.run() is False
     assert not f.log and np.abs(f.q - HOME).max() < 0.1
 
 

@@ -23,13 +23,14 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from gt_control import grip, settings
 from gt_control.robot import STATE_NAMES, Stop
 from rclpy.logging import get_logger
 
 from gt_task.places import PlaceError, Places
+from gt_ui import shell
 from gt_ui.links import FakeLink, RosLink
 from gt_ui.moves import FAR, STEPS, TURN, Refused
 from gt_ui.pendant import Pendant
@@ -401,16 +402,22 @@ def make_app(desk):
             desk.admins -= 1
             await asyncio.to_thread(desk.pendant.leave, me)
 
+    @app.get("/robot")
+    def robot_skin():
+        """로봇 겉모양의 삼각형. 바뀌지 않으므로 3D를 처음 열 때 한 번만 받는다."""
+        return Response(shell.skin(), media_type="application/octet-stream")
+
     @app.websocket("/ws/space")
     async def space_socket(socket: WebSocket):
-        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=지도 1=지금 보이는 점 2=로봇 3=후크"""
+        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=지도 1=지금 보이는 점 2=로봇을 감싸는 공 3=후크 4=겉모양의 자리"""
         if not same_site(socket.headers):
             return await socket.close(1008)
         await socket.accept()
         await asyncio.to_thread(desk.space.load)
+        await asyncio.to_thread(shell.skin)
 
         async def push():
-            sent, told = [b""] * 4, None
+            sent, told = [b""] * 5, None
             while True:
                 parts, about = desk.space.parts()
                 if about != told:

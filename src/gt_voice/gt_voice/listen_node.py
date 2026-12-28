@@ -2,17 +2,26 @@
 
 import io
 import os
+import re
 import select
 import sys
+import threading
 import time
 import wave
+from concurrent.futures import Future
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import CompressedImage, Image
 
 from gt_interfaces.msg import VoiceCommand
+from gt_voice.advice import Advisor
+from gt_voice.agent import Agent, LIMIT, RETRY, STOP
+from gt_voice.camera import Camera
 from gt_voice.command import Result, parse
-from gt_voice.ruler_voice import ANSWER, ANSWERS, EARS_ENV, PROMPT, WAKE, beep, mend
+from gt_voice.ruler_voice import ANSWER, EARS_ENV, WAKE, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
 from gt_voice.wake import LocalEar, ModelWake, SpeechWake
@@ -62,12 +71,20 @@ class ListenNode(Node):
         threshold = self.declare_parameter('wake_threshold', 0.3).value
         self._device = self.declare_parameter('mic_device', '').value
         self._stt_model = self.declare_parameter('stt_model', 'whisper-1').value
-        # 정해 둔 말이 아닐 때 자 고정인지 판단하는 모델. 비어 있으면 묻지 않는다
+        # 정해 둔 말이 아닐 때 공구와 동작을 판단하는 모델. 비어 있으면 묻지 않는다
         self._judge_model = self.declare_parameter('judge_model', 'gpt-4o').value
         self._wake = self.make_wake(engine, paths, threshold)
         self._publisher = self.create_publisher(VoiceCommand, 'voice_command', 10)
         self._button = button or Button()
         self._db = ToolDB()  # NEO4J_PASSWORD 환경 변수를 쓴다
+        self._work = self._dialog = None
+        self._camera = Camera()
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(Image, '/camera/color/image_raw', lambda msg: self.save(msg, False), qos)
+        self.create_subscription(CompressedImage, '/camera_view/compressed', lambda msg: self.save(msg, True), qos)
+        # gt_ui의 executor와 섞이지 않게 마이크를 읽을 때 이 노드만 처리한다.
+        self._executor_voice = SingleThreadedExecutor()
+        self._executor_voice.add_node(self)
 
         from openai import OpenAI
         self._client = OpenAI(timeout=15.0)  # OPENAI_API_KEY 환경 변수를 쓴다
@@ -98,7 +115,11 @@ class ListenNode(Node):
         self.get_logger().info(f'시동어: "{phrase}"')
         return ModelWake(paths, threshold, phrase)
 
+    def save(self, msg, compressed):
+        self._camera.save(msg, compressed, self.get_clock().now().nanoseconds / 1e9)
+
     def destroy_node(self):
+        self._executor_voice.shutdown()
         if self._wake:
             self._wake.close()
         super().destroy_node()
@@ -117,10 +138,15 @@ class ListenNode(Node):
             self._notify('no_mic')
             self.run_typed()
             return
+
+        def read():
+            self.poll()
+            return mic.read(FRAME)[0].flatten()
+
         with mic:
             called = False
             while rclpy.ok():
-                audio = self.listen_once(lambda: mic.read(FRAME)[0].flatten(), called)
+                audio = self.listen_once(read, called)
                 if not rclpy.ok():
                     break
                 mic.stop()  # 변환하는 동안 쌓인 소리는 버린다
@@ -141,6 +167,7 @@ class ListenNode(Node):
             self._notify('waiting')
             text = None
             while not text and rclpy.ok():
+                self.poll()
                 time.sleep(0.05)
                 text = self._button.read()
             if text:
@@ -148,7 +175,9 @@ class ListenNode(Node):
 
     def take_typed(self, text):
         self.get_logger().info(f'글로 입력: "{text}"')
-        if not self._notify('text', text):
+        if self._notify('text', text):
+            self._work = self._dialog = None
+        else:
             self.interpret(WAKE.sub('', text).strip())
 
     def listen_once(self, read, called=False):
@@ -224,44 +253,84 @@ class ListenNode(Node):
         text = result.text.strip()
         self.get_logger().info(f'인식 결과: "{text}"')
         self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
+        if self._taken:
+            self._work = self._dialog = None
         return text
 
-    def judge(self, text):
-        """정해 둔 말이 아닐 때 자를 고정하라는(hold), 놓으라는(release) 말인지 묻는다. 확실하지 않으면 none."""
-        from openai import OpenAIError
-        state = '알 수 없다. 자를 누르고 있을 수도 있고 아닐 수도 있다'
-        try:
-            reply = self._client.chat.completions.create(
-                model=self._judge_model, temperature=0, max_tokens=5,
-                messages=[{'role': 'system', 'content': PROMPT.format(state=state)},
-                          {'role': 'user', 'content': mend(text, None)}])
-        except OpenAIError as error:
-            self.get_logger().error(f'뜻 판단 실패: {error}')
-            return 'none'
-        word = (reply.choices[0].message.content or '').strip(' .\n"\'').lower()
-        self.get_logger().info(f'뜻 판단: {word}')
-        return word if word in ANSWERS else 'none'
-
     def interpret(self, text):
-        broken = False
-        try:
-            aliases = self._db.tool_aliases()
-        except ToolDBError as error:
-            self.get_logger().error(f'공구 DB 조회 실패: {error}')
-            aliases, broken = {}, True  # 공구 이름이 필요 없는 자 고정과 놓기는 DB 없이도 받는다
-        result = parse(text, aliases)
-        if result.unsure and self._judge_model:
-            word = self.judge(text)
-            if word in ('hold', 'release'):
-                result = Result(action=word)
-            elif word == 'cut':
-                result = Result(ask=ANSWER['cut'])
-        if broken and not result.action:
-            self._notify('error', '공구 DB에 연결하지 못했습니다.')
+        # 느린 조회와 모델 호출 중에도 다음 말을 듣는다. 새 말이 오면 이전 결과는 버린다.
+        dialog = self._dialog
+        self._work = self._dialog = None
+        whole = re.sub(r'[\W_]', '', text)
+        if STOP.search(whole):
             return
-        if result.ask:
-            self.get_logger().info(f'되묻기: {result.ask}')
-            self._notify('ask', result.ask)
+        deadline = time.monotonic() + LIMIT
+        future = Future()
+        self._work = future, deadline
+
+        def decide():
+            try:
+                future.set_result(self.decide(text, dialog, deadline))
+            except Exception as error:
+                future.set_exception(error)
+
+        threading.Thread(target=decide, daemon=True).start()
+
+    def decide(self, text, dialog, deadline):
+        result = parse(text, {})
+        if result.action:
+            return result, None
+        try:
+            result = parse(text, self._db.tool_aliases())
+        except ToolDBError:
+            return Result(ask='공구 DB에 연결하지 못했습니다. 다시 말해 주세요.'), None
+        if result.action:
+            return result, None
+        if re.search('지마|지말|지않', re.sub(r'\s', '', text)):
+            return Result(ask='필요한 작업을 다시 말해 주세요.'), None
+        if re.search('칼.*자[를르].*(잡|고정|눌)', text):
+            return Result(ask=ANSWER['cut']), None
+
+        def see(names):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            client = self._client.with_options(max_retries=0, timeout=left)
+            return self._camera.see(client, names, self._judge_model)
+
+        advisor = Advisor(self._db, see)
+        advisor.wait, advisor.until, pending = dialog or (None, 0, None)
+        advice = advisor.hear(text)
+        if advice:
+            return advice, (advisor.wait, advisor.until, None)
+        if not self._judge_model or not text.strip() or '중 어느 것' in result.ask:
+            return result, None
+        agent = Agent(self._db, self._client.with_options(max_retries=0), see, self._judge_model)
+        agent.pending = pending
+        result = agent.hear(mend(text, None), deadline)
+        return result, (None, 0, agent.pending)
+
+    def poll(self):
+        for _ in range(2):
+            self._executor_voice.spin_once(timeout_sec=0)
+        if not self._work:
+            return
+        future, deadline = self._work
+        if time.monotonic() >= deadline:
+            result = Result(ask=RETRY, say='판단 시간 초과')
+        elif not future.done():
+            return
+        elif future.exception():
+            result = Result(ask=RETRY, say='판단 실패')
+        else:
+            result, self._dialog = future.result()
+        self._work = None
+        if result.say:
+            self.get_logger().info(result.say)
+        if result.ask or not result.action:
+            ask = result.ask or RETRY
+            self.get_logger().info(f'되묻기: {ask}')
+            self._notify('ask', ask)
             return
         if self._publisher.get_subscription_count() == 0:
             self.get_logger().warning('명령을 받는 노드가 없음')

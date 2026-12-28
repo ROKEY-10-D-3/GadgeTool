@@ -4,6 +4,7 @@
 import queue
 import re
 import threading
+import time
 from collections import deque
 
 from gt_voice.command import parse
@@ -11,7 +12,7 @@ from gt_voice.tool_db import ToolDB, ToolDBError
 from rclpy.logging import get_logger
 
 TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
-         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자"}
+         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 # ListenNode가 아직 모르는 말. 문장 전체가 이 말일 때만 받는다
 STOP = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
 CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
@@ -43,11 +44,15 @@ class Keys:
             return None
 
 
+SILENT = "마이크에서 소리가 전혀 들어오지 않습니다. 노트북의 소리 설정을 확인하세요. 글로는 쓸 수 있습니다."
+
+
 class Voice:
     def __init__(self, desk):
         self.desk, self.keys = desk, Keys()
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
+        self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
 
     @property
@@ -77,6 +82,15 @@ class Voice:
             if node:
                 node.destroy_node()
 
+    def hush(self, now):
+        """진짜 마이크는 조용해도 값이 조금씩 흔들린다. 0만 3초 이어지면 소리 장치가 없는 것이다."""
+        if self.level > 0 or self.keys.muted:
+            self.sound = now
+            if self.note == SILENT:
+                self.note = ""
+        elif now - self.sound > 3.0:
+            self.note = SILENT
+
     def off(self, why):
         self.state, self.note = "off", why
 
@@ -90,6 +104,7 @@ class Voice:
             self.mic, self.note = False, "마이크를 찾지 못했습니다. 글로 써 주세요."
         elif kind == "level":
             self.level, self.threshold = value
+            self.hush(time.monotonic())
         elif kind == "score":
             self.scores.append(value[0])
             self.need = value[1]

@@ -193,6 +193,12 @@ class RosLink(Link):
         import numpy as np
         rows = [(p.x, p.y, p.z, m.scale.x / 2, float(m.ns != "robot0")) for m in message.markers for p in m.points]
         self.scans["robot"] = (time.monotonic(), np.array(rows, "<f4").tobytes())
+        try:                                                 # 옛 cloud_share는 관절각을 보내지 않는다
+            q = [float(v) for v in message.markers[0].text.split()]
+        except (IndexError, ValueError):
+            q = []
+        if len(q) == 6 and np.isfinite(q).all():
+            self.scans["joints"] = (time.monotonic(), q)
 
     def small(self, message):
         self.jpeg = bytes(message.data)                      # 이미 줄여서 압축한 화면이다

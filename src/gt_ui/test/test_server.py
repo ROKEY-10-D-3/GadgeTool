@@ -10,6 +10,7 @@ import urllib.request
 import pytest
 import uvicorn
 import websockets
+from gt_ui import shell
 from gt_ui.links import FakeLink
 from gt_voice.tool_db import ToolDBError
 from gt_ui.points import Points
@@ -304,6 +305,8 @@ def test_space(site, tmp_path, monkeypatch):
             assert len(before) > 4 and (len(before) - 4) % 20 == 0
             robot.start_joint([20, 0, 90, 0, 90, 0], 20)
             assert await until(2) != before
+            if shell.skin():                                 # 로봇 모델이 설치된 PC에서만
+                assert len(await until(4)) == 4 + 13 * 64
             desk.link.scans["map"] = (time.monotonic(), b"x" * 16)
             assert (await until(0))[4:] == b"x" * 16
             desk.link.scans["map"] = (time.monotonic() - 9, b"x" * 16)

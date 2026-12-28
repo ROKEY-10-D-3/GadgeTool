@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from gt_control.space import ARM_BALLS, TOOL_BALLS, body
-from gt_ui import hooks, seen
+from gt_ui import hooks, seen, shell
 from rclpy.logging import get_logger
 
 ROW = np.dtype([("p", "<f4", 3), ("c", "u1", 4)])
@@ -39,6 +39,7 @@ class Space3D:
     def __init__(self, desk):
         self.desk, self.when, self.saved = desk, None, b""
         self.pose, self.shape = None, b""
+        self.bent, self.skin = None, b""
         self.hooks, self.labels, self.note, self.found = b"", [], "", []
 
     def load(self):
@@ -71,8 +72,21 @@ class Space3D:
             self.shape, self.pose = balls(now["posj"]), now["posj"]
         return self.shape
 
+    def shell(self):
+        """겉모양의 부분마다의 자리. 원격이면 cloud_share가 관절각을 함께 보낸다."""
+        if self.desk.robot is None:
+            q = self.desk.link.scan("joints") or None
+        else:
+            q = self.desk.now and self.desk.now["posj"]
+        if not q:
+            return b""
+        bent = (tuple(q), self.desk.width)
+        if bent != self.bent:
+            self.skin, self.bent = shell.pose(*bent), bent
+        return self.skin
+
     def parts(self):
-        """((지도, 지금 보이는 점, 로봇, 후크), 화면에 적을 설명)"""
+        """((지도, 지금 보이는 점, 로봇 공, 후크, 로봇 겉모양의 자리), 화면에 적을 설명)"""
         fresh = self.desk.link.scan("map")
         live, robot = self.desk.link.scan("live"), self.robot()
         if fresh:
@@ -85,6 +99,6 @@ class Space3D:
         shelf = self.desk.shelf.now
         named = hooks.numbered(self.found, shelf) if shelf["ok"] else self.labels
         practice = "공구는 연습용" if tools and self.desk.mode == "fake" else ""
-        return (fresh or self.saved, live, robot, self.hooks), {"map": text, "live": bool(live), "robot": bool(robot),
+        return (fresh or self.saved, live, robot, self.hooks, self.shell()), {"map": text, "live": bool(live), "robot": bool(robot),
                                                                 "hooks": self.note, "practice": practice,
                                                                 "labels": named + tools}

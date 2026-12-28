@@ -198,25 +198,34 @@ def is_virtual(ros):
 
 
 def choose(name, numbers, scene, hung=()):
-    """(공구, 후크들, 걸이판, 걸려 있는 공구들, 여유). hung: 이미 걸려 있는 것 [(공구, [후크 번호])].
-    아는 것을 모두 넘겨야 옆 공구와의 부딪힘을 본다."""
+    """(공구, 후크들, 걸이판, 걸려 있는 공구들, 여유). 목적지와 hung 모두 왼쪽부터 센 번호, DB id, 이름을 받는다."""
     rack, tools = hang.load(scene)
     order = sorted(rack.hooks, key=lambda h: [int(n) for n in re.findall(r"\d+", h[0])])       # 이름이 "3행 10-11열"이다
+    index = {}
+    for n, (label, _, _) in enumerate(order, 1):
+        row, a, b = re.findall(r"\d+", label)
+        index[label] = index[f"r{row}c{a}-{b}"] = n
+
+    def resolve(values):
+        return {v if type(v) is int else index.get(v, 0) for v in values}
+
+    numbers = resolve(numbers)
     if name not in tools or not all(1 <= n <= len(order) for n in numbers):
         raise Stop(f"공구는 {', '.join(tools)}, 후크는 1~{len(order)}번입니다.")
-    hooks = [order[n - 1] for n in sorted(set(numbers))]
+    hooks = [order[n - 1] for n in sorted(numbers)]
     if len(hooks) != (1 if tools[name]["way"] == "hole" else 2):
         raise Stop("구멍에 끼우는 공구는 후크 하나, 머리를 얹는 공구는 두 개를 적으세요.")
     fit = hang.fit(tools[name], hooks)
     if not fit.ok:
         raise Stop(f"그 후크에는 걸 수 없습니다({fit.why}).")
     others = []
-    for other, nos in hung:
-        if other not in tools or not all(1 <= n <= len(order) for n in nos) or len(set(nos)) != (1 if tools[other]["way"] == "hole" else 2):
-            raise Stop(f"걸려 있는 공구를 알 수 없습니다: {other} {nos}")
-        if set(nos) & set(numbers):
-            raise Stop(f"{sorted(set(nos) & set(numbers))[0]}번 후크에는 이미 {other}가 걸려 있습니다.")
-        others.append(hang.hung(tools[other], [order[n - 1] for n in sorted(set(nos))], rack))
+    for other, values in hung:
+        nos = resolve(values)
+        if other not in tools or not all(1 <= n <= len(order) for n in nos) or len(nos) != (1 if tools[other]["way"] == "hole" else 2):
+            raise Stop(f"걸려 있는 공구를 알 수 없습니다: {other} {values}")
+        if nos & numbers:
+            raise Stop(f"{min(nos & numbers)}번 후크에는 이미 {other}가 걸려 있습니다.")
+        others.append(hang.hung(tools[other], [order[n - 1] for n in sorted(nos)], rack))
     return tools[name], hooks, rack, others, fit.margin
 
 

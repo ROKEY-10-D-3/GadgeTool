@@ -178,20 +178,22 @@ class Return(Pick):
         log.info("확인만 했습니다. 로봇은 움직이지 않았습니다.")
 
     def run(self):
+        """걸고 홈포즈까지 돌아왔을 때만 True. 사람이 그만두면 False, 이상이 있으면 Stop."""
         self.connect_gripper()
         back = self.begin()
         if self.ask("  팔 둘레를 비우고 Enter (홈포즈로 갑니다, 끝내기 q): ", "둘레를 확인하세요") in QUIT:
-            return
+            return False
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
         self.back_to(look_pose(), "이동: 볼 자리로")
         _, dep, q = self.look("공구 찾는 중")
         if not self.search(dep, q):
             self.back_to(HOME, "이동: 홈포즈로")
-            return
+            return False
         self.pick_up()
         self.hang_up()
         log.info("다 끝났습니다. 홈포즈에 있습니다.")
+        return True
 
 
 def main():

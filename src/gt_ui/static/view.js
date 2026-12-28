@@ -11,13 +11,24 @@ const BALL = `#version 300 es
 in vec3 p; in vec2 k; uniform mat4 m; uniform float s; out float r; out float w; flat out float kind;
 void main() { gl_Position = m * vec4(p, 1.); w = gl_Position.w; r = k.x; kind = k.y; gl_PointSize = max(s * k.x / w, k.y > 1.5 ? 4. : 1.); }`;
 const ROUND = `#version 300 es
-precision highp float; in float r; in float w; flat in float kind; out vec4 o; uniform vec2 z;
+precision highp float; in float r; in float w; flat in float kind; out vec4 o; uniform vec2 z; uniform float a;
 void main() {
   vec2 d = gl_PointCoord * 2. - 1.; float q = dot(d, d); if (q > 1.) discard;
   float h = sqrt(1. - q), e = w - r * h;
   gl_FragDepth = clamp((z.x + z.y / e) * .5 + .5, 0., 1.);
   float light = .45 + .55 * max(0., dot(vec3(d.x, -d.y, h), normalize(vec3(-.4, .7, .6))));
-  o = vec4((kind > 3.5 ? vec3(.98, .93, .82) : kind > 2.5 ? vec3(.45, .85, .4) : kind > 1.5 ? vec3(1., .45, .2) : kind > .5 ? vec3(.96, .74, .12) : vec3(.93, .95, .94)) * light, 1.);
+  o = vec4((kind > 3.5 ? vec3(.98, .93, .82) : kind > 2.5 ? vec3(.45, .85, .4) : kind > 1.5 ? vec3(1., .45, .2) : kind > .5 ? vec3(.96, .74, .12) : vec3(.93, .95, .94)) * light, a);
+}`;
+// 로봇의 실제 겉모양. 부분마다 자리(u)를 곱하고, 면의 방향은 화면에서 구한다.
+const SHELL = `#version 300 es
+in vec3 p; in vec3 c; in float part; uniform mat4 m; uniform mat4 u[13]; out vec3 at; flat out vec3 v;
+void main() { vec4 q = u[int(part + .5)] * vec4(p, 1.); at = q.xyz; v = c; gl_Position = m * q; }`;
+const FACE = `#version 300 es
+precision highp float; in vec3 at; flat in vec3 v; out vec4 o; uniform vec3 eye;
+void main() {
+  vec3 n = normalize(cross(dFdx(at), dFdy(at))), e = normalize(eye - at); if (dot(n, e) < 0.) n = -n;
+  float light = .38 + .5 * max(0., dot(n, normalize(vec3(-.3, .5, .8)))) + .2 * max(0., dot(n, e));
+  o = vec4(v * light, 1.);
 }`;
 const NEAR = 0.02, FAR = 20, FOCUS = 1.6;
 const START = { yaw: 0.95, pitch: 0.62, far: 1.45, at: [0.38, -0.1, 0.2] };
@@ -42,15 +53,16 @@ function scene(canvas) {
     if (!g.getProgramParameter(made, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(made));
     return made;
   };
-  const points = program(POINT, PLAIN), round = program(BALL, ROUND);
+  const points = program(POINT, PLAIN), round = program(BALL, ROUND), face = program(SHELL, FACE);
   // 물체 하나: 버퍼와 값의 배치. fields = [이름, 개수, 형, 시작 위치]
   const thing = (prog, stride, fields) => {
     const array = g.createVertexArray(), buffer = g.createBuffer();
     g.bindVertexArray(array); g.bindBuffer(g.ARRAY_BUFFER, buffer);
     for (const [name, size, type, offset] of fields) {
       const place = g.getAttribLocation(prog, name);
+      if (place < 0) continue;
       g.enableVertexAttribArray(place);
-      g.vertexAttribPointer(place, size, type, type === g.UNSIGNED_BYTE, stride, offset);
+      g.vertexAttribPointer(place, size, type === "part" ? g.UNSIGNED_BYTE : type, type === g.UNSIGNED_BYTE, stride, offset);
     }
     const self = { count: 0, array, fill(data) {
       g.bindBuffer(g.ARRAY_BUFFER, buffer); g.bufferData(g.ARRAY_BUFFER, data, g.DYNAMIC_DRAW);
@@ -65,6 +77,8 @@ function scene(canvas) {
   const map = thing(points, 16, cloud), live = thing(points, 16, cloud), grid = thing(points, 16, cloud);
   const ball = [["p", 3, g.FLOAT, 0], ["k", 2, g.FLOAT, 12]];
   const robot = thing(round, 20, ball), hooks = thing(round, 20, ball);
+  const shell = thing(face, 16, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15]]);
+  let bones = null, bubbles = false;
   let tags = [];
 
   function ask() { if (!waiting) { waiting = true; requestAnimationFrame(draw); } }
@@ -93,7 +107,24 @@ function scene(canvas) {
     put(grid, g.LINES); put(map, g.POINTS); put(live, g.POINTS);
     use(round, h * f);
     g.uniform2f(g.getUniformLocation(round, "z"), -k, q);
-    put(robot, g.POINTS); put(hooks, g.POINTS);
+    const real = bones && shell.count;
+    g.uniform1f(g.getUniformLocation(round, "a"), 1);
+    put(hooks, g.POINTS);
+    if (!real) put(robot, g.POINTS);                  // 겉모양을 모르면 공이라도 보여 준다
+    if (real) {
+      use(face, 0);
+      g.uniformMatrix4fv(g.getUniformLocation(face, "u"), false, bones);
+      g.uniform3fv(g.getUniformLocation(face, "eye"), eye);
+      put(shell, g.TRIANGLES);
+      if (bubbles) {                                  // 로봇이 비쳐 보이게. 공끼리는 앞의 것만 그린다
+        use(round, h * f);
+        g.uniform1f(g.getUniformLocation(round, "a"), 0.38);
+        g.colorMask(false, false, false, false); put(robot, g.POINTS); g.colorMask(true, true, true, true);
+        g.enable(g.BLEND); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA); g.depthFunc(g.LEQUAL);
+        put(robot, g.POINTS);
+        g.disable(g.BLEND); g.depthFunc(g.LESS);
+      }
+    }
     for (const [tag, p] of tags) {                    // 이름표를 가리키는 곳 바로 위에 둔다
       const [x, y, , e] = [0, 1, 2, 3].map((i) => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
       tag.hidden = e < NEAR;
@@ -147,12 +178,22 @@ function scene(canvas) {
     e.preventDefault(); ask();
   };
   new ResizeObserver(ask).observe(canvas);
-  return { parts: [map, live, robot, hooks], floor, label, turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); } };
+  const pose = { fill(data) { bones = data.byteLength === 13 * 64 ? new Float32Array(data.slice().buffer) : null; ask(); } };
+  return { parts: [map, live, robot, hooks, pose], shell, floor, label, balls(want) { bubbles = want; ask(); }, turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); } };
 }
 
+const KEPT = "gt-balls";
 export function three() {
   const box = $("view");
   let on = false, made, socket, level;
+  const bubbles = $("see-balls");
+  let round = false;
+  try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
+  const swell = () => { bubbles.setAttribute("aria-pressed", round); made?.balls(round); };
+  bubbles.onclick = () => { round = !round; try { localStorage.setItem(KEPT, round ? "1" : "0"); } catch { /* 이번만 */ } swell(); };
+  async function dress() {                            // 못 받으면 공으로 그린다
+    try { const got = await fetch("/robot"); if (got.ok) made.shell.fill(new Uint8Array(await got.arrayBuffer())); } catch { /* 공 */ }
+  }
   function open() {
     if (!on || document.hidden || socket) return;
     const mine = socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/space`);
@@ -169,7 +210,10 @@ export function three() {
   }
   function close() { const old = socket; socket = null; old?.close(); made?.label([]); }        // 옛 위치를 남기지 않는다
   function choose(want, board = false) {
-    if (want && !made && !(made = scene($("space")))) { $("source").textContent = "이 브라우저는 3D를 그리지 못합니다"; }
+    if (want && !made) {
+      made = scene($("space"));
+      if (made) { swell(); dress(); } else $("source").textContent = "이 브라우저는 3D를 그리지 못합니다";
+    }
     on = want && !!made;
     box.classList.toggle("three", want);
     box.classList.toggle("racked", board);

@@ -27,6 +27,7 @@ class Result(NamedTuple):
     tool: str = ''
     ask: str = ''  # 비어 있지 않으면 명령 대신 되물을 말
     unsure: bool = False  # 자를 고정하거나 놓으라는 말일 수도 있어 더 판단해 볼 만함
+    say: str = ''  # 명령과 함께 알려 줄 까닭
 
 
 def parse(text, aliases):

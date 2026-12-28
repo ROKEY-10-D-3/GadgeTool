@@ -10,5 +10,6 @@ export const SHAPES = {
   file: '<path d="M40 6h20l4 90H36z"/><path d="M46 96h8v10h-8z"/><path d="M38 106h24l4 46a12 12 0 0 1-12 12h-8a12 12 0 0 1-12-12z"/>',
   ruler: '<path d="M36 6h28v158H36zm14 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM36 34v3h12v-3zm0 14v3h8v-3zm0 14v3h12v-3zm0 14v3h8v-3zm0 14v3h12v-3zm0 14v3h8v-3zm0 14v3h12v-3zm0 14v3h8v-3z" fill-rule="evenodd"/>',
   square: '<path d="M16 10h22v124h50v22H16z"/>',
+  scissors: '<path d="M47 8c-5 14-5 40 0 78l3 14 3-14c5-38 5-64 0-78l-3 20z"/><path d="M44 92l12 0 8 22-9 4-5-14-5 14-9-4z"/><path d="M30 112a19 24 0 1 0 1 0zm0 11a9 14 0 1 1-1 0zM70 112a19 24 0 1 1-1 0zm0 11a9 14 0 1 0 1 0z" fill-rule="evenodd"/>',
 };
 export const drawing = (name) => `<svg viewBox="0 0 100 170" aria-hidden="true">${SHAPES[name] || ""}</svg>`;

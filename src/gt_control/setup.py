@@ -38,6 +38,7 @@ setup(
             'board_sim = gt_control.board_sim:cli',
             'board_run = gt_control.board_run:cli',
             'board_return = gt_control.board_return:cli',
+            'board_take = gt_control.board_take:cli',
         ],
     },
 )

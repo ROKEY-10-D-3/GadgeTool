@@ -40,6 +40,19 @@ def test_번호는_왼쪽부터이고_맞지_않으면_이유를_알려_줌():
             r.prepare(tool, hooks, (420, 60), -90, SCENE)
 
 
+def test_후크_id와_이름도_번호와_같은_자리():
+    _, hooks, _, others, _ = r.choose("hammer", ["r3c18-19", "3행 16-17열"], SCENE, [("wrench", ["r3c10-11"])])
+    _, expected, _, hung, _ = r.choose("hammer", [2, 3], SCENE, [("wrench", [1])])
+    assert [h[0] for h in hooks] == [h[0] for h in expected]
+    assert len(others) == 1 and all(np.allclose(a, b) for a, b in zip(others[0], hung[0]))
+    with pytest.raises(Stop, match="이미"):
+        r.choose("hammer", ["r3c16-17", 3], SCENE, [("wrench", [2])])
+    with pytest.raises(Stop, match="후크"):
+        r.choose("hammer", ["r3c16-17", "r3c18-99"], SCENE)
+    with pytest.raises(Stop, match="알 수 없습니다"):
+        r.choose("hammer", [2, 3], SCENE, [("wrench", ["없는 후크"])])
+
+
 def test_닿지_않는_곳의_공구는_거절함():
     with pytest.raises(Stop):
         r.prepare("hammer", [2, 3], (1500, 60), -90, SCENE)
