@@ -55,12 +55,12 @@ def layers(P, height):
     return d, np.zeros(len(P), bool), 0
 
 
-def fringe(P, uv, d, core, free):
+def fringe(P, uv, d, core, free, gap=20):
     """면에 이웃한 점만 붙인다. 15mm를 넘는 돌출부의 밑동은 남긴다."""
     i = np.flatnonzero(free & (abs(d) <= 15))
     if not len(i) or not core.any():
         return i[:0]
-    i = i[cKDTree(uv[core]).query(uv[i])[0] <= 20]
+    i = i[cKDTree(uv[core]).query(uv[i])[0] <= np.broadcast_to(gap, d.shape)[i]]
     # 같은 자리에 높이가 다른 점이 겹치면 두께가 있을 수 있다.
     a, b = cKDTree(uv[i]).query_pairs(4, output_type="ndarray").T
     thick = abs(d[i[a]] - d[i[b]]) >= 6
@@ -68,6 +68,52 @@ def fringe(P, uv, d, core, free):
     thin = cKDTree(P[raised]).query(P[i])[0] > 16
     thin[a[thick]] = thin[b[thick]] = False
     return i[thin]
+
+
+def flat_objects(uv, d, core, area, near=None):
+    """가까운 면의 휨을 빼고, 양옆보다 한 단 높고 폭이 있는 덩어리를 찾는다."""
+    core = core & (abs(d) < 5)
+    base = uv[core]
+    i = np.flatnonzero(area & (d >= 3) & (d <= 18))
+    if len(base) < 32 or not len(i):
+        return
+    dist, at = cKDTree(base).query(uv[i], k=32)
+    rise = d[i] - np.median(d[core][at], axis=1)
+    keep = (dist[:, 0] <= 35) & (rise >= 5) & (rise <= 15)
+    i, rise = i[keep], rise[keep]
+    high = cKDTree(uv[area & (d > 18) & (d <= 35)])
+    for g in groups(uv[i], 12):
+        if len(g) < 20:
+            break
+        j = i[g]
+        # 두 스캔에서 24mm 칸 높이 중앙값의 편차는 99%가 6.3mm 이내였다.
+        mm = np.median(rise[g])
+        if mm < 6.5 or np.percentile(abs(rise[g] - mm), 80) > 2.5:
+            continue
+        if high.query(uv[j])[0].min() < 12:
+            continue  # 높은 물건의 밑동
+        center, size, angle = cv2.minAreaRect(uv[j].astype(np.float32))
+        length, width = sorted(size, reverse=True)
+        # 후크 둘레 22mm를 뺀 공구는 보이는 길이가 짧다.
+        min_length = 50 if near is not None and near[j].min() < 32 else 60
+        if length < min_length or width < 10 or width > 75:
+            continue
+        cells = np.unique(np.floor(uv[j] / 8), axis=0)
+        if len(cells) < max(18, .35 * length * width / 64):
+            continue
+        # 여러 시점에서 겹친 점 중 일부만 튀는 곳은 빼되, 바닥과 반씩 찍혀도 남긴다.
+        nearby = cKDTree(uv[j]).query(uv[(d >= -5) & (d <= 18)], distance_upper_bound=6)[0]
+        if len(j) < .4 * np.isfinite(nearby).sum():
+            continue
+        # 긴 변 양쪽에 원래 면이 계속 보여야 한다. 들뜬 판 끝은 한쪽이 빈다.
+        a = np.deg2rad(angle + (90 if size[0] < size[1] else 0))
+        x, y = ((base - center) @ [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]).T
+        for sign in (-1, 1):
+            side = (abs(x) <= length / 2) & (sign * y > width / 2) & (sign * y < width / 2 + 30)
+            if len(np.unique(np.floor(x[side] / 16))) < .7 * length / 16:
+                break
+        else:
+            yield j, mm
 
 
 def hooks(folder, scene, known):
@@ -130,11 +176,22 @@ def classify(P, height, rack, sticks, tools):
     z, mat, thick = layers(P, height)
     mat &= desk
     table = desk & (abs(z) <= 6) & ~mat
-    free = desk & ~table & ~mat
     if mat.any():
-        mat[fringe(P, P[:, :2], z - thick, mat, free)] = True
+        for i, mm in flat_objects(P[:, :2], z - thick, mat, desk):
+            add("object", i, f"깔판 면에서 약 {mm:.1f}mm 솟은 납작한 물건")
+            mat[i] = False
+    # 깔판 테두리 칸에 함께 들어간 낮은 공구도 책상에서 먼저 찾는다.
+    area = desk & (part == 0) & (~mat | (z < thick - 2))
+    for i, mm in flat_objects(P[:, :2], z, table, area):
+        add("object", i, f"책상 면에서 약 {mm:.1f}mm 솟은 납작한 물건")
+        table[i] = mat[i] = False
+    if mat.any():
+        free = desk & ~table & ~mat & (part == 0)
+        # 들뜬 끝은 flat_objects에서 양옆을 살핀 거리까지 붙인다.
+        gap = np.where(z - thick >= 5, 35, 25)
+        mat[fringe(P, P[:, :2], z - thick, mat, free, gap)] = True
         add("mat", mat, f"책상과 나란한 넓은 판, 두께 약 {thick:.1f}mm")
-    table[fringe(P, P[:, :2], z, table, free & ~mat)] = True
+    table[fringe(P, P[:, :2], z, table, desk & ~table & (part == 0))] = True
     add("table", table, "책상 높이 부근의 수평면", sure=True)
     corner, right, up, w, h = clean_map.rack_frame(rack)
     n = np.cross(right, up)
@@ -147,9 +204,12 @@ def classify(P, height, rack, sticks, tools):
     for name, center, kind, why in sticks:
         a, b = hang.rod(kind).T
         rod = center + a[:, None] * n + b[:, None] * up
-        dist = cKDTree(rod).query(P, distance_upper_bound=25)[0]
+        dist = cKDTree(rod).query(P, distance_upper_bound=32)[0]
         near = np.minimum(near, dist)
         rods.append((name, kind, why, rod, dist <= hang.ROD / 2 + 4))
+    for i, mm in flat_objects(Q[:, :2], d, face, board & (part == 0) & (near >= 22), near):
+        add("object", i, f"걸이판 면에서 약 {mm:.1f}mm 솟은 납작한 물건")
+        face[i] = False
     free = board & ~face & (part == 0) & (near > hang.ROD / 2 + 4)
     face[fringe(P, Q[:, :2], d, face, free)] = True
     add("rack", face, "걸이판 범위 안에서 면과 15mm 이내", sure=True)

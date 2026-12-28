@@ -108,3 +108,72 @@ def test_outside_and_small():
     objects = {o["name"]: o["points"] for o in parts if o["kind"] == "object"}
     assert objects == {"작업장 밖": 7, "작은 조각": 2, "": 36}
     assert ids[-1] == ids[-2] and ids[-3] == ids[-4]
+
+
+def test_flat_objects():
+    mat = block((100, 400), (-150, 150), (10, 10))
+    wrench = np.vstack([block((448, 560), (0, 16), (7, 7)),
+                        block((424, 440), (-8, 24), (7, 7)),
+                        block((568, 584), (-8, 24), (7, 7))])
+    knife = block((160, 320), (0, 24), (17, 17))
+    hung = block((192, 208), (-393, -393), (280, 424))
+    P = np.vstack([TABLE, mat, BOARD, wrench, knife, hung])
+    parts, ids = sp.classify(P, 0, RACK, [HOOK], {})
+    assert sum(o["kind"] == "object" for o in parts) == 3
+    end = len(P)
+    for points, label in [(hung, "걸이판"), (knife, "깔판"), (wrench, "책상")]:
+        k = ids[end - 1]
+        assert np.all(ids[end - len(points):end] == k)
+        obj = parts[k - 1]
+        assert obj["kind"] == "object" and not obj["sure"]
+        assert label in obj["why"] and "7.0mm" in obj["why"]
+        end -= len(points)
+
+
+def test_bent_surface_and_edges():
+    table = TABLE.astype(float)
+    table[:, 2] = 4 * np.sin(table[:, 0] / 100) + np.random.default_rng(0).normal(0, .6, len(table))
+    mat = block((100, 400), (-150, 150), (10, 10))
+    edge = block((100, 400), (154, 170), (17, 17))
+    plate = block((184, 216), (-393, -393), (440, 464))
+    seam = block((80, 320), (-393, -393), (200, 200))
+    P = np.vstack([table, mat, edge, BOARD, plate, seam])
+    parts, _ = sp.classify(P, 0, RACK, [HOOK], {})
+    assert not any(o["kind"] == "object" for o in parts)
+
+
+def test_tool_beside_mat():
+    mat = block((100, 396), (-150, 150), (10, 10))
+    for gap in (8, 16, 24):
+        tool = block((396 + gap, 412 + gap), (-64, 64), (7, 7))
+        parts, ids = sp.classify(np.vstack([TABLE, mat, tool]), 0, RACK, [], {})
+        assert np.all(ids[-len(tool):] == ids[-1])
+        assert parts[ids[-1] - 1]["kind"] == "object"
+        assert parts[ids[-1] - 1]["points"] == len(tool)
+
+
+def test_lifted_mat_edge():
+    mat = block((100, 400), (-150, 146), (10, 10))
+    edge = block((100, 400), (154, 178), (17, 17))
+    parts, ids = sp.classify(np.vstack([TABLE, mat, edge]), 0, RACK, [], {})
+    assert np.all(ids[-len(edge):] == ids[-1])
+    assert parts[ids[-1] - 1]["kind"] == "mat"
+
+
+def test_rack_seam():
+    seam = block((80, 320), (-393, -393), (200, 216))
+    parts, ids = sp.classify(np.vstack([BOARD, seam]), 0, RACK, [], {})
+    obj = parts[ids[-1] - 1]
+    assert obj["kind"] == "object" and not obj["sure"]
+
+
+def test_short_tool_under_hook():
+    plate = block((184, 216), (-393, -393), (440, 464))
+    rod = block((200, 200), (-384, -360), (450, 450))
+    for bottom in (370, 368):
+        tool = block((192, 208), (-393, -393), (bottom, 450))
+        parts, ids = sp.classify(np.vstack([BOARD, plate, rod, tool]), 0, RACK, [HOOK], {})
+        obj = parts[ids[-len(tool)] - 1]
+        assert obj["kind"] == "object" and not obj["sure"]
+        assert obj["points"] >= 20
+        assert obj["id"] not in ids[:-len(tool)]
