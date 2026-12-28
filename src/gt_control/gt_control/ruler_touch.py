@@ -3,7 +3,7 @@
 자 위 10cm에서 천천히 내려가, 자에 닿으면 바로 멈추고 다시 올라온다. 아직 힘을 줘서 누르지는 않는다.
 
   ros2 run gt_control ruler_touch check    계산만 한다. 로봇을 움직이지 않는다.
-  ros2 run gt_control ruler_touch run      비상정지 버튼을 잡고 사람이 실행한다.
+  ros2 run gt_control ruler_touch run      로봇을 움직여 시험한다.
 
 힘이 5N을 넘으면 바로 올라와 처음 위치로 돌아간다. 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 그 자리에서 정지.
 잰 값은 기록 폴더의 touch_날짜_시간.csv 와 log.txt에 남는다.
@@ -153,7 +153,7 @@ def main():
         h.make_plan()
         if cmd == "check":
             return log.info("계산만 했습니다. 로봇은 움직이지 않았습니다.")
-        log.info("이제 로봇이 움직입니다. 자와 팔 둘레에서 손을 치우고 비상정지 버튼을 잡으세요.")
+        log.info("이제 로봇이 움직입니다. 자와 팔 둘레에서 손을 치우세요.")
         if input("시작하려면 y를 누르고 Enter: ").strip().lower() != "y":
             return log.info("움직이지 않고 끝냅니다.")
         h.go()
