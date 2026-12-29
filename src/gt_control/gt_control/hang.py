@@ -155,6 +155,17 @@ def fit(tool, hooks):
     return Fit(margin >= ERROR, margin, f"손잡이 옆 {between_rods:.0f}, 머리가 걸치는 여유 {on_rods:.0f}")
 
 
+def slack(tool, hooks, shift, roll=0.0):
+    """걸린 공구가 오른쪽으로 shift만큼 치우치고 자루 끝이 오른쪽으로 roll도 기울었을 때 옆으로 남는 여유. 음수면 그렇게 걸려 있을 수 없다."""
+    if tool["way"] == "hole":
+        return fit(tool, hooks).margin - abs(shift)
+    half = np.linalg.norm(hooks[0][1] - hooks[1][1]) / 2
+    lean = (OVER + ROD) * np.tan(np.radians(abs(roll)))          # 들고 나오는 동안 막대 옆을 지나는 자루가 기운 만큼
+    beside = half - ROD / 2 - tool["neck"] / 2 - abs(shift) - lean
+    on_rods = min(tool["left"] - shift, tool["right"] + shift) - half     # 머리는 양쪽 길이가 다르다
+    return min(beside, on_rods)
+
+
 def points(tool, hooks, rack, before=BEFORE[0]):
     """공구의 거는 점이 지나는 [(이름, 위치)]. 휜 막대의 모양을 따라 들어가고, 마지막에 내려 얹는다."""
     o, kinds = np.mean([h[1] for h in hooks], 0), [h[2] for h in hooks]

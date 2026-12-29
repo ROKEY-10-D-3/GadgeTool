@@ -17,7 +17,14 @@ _DIFF = re.compile(f"(?:{_SMALL}|{_SAVED}|하고|이랑|랑|과|와|상태|뭐)*
                    f"|(?:달라졌|바뀌었|바꼈)(?:어요?|나요?|는지{_SEE}))")
 _DONE = "(?:(?:작업|일)[이은]?다?)?끝났(?:어요?|으니까?)"
 _TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
-_WHERE = re.compile("(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
+_WHERE = re.compile("(?:은|는|이|가|지금|좀)*(?:어딨(?:어|지|니|나|냐|노)요?|어디(?:로)?(?:갔어|갔지|갔나|뒀지)요?|(?:지금)?있(?:어요?|나요?|니)$)|(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
+
+
+_ALL = "(?:책상(?:위)?|공구(?:들)?|전부|모두|다|싹)"
+_CLEAR = re.compile(f"(?:이제|좀|을|를|은|는|에|있는|거|것)*{_ALL}(?:{_ALL}|이제|좀|을|를|은|는|에|있는|거|것)*(?:(?:치워|걸어|정리해|정리좀해|정리){_PLEASE}|(?:제자리|원래자리)에?(?:놔|갖다놔|걸어){_PLEASE})")
+_TOOLS = re.compile("(?:지금|여기|걸이판에|거치대에)*(?:(?:무슨|어떤)공구(?:가|들이)?있(?:어|니|나)요?|공구(?:는|가)?(?:뭐|뭐뭐|뭐가)있(?:어|니|나)요?|뭐뭐있(?:어|니|나)요?|공구목록(?:좀)?(?:(?:보여|알려)(?:줘|주세요))?"
+                    "|(?:빈|비어있는)(?:후크|자리|고리|데|곳)(?:는|가|이)?(?:어디야|어디있어|있어|있나|몇번이야|알려줘)?요?|걸려있는(?:거|것|공구)(?:들)?(?:다|전부|모두)?(?:말해|알려|읽어|보여)(?:줘|봐|줄래)?)")
+_MISSING = re.compile("(?:뭐가?|혹시|지금)*(?:빠진|없어진|안걸린|안돌아온)(?:거|것|공구)(?:는|가)?(?:없어|없지|있어|있나|뭐야|있는지봐줘|알려줘)?요?|뭐가?(?:바뀌었|달라졌|없어졌|빠졌)(?:어|지)요?")
 
 
 def report(whole, aliases, known):
@@ -101,8 +108,15 @@ def understand(text, aliases, known):
         return "diff", []
     if _TIDY.fullmatch(whole) and "가위" not in whole and not re.search(r"[?？]\W*$", text):   # 가, 위는 조사로도 읽힌다
         return "tidy", "saved" if saved else "home"
+    if _CLEAR.fullmatch(whole) and not re.search(r"[?？]\W*$", text):
+        return "tidy", "home"
+    if _MISSING.fullmatch(whole):
+        return "diff", []
+    if _TOOLS.fullmatch(whole):
+        return "list", []
     if _LOOK.fullmatch(whole) and (rack or re.search("걸려|걸린|걸렸", whole)):
         return "list", []
+    whole = re.sub("^(?:지금|혹시)+", "", whole)
     for alias, tools in sorted(aliases.items(), key=lambda a: -len(a[0])):
         alias = re.sub(r"\s", "", alias)
         if whole.startswith(alias) and _WHERE.fullmatch(whole[len(alias):]):

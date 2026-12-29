@@ -7,7 +7,7 @@
 | 정보 | 한 곳 |
 |---|---|
 | 이름(영어, 한글) | `src/gt_voice/gt_voice/tools.py` |
-| 걸고 잡는 데 쓰는 치수 | `docs/scene/tools.json`. `layout1`도 이 파일을 쓴다 |
+| 걸고 잡는 데 쓰는 치수 | `docs/scene/tools.json`. `layout1`도 이 파일을 쓴다. 자루 두께, 무게중심 같은 [빼기용 값](hang.md#카메라로-재고-빼기) |
 | 별명, 작업과 소재의 관계 | [db/tools.cypher](../db/tools.cypher) |
 | 후크가 꽂힌 자리 | [hooks.json](scene/hooks.json) |
 | 정한 자리, 지금 걸린 곳, 가림 | [Neo4j](places.md) |

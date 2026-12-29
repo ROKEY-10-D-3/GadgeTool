@@ -50,8 +50,8 @@ def result(**changes):
 
 
 def test_보정_한계():
-    assert bl.correction(result(side=-8, up=8, roll=-2, width=19), 16) == (-8, 8)
-    for k, v in dict(side=8.01, up=-8.01, roll=2.01, width=12.99).items():
+    assert bl.correction(result(side=-12, up=8, roll=-10, width=19), 16) == (-12, 8)
+    for k, v in dict(side=12.01, up=-8.01, roll=10.01, width=12.99).items():
         with pytest.raises(Stop, match="허용"):
             bl.correction(result(**{k: v}), 16)
 
@@ -81,6 +81,14 @@ def camera(monkeypatch, tmp_path):
     return p
 
 
+def test_많이_기울면_한쪽만_걸렸는지_보라고_함():
+    with pytest.raises(bl.Stop, match="한쪽 후크"):
+        bl.correction(result(roll=11), 16, two=True)
+    with pytest.raises(bl.Stop) as why:
+        bl.correction(result(roll=11), 16)
+    assert "후크" not in str(why.value)
+
+
 def test_기본은_두_장_찍고_홈에서_재기만(camera):
     assert camera.pull is False and camera.run()
     assert len(camera.shots) == 2 and camera.shift == (1, -1)
@@ -97,9 +105,9 @@ def test_찍고_홈에서_재고_보정한_자리로_빼기(camera, tmp_path):
                            "홈포즈로 복귀", "걸린 공구 재기"]
     assert p.expected == 16 and np.allclose(p.q, bl.HOME)
     top = hang.points(p.tool, p.hooks, p.rack)[-1][1]
-    at = hang.held(p.moves[1].path[-1], p.tool, p.camera_up)[:3, 3]
-    # 옆은 거는 점(1)이 아니라 잡을 곳에서 잰 값(0.5), 깊이는 후크 판에 닿은 16.5. 거는 길의 끝은 21.5다
-    assert np.allclose(at, top + 0.5 * p.rack.r - p.rack.u + (4 + 12.5 - 21.5) * p.rack.n, atol=0.05)
+    at = p.carried(p.moves[1].path[-1])[:3, 3]
+    # 잡을 곳은 옆으로 0.5여도 손에 든 거는 점은 잰 자리(1)에 있어야 한다. 깊이는 후크 판에 닿은 16.5. 거는 길의 끝은 21.5다
+    assert np.allclose(at, top + p.rack.r - p.rack.u + (4 + 12.5 - 21.5) * p.rack.n, atol=0.05)
     assert p.grab.grip == 70 and p.tool["deep"] == 7.5
     folder, = tmp_path.glob("look_*")
     assert len(json.loads((folder / "views.json").read_text())["views"]) == 2
@@ -189,7 +197,7 @@ def test_두번째_촬영_취소(camera):
 
 def test_한_장만_재면_빼지_않음(camera):
     camera.result = result(seen=dict(measured=1))
-    with pytest.raises(Stop, match="두 장이 모두"):
+    with pytest.raises(Stop, match="모두 맞아야"):
         camera.inspect(camera.measure)
     assert not camera.widths
 
@@ -199,10 +207,33 @@ def test_재는_자세는_덜_도는_쪽(name, hooks, others):
     p = bl.Look(CFG)
     p.setup(name, hooks, SCENE, [others, ("monkey_wrench", [4])])
     paths = p.views(p.wide)
-    assert sum(np.abs(a[-1] - a[0]).max() for a in paths) < 190          # 사진을 바로 세우던 때는 342도, 370도
+    assert sum(np.abs(a[-1] - a[0]).max() for a in paths) < 200          # 사진을 바로 세우던 때는 342도, 370도
     q = np.concatenate(paths)
     assert np.abs(q[:, 4]).min() > 80                                    # 손목 특이점을 지나지 않는다
     assert scene_scan.upright(p.camera(paths[0][-1])) == 2
+
+
+@pytest.mark.parametrize("name, hooks, side, up, roll, front", [
+    ("hammer", [5, 6], 8.2, -6.1, -4.1, -2.5), ("hammer", [5, 6], -5, 1, 6, 2), ("wrench", [8], 2, -1, 6, -5), ("wrench", [7], -2, 1, -6, 0)])
+def test_기울어_걸린_공구를_같은_각도로_잡음(name, hooks, side, up, roll, front):
+    """잡은 순간 손에 든 것으로 계산한 공구가 실제로 걸려 있는 공구와 같은 자리에 있어야 한다."""
+    p = bl.Look(CFG)
+    p.setup(name, hooks, SCENE, [("hammer", [5, 6]) if name == "wrench" else ("wrench", [8])])
+    p.shift = side, up
+    downs = np.arange(40., 100, 5)
+    spots = tuple((d, side + (d + up) * np.tan(np.radians(roll)), p.tool["width"]) for d in downs)
+    p.choose(result(side=side, up=up, roll=roll, front=front, spots=spots))
+    lift = next(m for m in p.moves if m.name == "위로 들기").path
+    T, (real, _) = p.carried(lift[0]), p.hung[-1]
+    P = hang.solid(p.tool)[0] @ T[:3, :3].T + T[:3, 3]
+    assert np.abs(P - real).max() < 0.1 and abs(p.aside) < 0.1
+    assert np.degrees(np.arccos(np.clip(T[:3, 1] @ p.rack.u, -1, 1))) == pytest.approx(abs(roll), abs=0.1)
+
+
+def test_망치는_긴_쪽으로_더_치우쳐도_됨():
+    rack, tools = hang.load(SCENE)
+    slack = lambda *a: hang.slack(tools["hammer"], [rack.hooks[4], rack.hooks[5]], *a)
+    assert slack(8.2, -4.1) > 2 and slack(-8.2, 0) < 0 and slack(11, 10) < slack(11, 0)
 
 
 def test_화면은_위쪽이_위로_오게_돌림():

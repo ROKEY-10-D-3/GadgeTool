@@ -10,6 +10,9 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
+from gt_control import hung_find
+from gt_control.hung_grip import ONE_SIDE
+
 S = 4                         # 판을 정면으로 편 사진의 1mm당 화소 수
 X, Y = 60, 50                 # 거는 점 왼쪽, 위쪽 여백
 PADS = 10.0                   # 손끝 면의 절반 폭. 잡을 곳에서 위아래로 이만큼 닿는다
@@ -55,19 +58,7 @@ def surface(gray, depth, H, distance, out, thick):
 
 
 def anchor(mask, tool):
-    """자루를 수직으로 돌린 뒤 머리 밑면이나 고리 안쪽을 찾는다. 원점은 자루 중심선을 연장한 점."""
-    if tool["way"] == "hole":
-        contours, tree = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
-        for c, link in zip(contours, tree[0] if contours else ()):
-            if link[3] < 0 or len(c) < 10:
-                continue
-            (x, y), (a, b), _ = cv2.fitEllipse(c)
-            if abs(x/S-X) > 2 or abs(y/S-Y) > 10:
-                continue
-            if max(abs(d/S-tool["hole"]) for d in (a, b)) < 1.6:
-                return x/S-X, y/S-Y
-        raise ValueError("렌치 구멍이 가렸거나 크기가 다름")
-
+    """자루를 수직으로 돌린 뒤 망치 머리 밑면을 찾는다. 원점은 자루 중심선을 연장한 점."""
     ends = []
     for sign, length in ((-1, tool["left"]), (1, tool["right"])):
         cols = X*S + sign*np.arange(round((tool["neck"]/2+3)*S), round(length*S))
@@ -136,8 +127,10 @@ def outline(gray, tool, seen):
     straight = cv2.warpAffine(mask, M, gray.shape[::-1], flags=cv2.INTER_NEAREST)
     x0, y0 = anchor(straight, tool)
     side, up = offset+c*x0+s*y0, s*x0-c*y0
-    if abs(side) > 10 or abs(up) > 10 or abs(np.degrees(angle)) > 12:
-        raise ValueError("거는 점이나 기울기가 예상 범위 밖")
+    if abs(np.degrees(angle)) > 12:
+        raise ValueError(f"자루가 {abs(np.degrees(angle)):.0f}도 기울어 있음. {ONE_SIDE}")
+    if abs(side) > 13 or abs(up) > 10:
+        raise ValueError("거는 점이 예상 범위 밖")
     at = round((Y+y0+tool["grip"])*S)
     band = straight[at-3*S:at+3*S+1]
     a, b = band.argmax(1)/S-X, X-band[:, ::-1].argmax(1)/S
@@ -174,6 +167,45 @@ def common(found):
     return tuple(out)
 
 
+def through_hole(shots, rack, hook, tool):
+    """구멍으로 건 공구. 구멍이 원인지, 공구가 어두운지 따지지 않는다. measure와 같은 값을 돌려준다."""
+    from gt_control import hang
+
+    shots = list(shots)
+    seen, nan = dict(views=len(shots), depth=0, measured=0), float("nan")
+    path_end = (hang.points(tool, [hook], rack)[-1][1] - hook[1]) @ rack.n
+    down = (tool["hole"] - hang.ROD) / 2                      # 예상한 구멍 가운데는 후크 자리에서 이만큼 아래다
+    front = nan
+    try:
+        founds = []
+        for shot in shots:
+            founds.append(hung_find.find(shot, rack, [hook], tool.get("down", 160)))
+            seen["measured"] = seen["depth"] = len(founds)
+        if len(founds) < 2:
+            raise ValueError("사진이 두 장은 있어야 함")
+        front = float(np.median([f.front for f in founds]) - tool["thick"] / 2 - seat(tool, path_end))
+        rolls = [np.degrees(np.arctan(f.slope)) for f in founds]
+        sides = [f.slope * tool["grip"] + f.offset for f in founds]
+        spread = [np.ptp(sides), np.ptp(rolls), np.ptp([f.front for f in founds])]
+        seen.update(zip(("side_range", "roll_range", "front_range"), np.round(spread, 2).tolist()))
+        seen["rows"] = round(min(f.seen for f in founds), 3)
+        if (np.array(spread) > [2, 2, 6]).any():
+            raise ValueError("사진마다 공구 위치가 다름")
+        if not -9 <= front <= 10:
+            raise ValueError(f"공구가 앞뒤로 {front:.1f}mm 벗어남")
+        side, low, room = hung_find.opening(shots, rack, hook, founds)
+        seen["hole"] = round(2 * room, 1)
+        if not -6 <= 2 * room - tool["hole"] <= 3:              # 두께에 가려 조금 작게 보인다. 작게 보는 쪽이 안전하다
+            raise ValueError(f"구멍이 {2 * room:.1f}mm로 보임(등록 {tool['hole']:.1f}mm)")
+        places = common([grips(f.down - down, f.left, f.right, f.slope, tool) for f in founds])
+        width = min(places, key=lambda p: abs(p[0] - tool["grip"]))[2] if places else nan
+        if not places:
+            raise ValueError("손끝이 고르게 닿을 곳이 없음")
+    except ValueError as e:
+        return Hung(False, str(e), *[nan] * 4, seen, front)
+    return Hung(True, "", side, down - low, float(np.median(rolls)), width, seen, front, places)
+
+
 def measure(shots, rack, hooks, tool):
     """shots는 (BGR, 깊이 mm, K, 카메라에서 로봇으로 가는 4x4)들. 실패하면 보정값은 쓰지 않는다.
     seen은 화면에 든 장수, 깊이를 쓴 장수, 잰 장수, 자루 양쪽이 보인 최소 비율과 사진 간 최대 차이다.
@@ -188,6 +220,8 @@ def measure(shots, rack, hooks, tool):
 
     if len(hooks) != (1 if tool["way"] == "hole" else 2):
         return fail("후크 수가 맞지 않음")
+    if tool["way"] == "hole":
+        return through_hole(shots, rack, hooks[0], tool)
     spot = hang.points(tool, hooks, rack)[-1][1]
     path_end = (spot-hooks[0][1]) @ rack.n
     out = seat(tool, path_end)

@@ -16,15 +16,17 @@ from rclpy.node import Node
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage, Image
+from std_msgs.msg import String
 
 from gt_interfaces.msg import VoiceCommand
-from gt_voice.advice import Advisor
+from gt_voice import talk
+from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import WAKE, Result, parse, stop_action
+from gt_voice.command import WAKE, Result, halts, parse, stop_action
 from gt_voice.ruler_voice import ANSWER, EARS_ENV, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
-from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
+from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
 from gt_voice.wake import LocalEar, ModelWake, SpeechWake
 
 # 화면의 취소와 poll이 대화를 동시에 바꾸지 않게 한다. 조회 중에는 잡지 않는다.
@@ -46,6 +48,13 @@ def to_wav(audio):
 
 def generation(node):
     return getattr(getattr(node, '_button', node), 'generation', None)
+
+
+def remember(node, text='', tool=''):
+    """"그거 다시 줘"에 쓸 최근 말과 공구를 남긴다."""
+    if not hasattr(node, '_heard'):
+        node._heard = deque(maxlen=8)
+    node._heard.append((text, tool))
 
 
 class Button:
@@ -89,6 +98,10 @@ class ListenNode(Node):
         if button is None:  # gt_ui에서는 RosLink가 받는다
             self._mine = deque(maxlen=10)
             self.create_subscription(VoiceCommand, 'voice_command', self.hear, 10)
+        self._doing = ('', '', 0.0)  # 공구 작업의 (단계, 안내, 받은 시각)
+        self.create_subscription(String, 'task_state', self.watch, 10)
+        self._halted = None
+        self._stop_ear = StopEar(self.overhear)
         self._camera = Camera()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, '/camera/color/image_raw', lambda msg: self.save(msg, False), qos)
@@ -111,6 +124,33 @@ class ListenNode(Node):
                 self._mine.remove(sent)
                 return
         self.forget()
+
+    def watch(self, message):
+        state = re.match(r'\[tool_task\] (.+?) · (.*)', message.data, re.S)
+        if state:
+            self._doing = (state[1], state[2], time.monotonic())
+
+    def doing(self):
+        """지금 하는 공구 작업의 (단계, 안내). 쉬고 있거나 소식이 3초 넘게 없으면 빈 값"""
+        kind, text, at = getattr(self, '_doing', ('', '', 0.0))
+        return (kind, text) if kind not in ('', '대기') and time.monotonic() - at < 3.0 else ('', '')
+
+    def overhear(self, audio):
+        """움직이는 동안 시동어 없이 한 말. 멈추라는 말만 따르고 나머지는 버린다."""
+        try:
+            text = self._client.audio.transcriptions.create(
+                model=self._stt_model, language='ko', file=('speech.wav', to_wav(audio))).text.strip()
+        except Exception as error:
+            self.get_logger().warning(f'움직이는 동안의 말을 글로 바꾸지 못함: {error}')
+            return
+        if not halts(WAKE.sub('', text)) or ListenNode.doing(self)[0] not in ('이동 중', '확인 중', '확인 대기'):
+            return
+        ListenNode.forget(self)                                # 묻던 것과 보내려던 명령부터 버린다
+        self.get_logger().info(f'시동어 없이 멈춤: "{text}"')
+        if hasattr(self._button, 'stop'):
+            self._button.stop('멈춰')
+        else:
+            self._halted = True  # 발행은 듣는 스레드가 한다
 
     def make_wake(self, engine, paths, threshold):
         if engine not in ('auto', 'speech', 'model', 'button'):
@@ -200,6 +240,7 @@ class ListenNode(Node):
         button = getattr(self, '_button', None)
         self._request = getattr(button, 'typed_request', generation(self))
         self.get_logger().info(f'글로 입력: "{text}"')
+        remember(self, text)
         if self._notify('text', text):
             ListenNode.forget(self)
         else:
@@ -215,6 +256,9 @@ class ListenNode(Node):
         self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter') + ' (글로 쳐도 됩니다)')
         self._notify('waiting', self._wake.phrase if self._wake else None)
         self._recording = generation(self)
+        ear = getattr(self, '_stop_ear', None) if self._wake else None      # 버튼으로만 듣게 켰으면 따로 듣지 않는다
+        if ear:
+            ear.reset()
         while not called:
             if not rclpy.ok():
                 return None
@@ -229,10 +273,17 @@ class ListenNode(Node):
             if self._button.muted:
                 if self._wake:
                     self._wake.reset()  # 끄기 전의 소리가 다시 켠 뒤에 이어지지 않게 한다
+                if ear:
+                    ear.reset()
                 self._notify('level', (0.0, noise.threshold))
                 continue
             noise.add(frame)
             self._notify('level', (rms(frame), noise.threshold))
+            if ear:
+                if ListenNode.doing(self)[0] in ('이동 중', '확인 중') and getattr(self._button, 'wake', True):
+                    ear.feed(frame, noise.threshold)
+                else:
+                    ear.reset()
             if typed == '':
                 self.get_logger().info('버튼으로 시동')
                 break
@@ -299,6 +350,8 @@ class ListenNode(Node):
                 typed = True
             if typed:
                 self.poll()
+            elif hasattr(self, '_executor_voice'):
+                ListenNode.sync(self)       # 작업 상태가 묵으면 그 사이의 "멈춰"를 버리게 된다
         try:
             text = future.result()
         except OpenAIError as error:
@@ -314,6 +367,7 @@ class ListenNode(Node):
             text, request = command, generation(self)
         elif typed or request is not generation(self):
             return None
+        remember(self, command)
         self._request = request
         self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
         if self._taken:
@@ -338,7 +392,8 @@ class ListenNode(Node):
                 if hasattr(self, '_publisher'):
                     ListenNode.reply(self, Result(action=action), request)
                 return
-            if STOP.search(re.sub(r'[\W_]', '', text)):
+            if STOP.search(re.sub(r'[\W_]', '', text)):       # 멈추지 마, 어떻게 멈춰. 부른 뒤의 말을 조용히 버리지 않는다
+                self._notify('ask', '로봇을 멈추려면 "멈춰", 맡긴 일을 그만두려면 "취소"라고 말해 주세요.')
                 return
             deadline = time.monotonic() + LIMIT
             future = Future()
@@ -363,6 +418,27 @@ class ListenNode(Node):
             return Result(ask='공구 DB에 연결하지 못했습니다. 다시 말해 주세요.'), None
         if result.action:
             return result, None
+        kept, until, pending = dialog or (None, 0, None)
+        left = pending and time.monotonic() < pending[0]
+        if re.search(r'[?？]', text) and (re.sub(r'[\W_]', '', text) in YES or talk.agreed(text, '')) and (left or kept and time.monotonic() < until):
+            return Result(ask='그렇게 할까요? "응"이나 "아니"로 말해 주세요.'), dialog
+        if left and talk.agreed(text, pending[1]):
+            text = '응'
+        elif left and pending[1] == 'return' and re.sub(r'[\W_]', '', text) in YES:      # "걸어 둘까요?"에 "줘"
+            return Result(ask='걸어 둘지, 공구를 드릴지 다시 말해 주세요.'), None
+
+        def chat():
+            kind, note = ListenNode.doing(self)
+            aliases = self._db.tool_aliases()
+            said = talk.hear(text, aliases, talk.recent(getattr(self, '_heard', ()), aliases), kind and f'{kind} 상태예요. {note}')
+            if not said:
+                return None
+            offer = (time.monotonic() + WAIT, said.action, said.tool, None, {}, '') if said.action else None
+            return Result(ask=said.ask), (None, 0, offer)
+
+        asking = kept and time.monotonic() < until             # 되물은 것의 대답부터 본다
+        if text != '응' and not asking and (answer := chat()):
+            return answer
         if re.search('지마|지말|지않', re.sub(r'\s', '', text)):
             return Result(ask='필요한 작업을 다시 말해 주세요.'), None
         if re.search('칼.*자[를르].*(잡|고정|눌)', text):
@@ -376,20 +452,30 @@ class ListenNode(Node):
             return self._camera.see(client, names, self._judge_model)
 
         advisor = Advisor(self._db, see, check_front=getattr(self, 'check_front', False))
-        advisor.wait, advisor.until, pending = dialog or (None, 0, None)
+        advisor.wait, advisor.until = kept, until
         advice = advisor.hear(text)
         if advice:
             return advice, (advisor.wait, advisor.until, None)
-        if not self._judge_model or not text.strip() or '중 어느 것' in result.ask:
+        if asking and (answer := chat()):
+            return answer
+        if text != '응' and not self._judge_model or not text.strip() or '중 어느 것' in result.ask:
             return result, None
         agent = Agent(self._db, self._client.with_options(max_retries=0), see, self._judge_model)
         agent.pending = pending
         result = agent.hear(mend(text, None), deadline)
         return result, (None, 0, agent.pending)
 
-    def poll(self):
-        for _ in range(3 if hasattr(self, '_mine') else 2):  # 카메라 두 개와 단독 듣기의 명령
+    def sync(self):
+        """밀린 메시지를 받고, 시동어 없이 들은 멈춤을 보낸다."""
+        for _ in range(4 if hasattr(self, '_mine') else 3):  # 카메라 두 개, 작업 상태, 단독 듣기의 명령
             self._executor_voice.spin_once(timeout_sec=0)
+        if getattr(self, '_halted', None):
+            self._halted = None
+            ListenNode.forget(self)
+            ListenNode.reply(self, Result(action='stop'), generation(self))
+
+    def poll(self):
+        ListenNode.sync(self)
         request = getattr(self, '_work_request', None)
         work = self._work
         if not work:
@@ -412,6 +498,8 @@ class ListenNode(Node):
             if work is not self._work or request is not generation(self):
                 return
             self._work, self._dialog = None, dialog
+            if result.tool:
+                remember(self, tool=result.tool)
             if taken:
                 return
             ListenNode.reply(self, result, request)

@@ -14,6 +14,7 @@ import time
 import numpy as np
 from rclpy.logging import get_logger
 from scipy.spatial.distance import cdist
+from scipy.spatial.transform import Rotation
 
 from gt_control import grip, hang, posture, settings
 from gt_control.auto_calib import mat_to_pose
@@ -34,7 +35,7 @@ FRONT = 400                  # 팔과 공구가 사람 쪽(+y)으로 나가도 �
 MIDDLE = (450, 0, 250)        # 작업 공간 가운데 위의 거는 점(x, y)과 손끝 높이. 크게 도는 일은 여기까지에서 끝낸다
 DROP = 5.0                    # 공구 밑면이 책상에서 이만큼 떠 있을 때 놓는다
 ARM_POST = balls(ARM + [(0, (0, 0, -130), (0, 0, 0), 110)])
-SHIFT_LIMIT = 8.0
+SHIFT_LIMIT = (12.0, 8.0)     # 옆, 위아래. 이 안에서도 후크마다 남는 여유(hang.slack)를 따로 본다
 # 좌우와 위아래는 12N / 2000N/m = 6mm까지 밀린다. 멈춘 뒤에는 후크 여유 4mm 안에 들어야 한다.
 STIFFNESS = (2000.0, 2000.0, 3000.0, 200.0, 200.0, 200.0)
 PULL_LIMIT = 12.0            # N. 순응을 켜기 전부터 끈 직후까지
@@ -110,7 +111,7 @@ class Take(Return):
         self.shift, self.hard = shift, hard
 
     wrist = 1
-    aside, tilted, board_room = 0.0, np.eye(3), np.inf     # 똑바로, 판에서 떨어져 든 공구. setup이 걸린 모양대로 바꾼다
+    aside, board_room = 0.0, np.inf     # 똑바로, 판에서 떨어져 든 공구. setup이 걸린 모양대로 바꾼다
     grab = None               # board_look이 재서 고른 잡을 곳(hung_grip.Grab). 없으면 등록한 치수대로 잡는다
     remote = False            # 영상 창을 띄울 수 없으면 브라우저로 본다. 명령으로 켤 때 정한다
 
@@ -135,15 +136,20 @@ class Take(Return):
                 self.others.append(lying(tools[other], at, self.table))
         shift = np.asarray(self.shift, float)
         if shift.shape != (2,) or not (np.abs(shift) <= SHIFT_LIMIT).all():
-            raise Stop(f"공구 자리 보정은 좌우, 위아래 각각 {SHIFT_LIMIT:g}mm까지입니다.")
-        if abs(shift[0]) > margin:
-            raise Stop(f"공구가 옆으로 {shift[0]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다. 잘못 쟀거나 제대로 걸리지 않았습니다.")
+            raise Stop(f"공구 자리 보정은 좌우 {SHIFT_LIMIT[0]:g}mm, 위아래 {SHIFT_LIMIT[1]:g}mm까지입니다.")
+        roll = self.grab.roll if self.grab else 0.0
+        spare = hang.slack(tool, self.hooks, shift[0], roll)
+        if spare < 0:
+            raise Stop(f"공구가 옆으로 {shift[0]:.1f}mm, {roll:.1f}도 벗어나 후크 여유를 {-spare:.1f}mm 넘습니다. 잘못 쟀거나 제대로 걸리지 않았습니다.")
         if tool["way"] == "hole" and abs(shift[1]) > margin:
             raise Stop(f"공구가 위아래로 {shift[1]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다.")
         self.offset = shift[0] * self.rack.r + shift[1] * self.rack.u
         self.rise = self.offset
         if tool["way"] == "head" and shift[1] < 0:     # 망치 머리가 후크를 넘는 높이는 낮추지 않는다
             self.rise = self.offset - shift[1] * self.rack.u
+        if tool["way"] == "head":                              # 기운 머리는 한쪽이 낮다. 그만큼 더 들어 후크를 넘는다
+            half = np.linalg.norm(self.hooks[0][1] - self.hooks[1][1]) / 2
+            self.rise = self.rise + self.rack.u * half * np.tan(np.radians(abs(roll)))
         P, r = hang.hung(tool, self.hooks, self.rack)
         end = (hang.points(tool, self.hooks, self.rack)[-1][1] - self.hooks[0][1]) @ self.rack.n
         # 후크 판보다 안쪽에는 걸릴 수 없다. 사진이 그렇게 재면 판에 닿은 것으로 본다
@@ -151,11 +157,16 @@ class Take(Return):
         self.sunk = self.rack.n * (depth - end)              # 거는 길의 끝보다 실제로 얼마나 바깥(+), 안쪽(-)에 걸려 있는지
         self.depth = depth
         self.board_room = depth - tool["thick"] / 2            # 걸려 있는 공구와 판 사이
-        self.aside = self.grab.side - shift[0] if self.grab else 0.0      # 거는 점에서 본 잡을 곳의 오른쪽 거리
-        a = np.radians(self.grab.roll) if self.grab else 0.0
-        self.tilted = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        self.beside = self.grab.side - shift[0] if self.grab else 0.0     # 걸려 있을 때 거는 점에서 본 잡을 곳의 오른쪽 거리
+        self.below = tool["grip"]                              # 아래쪽 거리
+        a = np.radians(roll)
+        tilted = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        # 손을 공구와 같은 각도로 돌려 잡는다. 손에서 보면 공구는 똑바르고, 거는 점까지의 거리만 조금 달라진다
+        self.turned = Rotation.from_rotvec(self.rack.n * a).as_matrix()
+        self.tool["grip"] = self.below * np.cos(a) + self.beside * np.sin(a)
+        self.aside = self.beside * np.cos(a) - self.below * np.sin(a)
         top, axes = hang.points(tool, self.hooks, self.rack)[-1][1], np.stack([self.rack.r, self.rack.u, self.rack.n])
-        P = ((P - top) @ axes.T) @ self.tilted.T @ axes + top
+        P = ((P - top) @ axes.T) @ tilted.T @ axes + top
         self.hung = [*self.others, (P + self.offset + self.sunk, r)]
         try:
             self.spots = np.atleast_2d(np.asarray(spot, float))
@@ -166,10 +177,9 @@ class Take(Return):
         log.info(f"{name}: 후크 여유 ±{margin:.1f}mm, 잡을 폭 {self.expected:.1f}mm")
 
     def carried(self, q):
-        """손에 든 공구의 자세(4x4). 기운 채로 잡으면 거는 점이 손의 가운데에서 벗어나 있다."""
+        """손에 든 공구의 자세(4x4). 거는 점은 손의 가운데에서 aside만큼 벗어나 있을 수 있다."""
         T = hang.held(q, self.tool, self.camera_up)
         T[:3, 3] -= T[:3, 0] * self.aside
-        T[:3, :3] = T[:3, :3] @ self.tilted
         return T
 
     def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=1):
@@ -242,15 +252,17 @@ class Take(Return):
         above = toward[-1]
         down = line(above, [F[:3, 3] - [0, 0, ABOVE]])
 
-        # 이미 걸린 공구를 비틀 수 없으므로 정면으로만 들어간다.
+        # 이미 걸린 공구를 비틀 수 없으므로 정면에서, 공구가 기운 만큼 손을 돌려 들어간다.
         points = [(name, p + self.rise) for name, p in hang.points(self.tool, self.hooks, self.rack)]
         points[-1] = points[-1][0], points[-1][1] + self.offset - self.rise
         points[-2:] = [(name, p + self.sunk) for name, p in points[-2:]]      # 걸린 깊이에서 똑바로 든 다음 막대를 따라 나온다
-        points = [(name, p + self.aside * self.rack.r) for name, p in points]                  # 기울어 걸리면 거는 점과 잡을 곳이 벗어난 거리가 다르다
-        grip_at, *pull = [hang.hand(p, self.tool, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
+        points = [(name, p + self.beside * self.rack.r) for name, p in points]                  # 기울어 걸리면 거는 점과 잡을 곳이 벗어난 거리가 다르다
+        there = {**self.tool, "grip": self.below}
+        grip_at, *pull = [hang.hand(p, there, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
         self.pull = np.array([grip_at, *pull]) - TCP_LENGTH * self.rack.n
         away = self.rack.n * hang.AWAY
-        front, _ = hang.hand(points[-1][1] + away, self.tool, self.rack, 0, self.camera_up)
+        front, _ = hang.hand(points[-1][1] + away, there, self.rack, 0, self.camera_up)
+        front[:3, :3] = self.turned @ front[:3, :3]          # 손끝을 지나는 축으로 도니 손끝 자리는 그대로다
         q = pose(front, self.wrist)
         q[5] = middle[5] + posture.turn(middle, q)[5]
         enter = line(q, [grip_at])

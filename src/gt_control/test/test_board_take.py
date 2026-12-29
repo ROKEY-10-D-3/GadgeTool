@@ -457,8 +457,8 @@ def test_걸린_공구_자리_보정():
             delta = 2 * t.rack.r + (up if i < 2 else lifted) * t.rack.u
             away = hang.AWAY * t.rack.n if i in (0, 4) else 0
             assert np.allclose(p, points[k][1] + delta + away)
-    for shift in ((-8.1, 0), (0, 9)):
-        with pytest.raises(Stop, match="보정"):
+    for shift, why in (((-8.1, 0), "후크 여유"), ((12.1, 0), "보정"), ((0, 8.1), "보정")):
+        with pytest.raises(Stop, match=why):
             bt.Take(CFG, shift).setup("hammer", [2, 3], SCENE)
 
 

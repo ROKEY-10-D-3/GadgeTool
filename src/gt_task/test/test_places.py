@@ -292,6 +292,14 @@ def test_잃어버린_공구(places):
     assert not any(h["tools"] for h in now["hooks"]) and {h["state"] for h in now["hooks"]} == {p.UNKNOWN}
 
 
+def test_걸었지만_못_본_공구(places):
+    places.lies("hammer", "책상", "tool_task")
+    places.hung_unseen("hammer", [LEFT, RIGHT], "tool_task")
+    now = places.state()
+    assert {h["id"]: h["state"] for h in now["hooks"] if h["tools"]} == {LEFT: p.UNKNOWN, RIGHT: p.UNKNOWN} and not now["lying"]
+    assert places.take_plan("hammer")[-1]["from"]                # 다음에 뺄 수 있다
+
+
 def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):
     """새 id가 다른 후크의 옛 id와 겹쳐도 정한 자리와 걸린 공구를 잃지 않는다."""
     places.set_home("hammer", [LEFT, RIGHT])
