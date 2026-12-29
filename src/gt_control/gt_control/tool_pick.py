@@ -23,7 +23,7 @@ from gt_vision.grasp import CannotGrasp, plan, to_plane
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings
-from gt_control.grasp import CLEAR, grip_height, tip_length
+from gt_control.grasp import grip_height, tip_length
 from gt_control.posture import candidates, follow
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
@@ -49,7 +49,8 @@ ABOVE = 150.0                 # 잡을 높이보다 이만큼 위에서 똑바�
 RAISE = 30.0                  # 집은 뒤 드는 높이
 HOLD = 3.0                    # 든 채로 떨어지지 않는지 보는 시간(초)
 DOWN = 30.0                   # 오르내리는 속도(mm/초)
-FORCE = 20                    # 쥐는 힘(N)
+DEEP = 0.5                    # 다 오므라들었을 때 손끝과 바닥 사이(mm). 최대한 깊게 문다. board_take는 grasp.CLEAR(3mm)를 그대로 쓴다
+FORCE = 40                    # 쥐는 힘(N). RG2의 최대. 2026-12-29 20N으로 들고 돌리다 손끝에서 돌아가 놓쳐 올렸다
 EMPTY = 4.0                   # 오므린 폭이 이보다 작으면 못 잡은 것이다
 SLIP = 3.0                    # 드는 동안 폭이 이만큼 변하면 미끄러진 것이다
 
@@ -303,7 +304,7 @@ class Pick(Scan):
     hole = None               # 구멍에 거는 공구면 {"size": 지름, "grip": 구멍에서 잡을 곳까지}(mm)
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     force = FORCE             # 쥐는 힘(N)
-    clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
+    clear = DEEP              # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
     min_rise = LOWEST         # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
     bgr = None                # 마지막으로 찍은 컬러 사진. 구멍에 거는 공구는 컬러로 찾는다
     held = None               # 공구를 들고 있으면 처음 잡은 폭(mm). 이동하고 재는 내내 이 폭을 확인한다
@@ -539,8 +540,8 @@ def parse_clear(text):
 def grip_options(parser):
     """누운 공구를 잡는 프로그램이 함께 쓰는 옵션"""
     parser.add_argument("--force", type=grip.parse_force, default=FORCE, help=f"쥐는 힘(N), 기본 {FORCE}")
-    parser.add_argument("--clear", type=parse_clear, default=CLEAR,
-                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {CLEAR:g}. 작을수록 깊게 문다")
+    parser.add_argument("--clear", type=parse_clear, default=DEEP,
+                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {DEEP:g}. 작을수록 깊게 문다")
 
 
 def main():

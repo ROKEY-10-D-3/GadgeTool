@@ -178,7 +178,7 @@ def test_세_번_집고_바닥에_닿지_않음(monkeypatch):
     f = Sim([BENCH, *hammer()], [""] * 4)
     f.run(3)
     assert len(said) == 3 and all("성공" in s for s in said)
-    assert CLEAR - 0.5 < f.lowest < 24
+    assert tp.DEEP - 0.5 < f.lowest < 24
     assert f.log[:4] == [-150, 30, -30, 150]
     assert np.abs(f.q - tp.HOME).max() < 0.1
 
@@ -213,7 +213,7 @@ def test_바닥_여유를_줄이면_그만큼_깊게_물고_놓쳐도_닿지_않
 
 
 @pytest.mark.parametrize("cls", ["pick", "tilt"])
-@pytest.mark.parametrize("argv, want", [([], (20, 3.0)), (["--force", "30", "--clear", "0.5"], (30, 0.5))])
+@pytest.mark.parametrize("argv, want", [([], (40, 0.5)), (["--force", "20", "--clear", "3"], (20, 3.0))])
 def test_힘과_바닥_여유가_그리퍼까지_전해짐(cls, argv, want, monkeypatch, tmp_path):
     from gt_control import tool_tilt as tt
     module, name = (tp, "Pick") if cls == "pick" else (tt, "Tilt")
