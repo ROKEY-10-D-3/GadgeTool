@@ -1,4 +1,4 @@
-"""voice_command 토픽에서 자 고정(hold)과 놓기(release)를 받는다. 마이크는 gt_voice의 listen만 듣는다."""
+"""voice_command 토픽에서 자 고정, 놓기, 멈춤과 취소를 받는다. 마이크는 gt_voice의 listen만 듣는다."""
 import select
 import sys
 import termios
@@ -17,34 +17,53 @@ READY = '기다리는 중입니다. 부른 뒤 "자 좀 잡아줘"라고 하세�
 
 
 class TopicEars:
-    """open("idle")이나 open("holding")으로 연 동안에만 받는다. 팔이 움직이는 동안 온 명령은 버린다."""
+    """팔이 움직이는 동안에도 멈춤과 취소는 받는다."""
 
     def __init__(self, node, clock=time.monotonic):
         self.node, self.clock, self.lock = node, clock, threading.Lock()
         self.state, self.since, self.got = None, 0.0, None
+        self.stopped = False
         self.sub = node.create_subscription(VoiceCommand, "voice_command", self.put, 10)
 
     def put(self, m):
-        if m.action not in ("hold", "release"):            # deliver 등은 다른 노드의 일이다
+        action = m.action
+        if action not in ("hold", "release", "stop", "cancel"):
             return
         with self.lock:
-            early = self.state == "idle" and m.action == "hold" and self.clock() - self.since < SETTLE
+            if self.state == "holding" and action == "cancel":
+                action = "release"
+            if action in ("stop", "cancel") and self.state != "idle":
+                self.stopped = True                        # close나 open("holding")에서도 지우지 않는다
+                if self.got == "hold":
+                    self.got = None
+                return
+            early = self.state == "idle" and action == "hold" and self.clock() - self.since < SETTLE
             if self.state is None or early:
-                log.info(f"  지금은 받을 수 없어 {m.action} 명령을 버렸습니다.")
+                log.info(f"  지금은 받을 수 없어 {action} 명령을 버렸습니다.")
             elif self.got != "release":                    # 놓으라는 말이 뒤에 온 말에 묻히지 않게 한다
-                self.got = m.action
+                self.got = action
 
     def open(self, state):
         with self.lock:
+            if state == "idle":
+                self.stopped = False
             self.state, self.since, self.got = state, self.clock(), None
 
     def close(self):
         self.open(None)
 
-    def take(self):
+    def take(self, written=None):
         with self.lock:
             got, self.got = self.got, None
+            if written and got not in ("release", "stop", "cancel"):
+                got = written
+            if got == "hold" and self.state == "idle":
+                self.state = None                         # 이때부터 온 멈춤은 출발 전에 확인한다
         return got
+
+    def releasing(self):
+        with self.lock:
+            return self.state == "holding" and self.got == "release"
 
     def alone(self):
         """음성 노드가 꺼져 있는지"""
@@ -70,11 +89,10 @@ def wait_hold(ears, idle):
     try:
         while True:
             idle()
-            line, got = typed(), ears.take()
+            line = typed()
             if line in ("q", "Q", "ㅂ"):
                 return False
-            if line:
-                got = parse(line, {}).action or "none"
+            got = ears.take((parse(line, {}).action or "none") if line else None)
             if got == "hold":
                 log.info("  -> 자를 고정하겠습니다.")
                 beep(880, 1175)

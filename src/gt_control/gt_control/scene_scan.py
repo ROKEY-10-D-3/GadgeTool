@@ -27,7 +27,7 @@ from gt_control import settings
 from gt_control.auto_calib import forward, joints_for
 from gt_control.cloud_view import save_ply
 from gt_control.robot import Stop
-from gt_control.ruler_hover import start
+from gt_control.ruler_hover import check_depth, start, wait_depth
 from gt_control.space import AROUND, CABLE, MARGIN, NEAR, Space, TOOL_BALLS, between, body, inside
 from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 
@@ -278,14 +278,29 @@ class Scan(Shoot):
     space = None
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
+    last_depth = None
+
+    def watch(self, start, left, limit, note):
+        if not len(self.ahead):
+            return super().watch(start, left, limit, note)
+
+        def go():
+            self.last_depth = wait_depth(self, time.monotonic)
+            start()
+        try:
+            return super().watch(go, left, limit, note)
+        finally:
+            self.last_depth = None
 
     def show(self, note, marks=(), draw=None):
-        _, bgr, dep = self.ros.frame()
-        if note.startswith("이동"):
+        t, bgr, dep = self.ros.frame()
+        if note.startswith("이동") or self.last_depth is not None:
             if self.blind():
                 raise Stop(self.what)
-            if dep is not None and len(self.ahead) and self.blocked(dep):
-                raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
+            if len(self.ahead):
+                self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
+                if dep is not None and self.blocked(dep):
+                    raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
         img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
         if self.web:

@@ -4,6 +4,7 @@
   python3 -m gt_control.hook_find 스캔폴더                      찾은 후크와 hooks.json을 비교해 보여 준다
   python3 -m gt_control.hook_find 스캔폴더 --picture 그림.png   찾은 자리를 그린 정면 그림
   python3 -m gt_control.hook_find 스캔폴더 --save               찾은 후크로 docs/scene/hooks.json의 "hooks"를 바꾼다
+  python3 -m gt_control.hook_find 스캔폴더 --kind bent --save   종류를 모르는 후크는 휜 것으로 보고 바꾼다
 
 스캔폴더는 scene_scan run이 남긴 폴더다. 정면으로 편 사진이 없으면 clean_map으로 '스캔폴더_clean'에 먼저 만든다.
 
@@ -110,6 +111,16 @@ def compare(found, known):
     return sorted(a & b), sorted(a - b), sorted(b - a)
 
 
+def dumps(data):
+    """hooks.json을 지금 모양대로(후크와 공구 하나에 한 줄) 쓴다"""
+    rows = lambda items: ",\n".join(items)
+    hooks = rows(f"  {json.dumps(h, ensure_ascii=False)}" for h in data["hooks"])
+    tools = rows(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in data["tools"].items())
+    rest = {k: v for k, v in data.items() if k not in ("hooks", "tools")}
+    more = "".join(f',\n "{k}": {json.dumps(v, ensure_ascii=False)}' for k, v in rest.items())
+    return f'{{\n "hooks": [\n{hooks}\n ],\n "tools": {{\n{tools}\n }}{more}\n}}\n'
+
+
 def front(scan):
     """정면으로 편 사진이 있는 폴더. 스캔폴더 자체에 없으면 clean_map으로 만든다"""
     if os.path.exists(os.path.join(scan, "rack.png")):
@@ -129,7 +140,12 @@ def picture(img, scene, hooks, file):
         m = (px[h["row"], h["cols"][0]] + px[h["row"], h["cols"][1]]) / 2
         color = {"bent": (0, 0, 220), "straight": (0, 160, 0)}.get(h["type"], (255, 0, 200))
         cv2.circle(note, tuple(int(v) for v in m + [0, 8 / MM]), int(18 / MM), color, 3)
-        cv2.putText(note, f"{h['row']}-{h['cols'][0]}", tuple(int(v) for v in m + [20 / MM, -8 / MM]),
+        label = f"{h['row']}:{h['cols'][0]}-{h['cols'][1]}"
+        width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)[0][0]
+        x = m[0] + 20 / MM
+        if x + width >= note.shape[1]:
+            x = m[0] - 20 / MM - width
+        cv2.putText(note, label, (int(x), max(18, int(m[1] - 8 / MM))),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
     pad = 40                                                 # 판 둘레 흰 여백에 구멍 번호를 적는다
     plain, note = (cv2.copyMakeBorder(i, pad, 0, pad, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255)) for i in (img, note))
@@ -147,6 +163,7 @@ def main(argv=None):
     p.add_argument("scan", type=os.path.expanduser)
     p.add_argument("--hooks", default=str(SCENE / "hooks.json"), help="비교하고 --save로 바꿀 hooks.json")
     p.add_argument("--save", action="store_true", help="찾은 후크로 hooks.json의 hooks를 바꾼다")
+    p.add_argument("--kind", choices=("bent", "straight"), help="종류를 모르는 후크를 이 종류로 본다. 후크를 한 종류만 쓸 때")
     p.add_argument("--picture", default="", help="왼쪽에 원본 정면, 오른쪽에 찾은 자리와 번호를 그린 그림을 저장할 파일")
     a = p.parse_args(argv)
     folder = front(a.scan)
@@ -156,6 +173,8 @@ def main(argv=None):
     with open(a.hooks) as f:
         data = json.load(f)
     hooks = find_hooks(img, scene, data["hooks"])
+    if a.kind:
+        hooks = [{**h, "type": a.kind} if h["type"] == "unknown" else h for h in hooks]
     print(f"후크 {len(hooks)}개를 찾았습니다. 행과 열은 0부터 셉니다 (점수는 판의 보통 칸의 몇 배인지, {MARK}배 넘으면 후크).")
     for h in hooks:
         kind = {"bent": "휜 것", "straight": "곧은 것"}.get(h["type"], "종류 확인 필요")
@@ -175,7 +194,7 @@ def main(argv=None):
             return 1
         data["hooks"] = [{"row": h["row"], "cols": h["cols"], "type": h["type"]} for h in hooks]
         with open(a.hooks, "w") as f:
-            json.dump(data, f, indent=1, ensure_ascii=False)
+            f.write(dumps(data))
         print(f"{a.hooks}의 후크를 바꿨습니다. DB에 맞추려면: python3 -m gt_task.places sync")
     return 0
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from gt_control import board_take as bt
-from gt_control import grip, hang
+from gt_control import grip, hang, posture
 from gt_control.robot import Stop
 from gt_control.tool_shoot import HOME, PUSH_LIMIT
 
@@ -51,6 +51,21 @@ def test_걸린_자리부터_책상까지(name, hooks, hung):
             fingers = hang.fingers(q, width)
             assert bt.cdist(fingers, P).min() - hang.FINGER - r >= hang.TOOL_CLOSE
             assert fingers[:, 2].min() - hang.FINGER - t.table >= bt.CLEAR
+
+
+def test_낮은_8번_후크는_손목을_뒤집어_빼고_책상_앞에서_되돌린다():
+    t = bt.Take(CFG)
+    t.setup("wrench", [8], os.path.join(SCENE, "../../../../docs/scene"), [("hammer", [5, 6])])
+    moves = t.check()
+    assert t.wrist == -1
+    for m in moves:
+        assert min(posture.floor_gap(hang.wrap(q), t.table) for q in m.path) >= posture.FLOOR
+        if m.name in ("자루 감싸기", "위로 들기", "막대를 따라 빼기", "뒤로 물러나기"):
+            assert (m.path[:, 4] < -posture.FLAT).all()
+        elif m.straight:
+            assert (m.path[:, 4] > posture.FLAT).all()
+    for a, b in zip(moves, moves[1:]):
+        assert np.allclose(a.path[-1], b.path[0])
 
 
 def test_먼_자리는_건너뛰고_두번째_자리로():
@@ -101,6 +116,13 @@ def test_먼저_놓은_공구가_놓을_자리나_기둥과_겹침(spot, why):
     t.setup("hammer", [2, 3], SCENE, placed=[("wrench", spot)])
     with pytest.raises(Stop, match=why):
         t.check()
+
+
+@pytest.mark.parametrize("x", [350, 550])
+def test_걸린_공구를_빼도_부탁한_자리에_이미_렌치가_있음(x):
+    spot = (x, 0, -90)
+    with pytest.raises(Stop, match="여유"):
+        bt.blocking(CFG, "hammer", [2, 3], SCENE, [("wrench_small", [1])], spot, placed=[("wrench", spot)])
 
 
 def test_앞을_막는_공구만_찾음(monkeypatch):

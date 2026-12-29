@@ -88,7 +88,7 @@ def taking(places, tool, placed=()):
 
 
 def delivery(places, cfg, tool, spot):
-    """목표를 가리는 공구가 하나면 먼저 놓을 자리까지 정한다."""
+    """앞 공구를 옆에 놓은 뒤 목표를 뺄 길까지 미리 본다."""
     *front, step = places.take_plan(tool)
     if step["tool"] != tool:
         raise PlaceError(CHANGED)
@@ -104,7 +104,7 @@ def delivery(places, cfg, tool, spot):
     names = {f["tool"] for f in front}
     if any(b["back"] == tool and b["front"] not in names for b in blocks):
         raise PlaceError(CHANGED)
-    names.update(board_take.blocking(cfg, tool, ids, SCENE, hung))
+    names.update(board_take.blocking(cfg, tool, ids, SCENE, hung, spot))
     if not names:
         return target, None
     if len(names) > 1:
@@ -117,9 +117,12 @@ def delivery(places, cfg, tool, spot):
     if front[0]["tool"] != name:
         raise PlaceError(CHANGED)
     first = pickup(state, front[0])
-    if board_take.blocking(cfg, name, first[0], SCENE, first[1]):
-        raise PlaceError("앞 공구도 가려 있어 먼저 뺄 수 없습니다.")
     side = SPOTS["deliver_left"] if spot == SPOTS["deliver_right"] else SPOTS["deliver_right"]
+    if board_take.blocking(cfg, name, first[0], SCENE, first[1], side):
+        raise PlaceError("앞 공구도 가려 있어 먼저 뺄 수 없습니다.")
+    others = [(t, h) for t, h in hung if t != name]
+    if board_take.blocking(cfg, tool, ids, SCENE, others, spot, placed=[(name, side)]):
+        raise PlaceError(f"{named(name, '을를')} 옆에 놓아도 {named(tool, '이가')} 가려 있습니다.")
     first[2].insert(0, f"{named(name, '을를')} {WHERE[side]}(x {side[0]}, y {side[1]})에 먼저 놓고 "
                        f"{named(tool, '을를')} {WHERE[spot]}(x {spot[0]}, y {spot[1]})에 놓기. 두 자리 둘레가 비어 있음")
     return target, (name, first, side)
@@ -402,7 +405,7 @@ class ToolTask:
                         now, others, _ = target
                         if set(ids) != set(now) or expected != {t: set(h) for t, h in others}:
                             raise PlaceError(CHANGED)
-                        if board_take.blocking(cfg, tool, now, SCENE, others):
+                        if board_take.blocking(cfg, tool, now, SCENE, others, spot, placed=placed):
                             raise PlaceError(CHANGED)
                 else:
                     target = hooks(places, tool)

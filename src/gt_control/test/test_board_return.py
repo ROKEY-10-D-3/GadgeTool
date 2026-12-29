@@ -3,7 +3,7 @@ import os
 
 import numpy as np
 import pytest
-from test_scene_scan import BENCH
+from test_scene_scan import BENCH, TABLE, render
 from test_tool_pick import Sim, hammer
 
 from gt_control import board_return as br
@@ -97,9 +97,131 @@ def test_머리에_바짝_잡으면_걸_수_없음(monkeypatch):
     assert f.steps is None
 
 
-def test_망치만_받음():
+def test_망치와_렌치만_받음():
     f = SimReturn(world())
-    with pytest.raises(Stop, match="망치"):
-        f.setup("wrench", [1], SCENE)
+    f.setup("wrench", [1], SCENE)
+    assert f.hole == {"size": 22.6, "grip": 62.0, "thick": 7.0} and f.from_head is None
+    f.setup("hammer", [2, 3], SCENE)
+    assert f.hole is None and f.from_head == br.TALL + br.GRIP
     with pytest.raises(Stop, match="이미"):
         f.setup("hammer", [2, 3], SCENE, [("wrench", [2])])
+
+
+def wrench(at=np.array([400.0, 40.0]), deg=-90.0, hole=22.0, thick=7.0, rest=5.0, floor=TABLE):
+    """손잡이 끝에 구멍 뚫린 링이 달린 렌치. at은 구멍 가운데. 양 끝은 받침(rest mm)에 얹힌다. 상자들"""
+    a = np.radians(deg)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    z = floor + rest + thick / 2
+    side, ring = 7.0, hole + 14.0
+    parts = [(-(ring / 2 + 75), 0, (150, 13, thick)),                  # 손잡이(구멍 반대쪽)
+             (0, (hole + side) / 2, (ring, side, thick)), (0, -(hole + side) / 2, (ring, side, thick)),
+             ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))]
+    out = [(np.array([*(at + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2) for x, y, size in parts]
+    for x in (-(ring / 2 + 140), 0):                                  # 받침: 손잡이 끝과 링 밑
+        out.append((np.array([*(at + R[:2, :2] @ [x, 0]), floor + rest / 2]), R, np.array([20, 20, rest]) / 2))
+    return out
+
+
+LAYOUT1 = os.path.join(SCENE, "../../../../docs/scene/layout1")
+
+
+class SimWrench(SimReturn):
+    def __init__(self, *a, scene=SCENE, hook=1, hung=(("hammer", [2, 3]),), **kw):
+        Sim.__init__(self, *a, **kw)
+        self.track, self.opened = [], None
+        self.setup("wrench", [hook], scene, list(hung))
+
+
+@pytest.mark.parametrize("deg, scene, hook", [(-90.0, SCENE, 1), (90.0, SCENE, 1), (-90.0, LAYOUT1, 8), (90.0, LAYOUT1, 8)])     # 1차 배치에서 렌치는 망치(5+6번) 아래 8번
+def test_렌치는_구멍을_찾아_구멍에서_grip만큼_떨어진_곳을_잡고_건다(deg, scene, hook):
+    at = np.array([400.0, 40.0 if deg < 0 else 200.0])             # 손잡이가 상자 안에 들어오게
+    hung = [("hammer", [2, 3])] if scene == SCENE else []          # 1차 배치는 빈 걸이판에서 시작한다
+    f = SimWrench([BENCH, *wrench(at, deg)], answers=[""] * 5, thing=13.0, scene=scene, hook=hook, hung=hung)
+    assert f.run() is True
+    assert np.abs(f.q - HOME).max() < 0.1
+    x, y, d = f.found.hole
+    assert np.hypot(x - at[0], y - at[1]) < 3 and abs(d - 22.6) < 0.35 * 22.6
+    assert abs(np.linalg.norm(at - f.found.grasp.point) - f.tool["grip"]) < 5   # 구멍에서 62mm 떨어진 손잡이
+    # 놓는 순간 구멍 가운데가 1번 후크 막대 위에 있다
+    tool = {**f.tool, "width": f.found.grasp.width, "grip": float(np.linalg.norm(at - f.found.grasp.point))}
+    spot = hang.held(f.opened, tool, f.camera_up)[:3, 3]
+    off = spot - f.hooks[0][1]
+    assert abs(off @ f.rack.r) < 3
+
+
+def test_구멍이_안_보이면_집지_않음():
+    world = [BENCH, wrench()[0], *wrench()[-2:]]                                  # 링이 없는 손잡이와 받침
+    f = SimWrench(world, answers=["q"], thing=13.0)
+    assert f.run() is False
+    assert not f.log
+
+
+def test_배치_이름으로_1차_배치를_고름():
+    from gt_control.hang_run import scene_dir
+    assert os.path.samefile(scene_dir("layout1"), LAYOUT1)
+    f = SimReturn(world())
+    f.setup("wrench", [8], scene_dir("layout1"))
+    assert f.hooks[0][0] == "11행 13-14열"
+    with pytest.raises(Stop, match="1~8번"):
+        f.setup("wrench", [9], LAYOUT1)
+
+
+def test_받침_없는_렌치는_lowest를_낮추면_찾아서_건다():
+    at = np.array([400.0, 40.0])
+    world = [BENCH, *wrench(at, -90.0, rest=0.0)[:5]]                  # 책상에 바로 누운 7mm 렌치
+    f = SimWrench(world, answers=["q"], thing=13.0)
+    assert f.run() is False                                          # 기본 8mm로는 못 본다
+    f = SimWrench(world, answers=[""] * 5, thing=13.0)
+    f.min_rise, f.clear = 4.0, 1.0
+    assert f.run() is True
+    x, y, d = f.found.hole
+    assert np.hypot(x - at[0], y - at[1]) < 3
+
+
+def ring(center, R, hole, z, thick, side=7.0):
+    """구멍 지름 hole인 네모 고리. 상자 4개"""
+    out = []
+    for x, y, size in ((0, (hole + side) / 2, (hole + 2 * side, side, thick)), (0, -(hole + side) / 2, (hole + 2 * side, side, thick)),
+                       ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))):
+        out.append((np.array([*(center + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2))
+    return out
+
+
+def two_rings(at=np.array([400.0, 120.0]), deg=0.0, thick=7.0, floor=TABLE):
+    """양 끝에 고리가 있는 렌치. at은 큰 구멍(22.6) 가운데, 다른 끝은 작은 구멍(18.8). 책상에 바로 눕는다"""
+    a = np.radians(deg)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    z, far = floor + thick / 2, 117.0
+    other = at + R[:2, :2] @ [-far, 0]
+    handle = (np.array([*(at + R[:2, :2] @ [-far / 2, 0]), z]), R, np.array([far - 36.0, 13.0, thick]) / 2)
+    return [handle, *ring(at, R, 22.6, z, thick), *ring(other, R, 18.8, z, thick)]
+
+
+class ColorWrench(SimWrench):
+    """컬러 사진도 그린다: 책상 200, 공구 120 (구멍 안은 책상이 보인다)"""
+    def look(self, note):
+        bgr, dep, q = super().look(note)
+        tool = render(self.camera(self.q), self.parts, step=2) > 0
+        bgr = bgr.copy()
+        bgr[tool] = 120
+        self.bgr = bgr
+        return bgr, dep, q
+
+
+@pytest.mark.parametrize("deg", [0.0, pytest.param(180.0, marks=pytest.mark.xfail(reason="이 자리의 180도 렌치는 안전한 길을 못 찾아 집지 않고 멈춘다"))])
+def test_받침_없는_렌치는_컬러로_큰_고리를_찾아_건다(deg):
+    at = np.array([400.0, 120.0])
+    parts = two_rings(at, deg)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0)
+    f.parts, f.clear = parts, 1.0
+    assert f.run() is True
+    x, y, d = f.found.hole
+    assert np.hypot(x - at[0], y - at[1]) < 3                                  # 작은 고리가 아니라 큰 고리
+    assert f.found.top >= f.tool["thick"]                                     # 깊이로 낮게 보여도 등록 두께로 잡는다
+    assert abs(np.linalg.norm(at - f.found.grasp.point) - f.tool["grip"]) < 5
+
+
+def test_컬러에_공구가_없으면_깊이로_찾음():
+    f = ColorWrench([BENCH, *wrench()], answers=[""] * 5, thing=13.0)
+    f.parts = []                                                              # 컬러에는 아무것도 안 보인다
+    assert f.run() is True                                                    # 받침 위 렌치는 깊이로 찾는다

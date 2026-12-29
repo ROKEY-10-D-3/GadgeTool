@@ -115,9 +115,10 @@ def widest_contact(x, wide, y, s, h, away=None, exact=False, within=None):
     return float(good[k]), float(areas[spots == good[k]][0])
 
 
-def plan(outline, ratio=None, tops=None, at=None, exact=False, within=None):
+def plan(outline, ratio=None, tops=None, hole=None, grip=None, at=None, exact=False, within=None):
     """윤곽 -> Grasp. ratio를 모르면(None) 머리 바로 옆 손잡이를, 머리가 없는 공구는 가운데를 잡는다.
     tops(공구 윗면의 점들: x, y, 바닥에서의 높이)를 주면 ratio 대신, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다.
+    hole(구멍 가운데 x, y)과 grip(mm)을 주면 구멍 쪽을 머리로 보고, 구멍 가운데에서 grip만큼 떨어진 손잡이를 잡는다(렌치).
     tops와 함께 at=(거리, 방향)을 주면 가운데에서 그 방향(도)으로 그 거리까지 가되 넓게 닿는 곳을 잡는다. 결과의 긴 방향도 그쪽에 맞춘다.
     찍을 때마다 머리 쪽을 다르게 보아도 같은 쪽을 +로 세기 위해서다. 방향이 None이면 찾은 긴 방향을 쓴다.
     exact면 닿는 넓이를 따지지 않고 바로 그 거리를 잡는다. 사람이 고른 자리에 쓴다.
@@ -139,7 +140,13 @@ def plan(outline, ratio=None, tops=None, at=None, exact=False, within=None):
     n = max(len(x) // 4, 1)
     left, right = wide[:n].mean(), wide[-n:].mean()
     known = max(left, right) >= HEAD * min(left, right)
-    if known and left > right:                         # 머리가 늘 +x 쪽에 오게 뒤집는다
+    if hole is not None:                               # 구멍이 있는 쪽을 머리로 본다. 렌치는 양 끝 폭이 비슷하다
+        a = np.radians(deg)
+        known, flip = True, (np.asarray(hole, float) - mid) @ [np.cos(a), np.sin(a)] < 0
+        if flip:
+            deg += 180
+            x, wide, y = _profile(P, mid, deg)
+    elif known and left > right:                       # 머리가 늘 +x 쪽에 오게 뒤집는다
         deg += 180
         x, wide, y = _profile(P, mid, deg)
     away, toward = at or (None, None)
@@ -149,7 +156,10 @@ def plan(outline, ratio=None, tops=None, at=None, exact=False, within=None):
         x, wide, y = _profile(P, mid, deg)
     length = float(x[-1] - x[0] + PX)
     area = 0.0
-    if tops is not None:
+    if hole is not None:
+        a = np.radians(deg)
+        ratio = (x[-1] - ((np.asarray(hole, float) - mid) @ [np.cos(a), np.sin(a)] - grip)) / length
+    elif tops is not None:
         a = np.radians(deg)
         spot, area = widest_contact(x, wide, y, (tops[:, :2] - mid) @ [np.cos(a), np.sin(a)], tops[:, 2], away, exact, within)
         ratio = (x[-1] - spot) / length
