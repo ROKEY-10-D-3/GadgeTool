@@ -30,7 +30,7 @@ from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import SPEED
 from gt_control.space import between
-from gt_control.tool_pick import ABOVE, ROI, Pick, look_pose
+from gt_control.tool_pick import ABOVE, ROI, Blocked, Pick, look_pose, same_tool
 from gt_control.tool_shoot import HOME, Web
 
 log = get_logger("board_return")
@@ -65,6 +65,8 @@ class Return(Pick):
                     x, y, d = self.found.hole
                     log.info(f"구멍: x {x:.0f}, y {y:.0f}, 지름 {d:.1f}mm (등록 {self.hole['size']:.1f}mm)")
                 return
+            except Blocked:
+                raise
             except Stop as e:
                 why = e
         raise why
@@ -195,15 +197,16 @@ class Return(Pick):
             if answer in QUIT:
                 return False
             if self.path is not None and not answer:
-                spot = self.found.middle
+                before = self.found
                 _, dep, q = self.look("그대로인지 확인하는 중")   # 기다리는 동안 공구를 옮겼을 수 있다
                 try:
                     self.aim(dep, q)
-                    if np.linalg.norm(np.subtract(self.found.middle, spot)) < 5:
+                    if same_tool(before, self.found):
                         return True
                 except Stop:
                     pass
                 log.info("찾은 뒤에 공구가 움직였습니다. 다시 찾습니다.")
+            self.show_roi(self.roi)
             _, dep, q = self.look("공구 찾는 중")
 
     def check(self):
@@ -242,17 +245,19 @@ def main():
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
-    parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=ROI)
+    parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=None)
     parser.add_argument("--web", action="store_true")
     a = parser.parse_args()
     if not 0 <= a.up <= 15 or not 0.5 <= a.clear <= 10 or not 3 <= a.lowest <= Pick.min_rise:
         parser.error(f"--up은 0~15, --clear는 0.5~10, --lowest는 3~{Pick.min_rise:.0f}입니다")
-    if len(a.roi) != 4 or min(a.roi) < 0 or a.roi[2] < 50 or a.roi[3] < 50 or a.roi[0] + a.roi[2] > 1280 or a.roi[1] + a.roi[3] > 720:
+    roi = a.roi or ROI
+    if len(roi) != 4 or min(roi) < 0 or roi[2] < 50 or roi[3] < 50 or roi[0] + roi[2] > 1280 or roi[1] + roi[3] > 720:
         parser.error("--roi는 1280x720 화면 안의 x,y,너비,높이입니다")
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Return(settings.load())
-    p.roi, p.up, p.clear, p.min_rise = a.roi, a.up, a.clear, a.lowest
+    p.roi, p.widen = roi, a.roi is None
+    p.up, p.clear, p.min_rise = a.up, a.clear, a.lowest
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
         if a.web or os.getenv("SSH_CONNECTION"):

@@ -16,10 +16,12 @@ from rclpy.logging import get_logger
 from gt_control import board_take, grip, settings
 from gt_control.board_return import Return
 from gt_control.board_take import SPOT, Take
+from gt_control.grasp import grip_height
 from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
 from gt_task.task_state import TaskState, question
+from gt_vision.grasp import SQUEEZE
 
 log = get_logger("tool_task")
 # 로봇을 마주 본 사람의 왼쪽이 +x다
@@ -213,6 +215,14 @@ class Guard:
 
 class VoiceReturn(Guard, Return):
     hanging = False
+
+    def setup(self, name, numbers, scene, hung=()):
+        super().setup(name, numbers, scene, hung)
+        self.clear = Return.clear
+        width = self.tool["width"]
+        if self.hole and grip_height(self.cfg["table_z"], self.cfg["table_width"], width,
+                                     max(width - SQUEEZE, 0.0), self.tool["thick"]) is None:
+            self.clear = 1.0
 
     def closing(self, width):
         return width <= self.found.grasp.close_to

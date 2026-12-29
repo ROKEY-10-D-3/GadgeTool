@@ -9,6 +9,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/scene', ['../../docs/scene/scene.json', '../../docs/scene/hooks.json']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -28,6 +29,7 @@ setup(
             'ruler_shake = gt_control.ruler_shake:cli',
             'ruler_views = gt_control.ruler_views:cli',
             'scene_scan = gt_control.scene_scan:cli',
+            'overview = gt_control.overview:cli',
             'tool_pick = gt_control.tool_pick:cli',
             'tool_tilt = gt_control.tool_tilt:cli',
             'tool_balance = gt_control.tool_balance:cli',
@@ -40,6 +42,7 @@ setup(
             'board_run = gt_control.board_run:cli',
             'board_return = gt_control.board_return:cli',
             'board_take = gt_control.board_take:cli',
+            'board_look = gt_control.board_look:cli',
         ],
     },
 )
