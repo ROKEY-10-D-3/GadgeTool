@@ -114,6 +114,8 @@ class Ros:
 class Robot:
     def __init__(self, ros):
         from dsr_msgs2 import srv
+        self.node = ros.node
+        self.compliant = False
         self.clients = {}
         for name, typ in (("aux_control/get_current_posx", srv.GetCurrentPosx),
                           ("aux_control/get_current_posj", srv.GetCurrentPosj),
@@ -177,7 +179,32 @@ class Robot:
     def busy(self):
         return int(self.call("motion/check_motion", check=False).status) != 0
 
+    def prepare_compliance(self):
+        from dsr_msgs2 import srv
+        for name, typ in (("force/release_compliance_ctrl", srv.ReleaseComplianceCtrl),
+                          ("force/task_compliance_ctrl", srv.TaskComplianceCtrl)):
+            if name not in self.clients:
+                self.clients[name] = self.node.create_client(typ, PREFIX + name), typ
+            if not self.clients[name][0].wait_for_service(timeout_sec=5.0):
+                raise Stop(f"{PREFIX + name} 서비스가 없습니다.")
+
+    def compliance(self, stiffness):
+        if "force/task_compliance_ctrl" not in self.clients:
+            self.prepare_compliance()
+        if self.busy():
+            raise Stop("이동 중에는 순응 제어를 켤 수 없습니다.")
+        self.compliant = True             # 응답을 못 받아도 해제하기 전까지 관절 이동 금지
+        self.call("force/task_compliance_ctrl", stx=list(stiffness), ref=1, time=0.0)
+
+    def release_compliance(self):
+        if self.busy():
+            raise Stop("이동 중에는 순응 제어를 끌 수 없습니다.")
+        self.call("force/release_compliance_ctrl")
+        self.compliant = False
+
     def start_joint(self, q, vel):
+        if self.compliant:
+            raise Stop("순응 제어 중에는 관절로 이동할 수 없습니다.")
         self.call("motion/move_joint", pos=[float(v) for v in q], vel=float(vel), acc=float(vel), time=0.0,
                   radius=0.0, mode=0, blend_type=0, sync_type=1)
 
@@ -188,6 +215,8 @@ class Robot:
     def start_spline(self, path, seconds):
         """관절각들을 멈추지 않고 차례로 지난다. 곧게 가는 이동과 달리 손목을 푸는 방법이 계산과 달라지지 않는다."""
         from std_msgs.msg import Float64MultiArray
+        if self.compliant:
+            raise Stop("순응 제어 중에는 관절로 이동할 수 없습니다.")
         if not 2 <= len(path) <= 100:
             raise Stop(f"한 번에 지날 수 있는 자세는 2~100개입니다({len(path)}개).")
         self.call("motion/move_spline_joint", pos=[Float64MultiArray(data=[float(v) for v in q]) for q in path], pos_cnt=len(path),

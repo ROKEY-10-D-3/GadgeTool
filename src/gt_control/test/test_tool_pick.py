@@ -1,4 +1,5 @@
 """가상 작업장에서 집기 전체를 돌려 본다. 진짜 로봇, 그리퍼, 카메라는 쓰지 않는다."""
+import cv2
 import numpy as np
 import pytest
 from test_scene_scan import BENCH, K, TABLE, X, Fake, box, render
@@ -289,9 +290,249 @@ def test_손끝이_내려오는_길이는_OnRobot_도면과_같음():
     assert abs(finger_reach(0) - finger_reach(110) - (213 - 174)) < 1
 
 
+@pytest.fixture
+def photo(monkeypatch):
+    """책상을 수직으로 본 깊이 사진. 로봇은 화면에 없다."""
+    monkeypatch.setattr(tp, "inside", lambda points, q, extra: np.zeros(len(points), bool))
+    dep = np.full((720, 1280), 500, np.uint16)
+    T = np.diag([1., -1., -1., 1.])
+    T[2, 3] = 500
+    return dep, K, T, 0, None
+
+
+def test_상자에_걸친_공구를_전체에서_찾음(photo):
+    dep = photo[0]
+    dep[300:340, 90:410] = 475
+    dep[10:55, 500:950] = 475                         # 더 크지만 상자 밖
+    areas = []
+    got = tp.find(*photo, widen=True, refine=True, on_roi=areas.append)
+    assert areas == [tp.ROI, (0, 0, 1280, 720)]
+    assert got.outline[:, 0].min() == 90 and got.outline[:, 0].max() == 409
+
+
+def test_상자_끝에_닿아야_넓힘(photo):
+    x, y, w, h = tp.ROI
+    for gap in (2, 0):
+        end = x + w - gap
+        photo[0][300:340, 800:end] = 475
+        line = np.array([[800, 300], [end - 1, 300], [end - 1, 339], [800, 339]])
+        for outlines in ([], [line]):
+            areas = []
+            tp.find(*photo, outlines=outlines, widen=True, on_roi=areas.append)
+            assert areas == ([tp.ROI] if gap else [tp.ROI, tp.WHOLE])
+
+
+def test_화면_끝에서_잘리면_거절(photo):
+    photo[0][300:340, :410] = 475
+    with pytest.raises(Stop, match="화면 밖으로"):
+        tp.find(*photo, widen=True, refine=True)
+
+
+@pytest.mark.parametrize("color", [False, True])
+def test_상자에_비슷하게_걸친_후보가_둘이면_멈춤(photo, rings, color):
+    bgr, hole = rings
+    if color:
+        bgr[450:550] = bgr[280:380]                     # 깊이에는 하나만 보인다
+    else:
+        photo[0][450:550] = photo[0][280:380]
+    with pytest.raises(Stop, match="여러 개"):
+        tp.find(*photo, hole=hole, bgr=bgr if color else None, widen=True, refine=True)
+
+
+@pytest.mark.parametrize("left", [90, 180])
+def test_깊이_후보_둘_중_화면에서_하나만_찾아도_멈춤(photo, left):
+    photo[0][300:340, 90:410] = 475
+    photo[0][450:490, 90:410] = 475
+    line = np.array([[left, 300], [409, 300], [409, 339], [left, 339]])
+    with pytest.raises(tp.Unclear, match="여러 개"):
+        tp.find(*photo, outlines=[line], widen=True)
+
+
+def test_화면에서_작은_후보만_찾아도_많이_겹친_쪽을_고름(photo):
+    photo[0][300:340, 90:460] = 475
+    photo[0][450:490, 90:260] = 475
+    line = np.array([[90, 450], [259, 450], [259, 489], [90, 489]])
+    got = tp.find(*photo, outlines=[line], widen=True)
+    assert not got.by_eye and got.outline[:, 1].min() == 300
+
+
+def test_화면_윤곽도_넓힌_뒤_상자와_겹친_넓이로_고름(photo):
+    line = np.array([[90, 300], [409, 300], [409, 339], [90, 339]])
+    photo[0][300:340, 90:410] = 475
+    photo[0][450:490, 90:410] = 475
+    other = line + [0, 150]
+    with pytest.raises(Stop, match="여러 개"):
+        tp.find(*photo, outlines=[line, other], widen=True, refine=True)
+    other[1:3, 0] = 270
+    got = tp.find(*photo, outlines=[other, line], widen=True, refine=True)
+    assert got.by_eye and got.outline[:, 1].min() == 300
+
+
+def test_상자_밖_후보가_둘이면_멈춤(photo):
+    photo[0][10:50, 200:520] = 475
+    photo[0][660:700, 400:720] = 475
+    areas = []
+    with pytest.raises(Stop, match="솟은 물건이 없"):
+        tp.find(*photo, widen=True, refine=True, on_roi=areas.append)
+    assert areas == [tp.ROI]
+
+
+def test_상자가_비고_밖에_공구가_하나면_멈춤(photo):
+    photo[0][10:50, 200:520] = 475
+    areas = []
+    with pytest.raises(Stop, match="솟은 물건이 없"):
+        tp.find(*photo, widen=True, refine=True, on_roi=areas.append)
+    assert areas == [tp.ROI]
+
+
+def test_직접_준_상자_밖은_안_봄(photo):
+    photo[0][300:340, 90:410] = 475
+    with pytest.raises(Stop, match="밖으로"):
+        tp.find(*photo, roi=(200, 60, 900, 580), widen=True, refine=True)
+
+
+def test_전체에서_찾아도_손가락_자리의_물건을_거절(photo):
+    photo[0][35:75, 300:620] = 475
+    photo[0][5:22, 430:490] = 475
+    with pytest.raises(Stop, match="다른 물건"):
+        tp.find(*photo, widen=True, refine=True)
+
+
+def test_상자_안에서_찾아도_상자_밖_손가락_자리를_확인함(photo):
+    photo[0][62:102, 300:620] = 475
+    photo[0][25:45, 430:490] = 475
+    areas = []
+    with pytest.raises(tp.Blocked, match="손가락이 내려갈 자리"):
+        tp.find(*photo, widen=True, on_roi=areas.append)
+    assert areas == [tp.ROI]
+
+
+def test_컬러_윤곽과_그림자_그리고_잘못된_컬러(photo):
+    photo[0][300:340, 300:620] = 475
+    bgr = np.full((720, 1280, 3), 200, np.uint8)
+    bgr[300:350, 300:620] = 155                       # 옅은 그림자
+    bgr[304:338, 300:620] = 40
+    got = tp.find(*photo, bgr=bgr, widen=True, refine=True)
+    assert got.outline[:, 1].min() == 304 and got.outline[:, 1].max() == 337
+    assert got.top == pytest.approx(25)
+    bgr[290:350, 290:630] = 40                        # 깊이보다 너무 넓다
+    assert np.array_equal(tp.find(*photo, bgr=bgr, widen=True, refine=True).outline, tp.find(*photo).outline)
+
+
+def test_같은_가운데에서_돌아가면_다시_찾음(photo):
+    photo[0][300:340, 300:620] = 475
+    f = tp.find(*photo)
+    g = f.grasp
+    assert not tp.same_tool(f, f._replace(grasp=g._replace(handle_deg=g.handle_deg + 6)))
+    back = f._replace(grasp=g._replace(handle_deg=g.handle_deg + 180))
+    assert tp.same_tool(f, back)
+    assert not tp.same_tool(f._replace(grasp=g._replace(head=True)), back)
+    assert not tp.same_tool(f, f._replace(grasp=g._replace(point=np.add(g.point, [0, 6]))))
+    assert not tp.same_tool(f._replace(hole=(0, 0, 22)), f._replace(hole=(0, 6, 22)))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_끝_폭이_문턱에서_흔들려도_같은_공구임(photo, reverse):
+    from gt_control.tool_balance import Balance
+    from gt_control.tool_tilt import Tilt
+
+    dep, K, T, table, q = photo
+    K = K.copy()
+    K[0, 0] = K[1, 1] = 950                            # 공구 위에서 한 픽셀이 0.5mm
+    if reverse:
+        a = np.radians(210)
+        T[:2, :2] = [[np.cos(a), np.sin(a)], [np.sin(a), -np.cos(a)]]
+    dep[295:365, 300:620] = 475
+    for cls in (Tilt, Balance):
+        p = object.__new__(cls)
+        p.K, p.camera, p.table, p.roi = K, lambda _: T, table, tp.WHOLE
+        dep[:, 540:620] = 500
+        dep[285:375, 540:620] = 475                     # 90 / 70
+        before = p.find(dep, q)
+        dep[284:376, 540:620] = 475                     # 92 / 70
+        now = p.find(dep, q)
+        assert not before.grasp.head and now.grasp.head
+        if reverse:
+            assert before.grasp.handle_deg == pytest.approx(30, abs=1)
+            assert now.grasp.handle_deg == pytest.approx(210, abs=1)
+        assert tp.same_tool(before, now) and tp.same_tool(now, before)
+
+
+def test_가운데를_클릭한_망치의_머리가_뒤집히면_다시_찾음(photo):
+    dep = photo[0]
+    dep[300:340, 300:620] = 475
+    dep[260:380, 580:620] = 475
+    before = tp.find(*photo, tp.WHOLE, at=(0, 0), exact=True)
+    dep[:, 300:620] = dep[:, 300:620][:, ::-1]
+    now = tp.find(*photo, tp.WHOLE, at=(0, before.grasp.handle_deg), exact=True)
+    assert before.grasp.head and not now.grasp.head
+    assert not tp.same_tool(before, now)
+
+
+@pytest.fixture
+def rings(photo):
+    bgr = np.full((720, 1280, 3), 200, np.uint8)
+    bgr[318:343, 130:351] = 80
+    for x, outer, inner in ((130, 33, 20), (350, 28, 15)):
+        cv2.circle(bgr, (x, 330), outer, (80,) * 3, -1)
+        cv2.circle(bgr, (x, 330), inner, (200,) * 3, -1)
+    photo[0][bgr[:, :, 0] == 80] = 488
+    return bgr, dict(size=22.6, grip=62.0, thick=7.0)
+
+
+def test_렌치가_상자에_걸쳐도_넓혀_찾음(photo, rings):
+    bgr, hole = rings
+    areas = []
+    got = tp.find(*photo, bgr=bgr, hole=hole, widen=True, refine=True, on_roi=areas.append)
+    assert areas == [tp.ROI, tp.WHOLE]
+    distance = photo[2][2, 3] - hole["thick"]
+    assert abs(got.hole[0] - (130 - K[0, 2]) * distance / K[0, 0]) < 3
+
+
+@pytest.mark.parametrize("left", [97, 115])
+def test_화면_윤곽_안의_두_구멍을_깊이로_찾음(photo, rings, left):
+    bgr, hole = rings
+    line = cv2.findContours((bgr[:, :, 0] == 80).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0][0]
+    line[:, 0, 0] = np.maximum(line[:, 0, 0], left)       # 화면에서 큰 고리의 왼쪽을 놓친 경우
+    got = tp.find(*photo, outlines=[line[:, 0]], hole=hole, widen=True)
+    assert got.by_eye and got.hole[2] == pytest.approx(22, abs=2)
+
+
+def test_작은_고리만_보이면_멈춤(photo, rings):
+    bgr, hole = rings
+    bgr[:] = 200
+    got = tp.find(*photo, bgr=bgr, hole=hole, widen=True, refine=True)
+    assert got.hole[2] == pytest.approx(22, abs=2)
+    cv2.circle(photo[0], (130, 330), 20, 488, -1)
+    with pytest.raises(Stop, match="컬러 사진.*깊이.*양 끝"):
+        tp.find(*photo, bgr=bgr, hole=hole, widen=True, refine=True)
+
+
+def test_깊이가_빠진_곳은_큰_구멍이_아님(photo, rings):
+    _, hole = rings
+    cv2.circle(photo[0], (130, 330), 20, 0, -1)
+    with pytest.raises(Stop, match="양 끝"):
+        tp.find(*photo, hole=hole, widen=True, refine=True)
+
+
+def test_컬러_실패_뒤_깊이로_찾은_장애물도_그대로_알림(photo, rings):
+    bgr, hole = rings
+    bgr[:] = 200
+    photo[0][390:405, 230:260] = 475
+    with pytest.raises(tp.Blocked, match="손가락이 내려갈 자리에 다른 물건"):
+        tp.find(*photo, bgr=bgr, hole=hole, widen=True, refine=True)
+
+
+def test_장애물로_멈추면_깊이로_다시_찾지_않음(photo, rings, monkeypatch):
+    bgr, hole = rings
+    photo[0][390:405, 230:260] = 475
+    monkeypatch.setattr(tp, "find_depth", lambda *a, **kw: pytest.fail("깊이로 다시 찾음"))
+    with pytest.raises(tp.Blocked, match="손가락이 내려갈 자리에 다른 물건"):
+        tp.find(*photo, bgr=bgr, hole=hole, widen=True, refine=True)
+
+
 @pytest.mark.parametrize("world, word", [
     ([], "솟은 물건이 없"),
-    (hammer(SPOT + [230, 0], 0), "밖으로"),
     ([*hammer(), box((*(SPOT + [-22, 38]), 30), (20, 20, 36))], "다른 물건|길쭉|폭이"),
     ([box((370, 60, 30), (90, 90, 36))], "길쭉"),
 ])
@@ -398,6 +639,7 @@ def test_상자가_없으면_화면_가장자리의_공구도_찾음(by_eye):
     f.world = [BENCH, *hammer(at, 0)]
     dep = f.look("")[1]
     f.outlines = [drawn(f, -95, 95, 14, at, 0)] if by_eye else []
+    f.widen = False
     with pytest.raises(Stop, match="노란 상자 밖"):
         f.find(dep, f.q)
     f.roi = tp.WHOLE

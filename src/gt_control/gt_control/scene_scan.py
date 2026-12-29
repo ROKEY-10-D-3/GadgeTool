@@ -34,6 +34,7 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 log = get_logger("scene_scan")
 
 SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤이다
+WAY_STEP = 6.0                # 지나갈 자리를 살필 관절각 간격(도)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
@@ -278,6 +279,7 @@ class Scan(Shoot):
     space = None
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
+    route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
     last_depth = None
 
     def watch(self, start, left, limit, note):
@@ -322,6 +324,10 @@ class Scan(Shoot):
 
         카메라에서 28cm보다 가까운 물체는 깊이가 비어서 나온다. 그래서 그 자리를 지나는 광선이 뭉텅이로 비어도 막힌 것으로 본다."""
         q, (c, r) = self.robot.posj(), self.ahead
+        if len(self.route):                                    # 지나온 자리는 뺀다. 바로 앞 자세부터 남은 길만 본다
+            k = max(int(np.abs(self.route - q).max(1).argmin()) - 1, 0)
+            n = k * (len(c) // len(self.route))
+            c, r = c[n:], r[n:]
         T = self.camera(q)
 
         def hit(P):
@@ -347,23 +353,58 @@ class Scan(Shoot):
         for goal in corners_of(path):
             turn = np.abs(goal - here).max()
             if turn > 0.05:
-                swept = [body(q, TOOL_BALLS) for q in between(here, goal, 6.0)]
+                self.route = between(here, goal, WAY_STEP)
+                swept = [body(q, TOOL_BALLS) for q in self.route]
                 self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
                 self.reach(goal, note)
             here = goal
-        self.ahead = ()
+        self.ahead = self.route = ()
 
     def reach(self, goal, note):
         """관절 이동 하나. 막혀서 멈췄으면 치운 뒤 이어 간다. 남은 길은 처음 확인한 길의 일부다."""
+        paused = None
+
+        def wait_stop():
+            end = time.monotonic() + 3
+            while (left := end - time.monotonic()) > 0:
+                # busy()와 같은 조회지만 응답도 남은 시간만 기다린다.
+                motion = self.robot.call("motion/check_motion", timeout=left, check=False)
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                if int(motion.status) == 0:
+                    return
+                time.sleep(min(0.05, left))
+            raise Stop("팔이 멈추지 않았습니다.")
+
+        def position():
+            q = self.robot.posj()
+            if paused is not None and not np.abs(q - paused).max() <= 0.5:
+                raise Stop("기다리는 동안 팔이 움직였습니다.")
+            return q
+
         while True:
-            turn = np.abs(goal - self.robot.posj()).max()
+            q = position()                   # 취소 확인과 출발 사이에 응답을 기다리지 않게 먼저 본다
+            if not len(self.route) or not np.abs(self.route - q).max(1).min() <= WAY_STEP:
+                raise Stop("팔이 확인한 길에서 벗어났습니다.")
+            turn = np.abs(goal - q).max()
             try:
                 return self.watch(lambda: self.robot.start_joint(goal, SPEED),
-                                  lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0), turn / SPEED * 2 + 8, note)
+                                  lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0),
+                                  turn / SPEED * 2 + 8, note)
             except Blocked as e:
                 log.info(f"멈춤: {e}")
-                if self.ask("  치운 뒤 Enter = 이어서, q = 끝내기: ", "멈춤. 터미널을 보세요") in ("q", "ㅂ"):
-                    raise
+                wait_stop()
+                paused = self.robot.posj()
+                while True:
+                    if self.ask("  치운 뒤 Enter = 이어서, q = 끝내기: ", "멈춤. 터미널을 보세요") in ("q", "ㅂ"):
+                        raise
+                    wait_stop()
+                    position()
+                    _, dep = self.fresh()
+                    if not self.blocked(dep):
+                        break
+                    log.info("아직 길이 막혀 있습니다.")
 
     def look(self, note):
         """멈춘 자리에서 한 장 찍는다."""
@@ -405,12 +446,18 @@ class Scan(Shoot):
         views = []
         for n, (bgr, dep, q) in enumerate(self.shots, 1):
             name = f"{n:02d}"
-            if not os.path.exists(f"{folder}/{name}.png"):
-                cv2.imwrite(f"{folder}/{name}.png", bgr)
-                cv2.imwrite(f"{folder}/{name}_depth.png", dep)
+            for suffix, img in ((".png", bgr), ("_depth.png", dep)):
+                file = f"{folder}/{name}{suffix}"
+                try:
+                    if not os.path.exists(file) and not cv2.imwrite(file, img):
+                        raise Stop(f"사진을 저장하지 못했습니다: {file}")
+                except cv2.error as e:
+                    raise Stop(f"사진을 저장하지 못했습니다: {file}") from e
             views.append(dict(name=name, joints=q.tolist(), camera=self.camera(q).tolist()))
-        with open(f"{folder}/views.json", "w") as f:
+        path = f"{folder}/views.json"
+        with open(path + ".tmp", "w") as f:
             json.dump(dict(K=self.K.tolist(), table=self.table, views=views), f, indent=1)
+        os.replace(path + ".tmp", path)
 
     def run(self):
         back = self.begin()

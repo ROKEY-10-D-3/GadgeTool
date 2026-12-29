@@ -1,12 +1,13 @@
 """실제 걸이판 지도와 가짜 팔, 그리퍼로 빼서 놓는 순서와 멈춤을 확인한다."""
 import os
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from gt_control import board_take as bt
 from gt_control import grip, hang, posture
-from gt_control.robot import Stop
+from gt_control.robot import Robot, Stop, pose_to_mat
 from gt_control.tool_shoot import HOME, PUSH_LIMIT
 
 SCENE = os.path.join(os.path.dirname(__file__), "scene")
@@ -147,6 +148,9 @@ def test_같은_후크나_하나를_치워도_안_되는_길은_거절(monkeypat
 class Fake(bt.Take):
     """실제 watch를 쓴다. 이동 명령을 받으면 관절각만 바꾼다."""
     refuse = cancel = force = slip = ""
+    fail = ""
+    drift = 0.0
+    soft = False
     got, stopped, opening, caught_width, change = False, False, 60.0, 17.0, bt.SLIP
 
     def __init__(self):
@@ -155,6 +159,7 @@ class Fake(bt.Take):
         self.robot = self.rg = self
         self.q = np.array(HOME, float)
         self.asked, self.commands, self.widths = [], [], []
+        self.events = []
 
     def begin(self):
         return hang.between(self.q, HOME)
@@ -184,21 +189,64 @@ class Fake(bt.Take):
         return self.q.copy()
 
     def busy(self):
+        if self.stopped and self.soft and "감속" not in self.events:
+            self.events.append("감속")
+            return True
         return False
 
     def start_joint(self, goal, speed):
+        assert not self.soft
         self.q = goal.copy()
         self.commands.append(self.asked[-1])
         if self.slip == self.asked[-1]:
             self.opening -= self.change
 
     def start_spline(self, path, seconds):
+        if self.asked[-1] == "위로 들고 막대를 따라 빼기":
+            self.events.append("보정")
         self.start_joint(path[-1], seconds)
 
+    def prepare_compliance(self):
+        self.events.append("준비")
+
+    def compliance(self, stiffness):
+        assert stiffness[1] == 1000 and stiffness[2] > stiffness[1]
+        self.events.append("켜기")
+        self.soft = True
+        if self.fail == "켜기":
+            raise Stop(self.fail)
+
+    def release_compliance(self):
+        assert not self.busy()
+        self.events.append("끄기")
+        if self.fail == "끄기":
+            raise Stop(self.fail)
+        self.soft = False
+
+    def posx(self):
+        F = hang.forward(self.q)[-1]
+        F[:3, 3] += bt.TCP_LENGTH * F[:3, 2]
+        return bt.mat_to_pose(F, [0] * 6)
+
+    def start_line(self, goal, speed):
+        assert self.soft
+        name = "위로 들기" if self.events[-1] == "켜기" else "막대를 따라 빼기"
+        self.events.append(name)
+        self.commands.append(name)
+        F = pose_to_mat(goal)
+        assert np.allclose(F[:3, 2], -self.rack.n)
+        F[:3, 3] += self.drift * self.rack.r - bt.TCP_LENGTH * F[:3, 2]
+        self.q = posture.follow(self.q, [F])[-1]
+        if name == self.slip:
+            self.opening -= self.change
+
     def push(self):
-        return np.array([0, 0, PUSH_LIMIT + 1.0 if self.commands[-1] == self.force else 0])
+        if self.force == "켜기 전" and self.held and not self.soft:
+            return np.array([bt.PULL_LIMIT + 1, 0, 0])
+        return np.array([0, 0, PUSH_LIMIT - 1.0 if self.commands[-1] == self.force else 0])
 
     def stop(self):
+        self.events.append("정지")
         self.stopped = True
 
     def ask(self, text, note):
@@ -210,12 +258,127 @@ class Fake(bt.Take):
             raise Stop("정지 요청")
 
 
+def test_터미널이_아니면_이동_중에_읽지_않음(monkeypatch):
+    t = Fake()
+    t.commands.append("시작")
+    stdin = Mock(isatty=lambda: False)
+    monkeypatch.setattr(bt.sys, "stdin", stdin)
+    t.watch(lambda: None, lambda: (0, 0), 1, "이동")
+    stdin.readline.assert_not_called()
+    assert not t.stopped
+
+
+def test_이동_중_터미널에서_정지(monkeypatch):
+    t = Fake()
+    t.commands.append("시작")
+    stdin = Mock(isatty=lambda: True, readline=lambda: "ㅂ\n")
+    monkeypatch.setattr(bt.sys, "stdin", stdin)
+    monkeypatch.setattr(bt.select, "select", lambda *args: ([stdin] if len(t.commands) > 1 else [], [], []))
+    with pytest.raises(Stop, match="정지"):
+        t.watch(lambda: t.commands.append("이동"), lambda: (0, 0), 1, "이동")
+    assert t.stopped
+
+
+@pytest.mark.parametrize("when, key", [("show", "q"), ("busy", "ㅂ")])
+def test_막히거나_이동이_끝날_때도_정지_입력_확인(monkeypatch, when, key):
+    t = Fake()
+    t.commands.append("시작")
+    stdin = Mock(isatty=lambda: True, readline=lambda: key + "\n")
+    ready = []
+
+    def interrupt(*_):
+        ready.append(stdin)
+        if when == "show":
+            raise bt.Blocked("막힘")
+        return False
+
+    monkeypatch.setattr(bt.sys, "stdin", stdin)
+    monkeypatch.setattr(bt.select, "select", lambda *args: (ready, [], []))
+    setattr(t, when, interrupt)
+    with pytest.raises(Stop, match="터미널에서 정지"):
+        t.watch(lambda: None, lambda: (0, 0), 1, "이동")
+
+
 def test_단계마다_묻고_끝까지_가야_성공():
     t = Fake()
+    t.hard = True
     assert t.run() is True
+    assert not t.events
     assert t.asked == ["둘레를 비우고 홈포즈로", "손가락 벌리기", "공구 앞으로", "자루 감싸기", "잡기", "위로 들기",
                        "막대를 따라 빼기", "뒤로 물러나기", "작업 공간 가운데로", "놓을 자리 위로", "내려놓기", "책상에 놓기 전에 확인하고 벌리기", "위로 빠지기", "가운데로 돌아가기", "홈포즈로"]
     assert t.widths == [29, 7, 53] and t.held is None and np.allclose(t.q, HOME)
+
+
+def test_순응으로_빼고_꺼서_바로잡음():
+    t = Fake()
+    t.drift = 3
+    assert t.run()
+    assert t.events == ["준비", "켜기", "위로 들기"] + ["막대를 따라 빼기"] * (len(t.pull) - 2) + ["끄기", "보정"]
+
+
+def test_순응_켜기_전에_힘이_크면_정지():
+    t = Fake()
+    t.force = "켜기 전"
+    with pytest.raises(Stop, match="큰 힘"):
+        t.run()
+    assert t.events == ["준비", "정지"]
+
+
+def test_순응은_공구_좌표이고_관절_이동_금지():
+    from dsr_msgs2 import srv
+    robot = Robot.__new__(Robot)
+    robot.clients = {"force/task_compliance_ctrl": None}
+    robot.busy = lambda: False
+    calls = []
+    robot.call = lambda name, **kw: calls.append((name, kw))
+    robot.compliance(bt.STIFFNESS)
+    name, args = calls.pop()
+    req = srv.TaskComplianceCtrl.Request(**args)
+    assert name == "force/task_compliance_ctrl" and req.ref == 1 and tuple(req.stx) == bt.STIFFNESS
+    for move, goal in ((robot.start_joint, HOME), (robot.start_spline, [HOME, HOME])):
+        with pytest.raises(Stop, match="관절"):
+            move(goal, 1)
+    robot.release_compliance()
+    assert calls == [("force/release_compliance_ctrl", {})] and not robot.compliant
+
+
+@pytest.mark.parametrize("what, value, why", [
+    ("drift", 11, "벗어났"),
+    ("cancel", "이동: 막대를 따라 빼기", "정지 요청"),
+    ("fail", "켜기", "켜기"),
+    ("fail", "끄기", "해제 실패"),
+])
+def test_순응_중단(what, value, why, monkeypatch):
+    t = Fake()
+    fatal = []
+    monkeypatch.setattr(bt.log, "fatal", fatal.append)
+    setattr(t, what, value)
+    with pytest.raises(Stop, match=why):
+        t.run()
+    assert t.stopped and t.held == 17 and "뒤로 물러나기" not in t.asked
+    if value == "끄기":
+        assert fatal and t.soft
+    else:
+        assert t.events[-1] == "끄기" and not t.soft
+        assert t.events.index("정지") < t.events.index("감속") < t.events.index("끄기")
+    if value == "켜기":
+        assert "위로 들기" not in t.events
+
+
+def test_걸린_공구_자리_보정():
+    for up, lifted in ((-1, 0), (1, 1)):
+        t = bt.Take(CFG, shift=(2, up))
+        t.setup("hammer", [2, 3], SCENE)
+        moves = t.check()
+        points = hang.points(t.tool, t.hooks, t.rack)
+        for i, k in enumerate((-1, -1, -2, 0, 0)):
+            p = hang.held(moves[i].path[-1], t.tool, t.camera_up)[:3, 3]
+            delta = 2 * t.rack.r + (up if i < 2 else lifted) * t.rack.u
+            away = hang.AWAY * t.rack.n if i in (0, 4) else 0
+            assert np.allclose(p, points[k][1] + delta + away)
+    for shift in ((-8.1, 0), (0, 9)):
+        with pytest.raises(Stop, match="보정"):
+            bt.Take(CFG, shift).setup("hammer", [2, 3], SCENE)
 
 
 @pytest.mark.parametrize("width", [0, 13, 21])
@@ -256,7 +419,7 @@ def test_놓고도_홈에_안_가면_완료가_아님():
     assert t.widths == [29, 7, 53] and t.commands[-1] == "가운데로 돌아가기"
 
 
-@pytest.mark.parametrize("when", ["위로 들기", "뒤로 물러나기", "책상에 놓기 전에 확인하고 벌리기"])
+@pytest.mark.parametrize("when", ["위로 들고 막대를 따라 빼기", "뒤로 물러나기", "책상에 놓기 전에 확인하고 벌리기"])
 def test_쥔_채_그만둠(when):
     t = Fake()
     t.refuse = when
@@ -329,3 +492,27 @@ def test_더_벌릴_때만_옆_렌치에_걸림():
     t.setup("hammer", [2, 3], SCENE, placed=[("wrench", (385, 70, -90))])
     with pytest.raises(Stop, match="손가락 여유"):
         t.check()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_ssh로_켜면_영상_창_대신_브라우저로_보여_준다(monkeypatch, remote):
+    monkeypatch.setenv("SSH_CONNECTION", "x") if remote else monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: setattr(self, "web", None))
+    monkeypatch.setattr(bt.Return, "begin", lambda self: None)
+    monkeypatch.setattr(bt, "Web", lambda: "web")
+    t = bt.Take(CFG)
+    t.remote, t.rg = bt.no_window(), None
+    t.begin()
+    assert t.web == ("web" if remote else None)
+
+
+def test_낮게_걸렸어도_후크를_넘는_높이는_낮추지_않는다():
+    paths = []
+    for shift in ((0, 0), (0, -5)):
+        t = bt.Take(CFG, shift)
+        t.setup("hammer", [2, 3], SCENE)
+        t.check()
+        paths.append(t.pull @ t.rack.u)
+    assert paths[1][0] == pytest.approx(paths[0][0] - 5)
+    assert np.allclose(paths[1][1:], paths[0][1:])

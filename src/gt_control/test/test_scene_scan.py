@@ -1,4 +1,5 @@
 """가상 작업장에서 스캔 전체를 돌려 본다. 진짜 로봇과 카메라는 쓰지 않는다."""
+import json
 import os
 import signal
 import time
@@ -71,6 +72,10 @@ class Fake(ss.Scan):
 
     def posj(self):
         return self.q.copy()
+
+    def call(self, name, timeout, check):
+        assert name == "motion/check_motion" and not check
+        return SimpleNamespace(status=int(self.busy()))
 
     def load(self, **_):
         self.q_now = self.q.copy()
@@ -200,8 +205,38 @@ def test_가는_길에_손이_들어오면_알아챔():
         assert f.blocked(dep), z
 
 
+def test_지나온_자리는_빼고_남은_길만_살핌():
+    mid = np.array(ss.HOME, float)
+    turn = np.array([0, -30, 30, 0, 0, 0])
+    f = Fake(WORLD, mid - turn)
+
+    def reach(goal, note):
+        f.q = mid
+        assert len(f.ahead[0]) > 0 and len(f.ahead[0]) % len(f.route) == 0
+        C = f.camera(mid)
+        for z in (95, 150):
+            dep = render(C, [*WORLD, box((200, 20, z), (100, 100, 40))])
+            assert ((dep == 0).mean() > 0.03) == (z == 150)
+            assert f.blocked(dep), z
+
+        dep = render(C, [*WORLD, box((510, 20, 95), (100, 100, 40))])
+        assert not f.blocked(dep)
+        way, f.route = f.route, ()
+        assert f.blocked(dep)
+        f.route = way
+        f.q = goal
+
+    f.reach = reach
+    f.travel(sp.between(f.q, mid + turn), "이동")
+    assert np.allclose(f.q, mid + turn)
+    assert len(f.ahead) == len(f.route) == 0
+
+
 def test_막히면_멈추고_치우면_이어_감():
     f, goal, tried = Fake(WORLD, answers=[""]), np.array(ss.HOME, float) + [5, 0, 0, 0, 0, 0], []
+    f.busy = Mock(side_effect=[True, False, False])
+    f.fresh = lambda: (None, "비었음")
+    f.blocked = lambda dep: dep != "비었음"
 
     def watch(go, left, limit, note):
         tried.append(1)
@@ -211,6 +246,74 @@ def test_막히면_멈추고_치우면_이어_감():
     f.watch = watch
     f.travel(sp.between(f.q, goal), "이동")
     assert len(tried) == 2 and np.allclose(f.q, goal)
+
+
+def test_정지_확인_응답도_남은_시간만_기다림(monkeypatch):
+    f = Fake(WORLD, answers=[""])
+    f.watch = Mock(side_effect=ss.Blocked("막힘"))
+    f.route = sp.between(f.q, f.q + 5)
+    now = 0.
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def motion(name, timeout, check):
+        if f.answers:
+            return SimpleNamespace(status=0)
+        if now == 0:
+            sleep(2.85)
+            return SimpleNamespace(status=1)
+        assert timeout == pytest.approx(0.1)
+        sleep(timeout)
+        return SimpleNamespace(status=0)
+
+    f.call = motion
+    monkeypatch.setattr(ss, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    with pytest.raises(Stop, match="멈추지 않았습니다"):
+        f.reach(f.q + 5, "이동")
+    f.watch.assert_called_once()
+
+
+def test_막혀서_기다리는_동안_움직이면_정지():
+    f = Fake(WORLD)
+    goal = f.q + [5, 0, 0, 0, 0, 0]
+    f.route = sp.between(f.q, goal)
+    f.watch = Mock(side_effect=[ss.Blocked("막힘"), None])
+    f.busy = lambda: False
+    f.fresh = Mock(return_value=(None, "막힘"))
+    f.blocked = lambda dep: dep == "막힘"
+
+    def ask(*_):
+        f.q[0] += 0.3
+        return ""
+    f.ask = ask
+    with pytest.raises(Stop, match="팔이 움직였습니다"):
+        f.reach(goal, "이동")
+    f.fresh.assert_called_once()
+    f.watch.assert_called_once()
+
+
+def test_사진을_쓰고_목록을_교체(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.shots = [(np.zeros((2, 2, 3), np.uint8), np.full((2, 2), 340, np.uint16), f.q)]
+    replace = Mock(wraps=os.replace)
+    monkeypatch.setattr(os, "replace", replace)
+    f.save(tmp_path)
+    replace.assert_called_once()
+    assert json.loads((tmp_path / "views.json").read_text())["views"][0]["name"] == "01"
+    assert (tmp_path / "01.png").is_file() and (tmp_path / "01_depth.png").is_file()
+
+
+def test_깊이_사진을_못_쓰면_목록을_남겨_두고_정지(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.shots = [(None, None, f.q)]
+    path = tmp_path / "views.json"
+    path.write_text("{}")
+    monkeypatch.setattr(cv2, "imwrite", Mock(side_effect=[True, False]))
+    with pytest.raises(Stop, match="01_depth.png"):
+        f.save(tmp_path)
+    assert path.read_text() == "{}"
 
 
 def test_길의_꺾이는_점():

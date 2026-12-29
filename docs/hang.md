@@ -25,6 +25,10 @@ ros2 run gt_control board_return run hammer 5 6      # 실제 로봇이 움직�
 
 **명령줄에서는 이미 걸려 있는 공구를 `--hung hammer 5 6`처럼 모두 적는다.** 번호는 [위 행부터, 같은 행에서는 왼쪽부터](scene/README.md#후크) 센다. [음성 명령](commands.md)을 받는 `tool_task`는 자리와 걸린 공구를 DB에서 읽고, 화면 번호가 바뀌어도 같은 후크로 가도록 구멍 ID를 쓴다. 걸고 홈포즈까지 돌아와야 DB에 기록한다.
 
+걸린 공구를 빼려면 `ros2 run gt_control board_look check wrench 8 --hung hammer 5 6 --spot 450 0 -90`으로 촬영과 인출 경로를 계산한다.
+**`check`를 `run`으로 바꾸면 실제 로봇이 움직인다.** 두 자리에서 찍고 홈에서 잰 뒤 끝난다. 그리퍼는 여닫지 않는다. 빼서 책상에 놓으려면 `--pull`을 붙인다.
+단계마다 Enter, 이동 중 멈춤은 q 또는 ㅂ를 치고 Enter다. 사진과 잰 값은 `~/gadgetool_data/look_날짜_시각/`에 남긴다.
+
 `hang_run`의 `--at`에는 거는 점(구멍 가운데나 머리 밑면)의 x, y(mm)와 머리 쪽 방향(도)을 사람이 적는다.
 
 ## 움직이는 순서
