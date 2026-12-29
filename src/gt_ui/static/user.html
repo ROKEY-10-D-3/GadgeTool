@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가제툴</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/user.css">
+<div id="lost" class="lost" role="alert" hidden>서버와 연결이 끊겼습니다. 다시 연결하고 있습니다.</div>
+<p id="task" role="status"></p>
+<main>
+  <section class="scene">
+    <figure id="view" class="view">
+      <img draggable="false" id="image" alt="로봇 손목 카메라 화면" hidden>
+      <figcaption id="empty">카메라 화면을 기다리고 있습니다.</figcaption>
+      <div class="stage">
+        <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
+      </div>
+      <div class="see" role="group" aria-label="보는 방법">
+        <button id="see-camera" aria-pressed="true">카메라</button>
+        <button id="see-space" aria-pressed="false">3D</button>
+        <button id="see-board" aria-pressed="false">걸이판</button>
+      </div>
+      <div class="look">
+        <button data-look="home">처음</button>
+        <button data-look="top">위</button>
+        <button data-look="side">옆</button>
+        <button data-look="rack">후크</button>
+        <button id="see-balls" aria-pressed="false">부딪힘 공</button>
+        <div role="group" aria-label="맵 고르기">
+          <button data-map="clean" aria-pressed="true">깔끔하게</button>
+          <button data-map="scan" aria-pressed="false">실제 스캔</button>
+          <button data-map="live" aria-pressed="false">실시간</button>
+        </div>
+        <span id="source"></span>
+      </div>
+      <div id="board" class="board">
+        <div class="rack-picture">
+          <svg id="front" viewBox="-22 -22 522 522" role="group" aria-label="걸이판을 마주 본 그림. 후크를 누르면 고릅니다"></svg>
+          <p id="layers"></p>
+        </div>
+        <div id="panel" class="panel">
+          <h2 id="chosen"></h2>
+          <p id="hook-note" role="status"></p>
+          <p id="about"></p>
+          <p id="checked" class="checked"></p>
+          <div id="numbers" role="group" aria-label="후크 고르기"></div>
+          <div id="acts" class="acts"></div>
+          <ul id="places" class="places" aria-label="공구와 위치"></ul>
+          <a href="/db" target="_blank" rel="noopener">DB 구조 보기 ↗</a>
+        </div>
+      </div>
+      <div class="plate" aria-live="polite">
+        <p id="state" class="state">확인 중</p>
+        <p id="mode"></p>
+      </div>
+    </figure>
+    <div id="tools" class="tools" role="group" aria-label="공구를 누르면 할 말을 대신 써 줍니다"></div>
+  </section>
+  <section class="talk">
+    <div id="ear" class="ear">
+      <h1 id="title">마이크를 준비하고 있어요</h1>
+      <p id="hint"></p>
+      <div id="meter" class="meter" role="img" aria-label="마이크 음량"></div>
+      <div class="ear-buttons">
+        <button id="speak">바로 말하기</button>
+        <button id="mute" aria-pressed="false">마이크 끄기</button>
+      </div>
+    </div>
+    <ol id="turns" class="turns" aria-live="polite" aria-label="대화" tabindex="0">
+      <li id="first" class="first">말하거나 글로 쓰면, 로봇이 어떻게 알아들었는지 여기에 보여 드려요.</li>
+    </ol>
+    <div class="chips">
+      <button data-say="자 좀 잡아줘">자 좀 잡아줘</button>
+      <button data-say="놓아줘">놓아줘</button>
+      <button data-say="취소">취소</button>
+    </div>
+    <form id="write">
+      <input id="text" maxlength="200" placeholder="글로 써도 돼요. 예: 망치 줘" aria-label="할 말" autocomplete="off" enterkeyhint="send">
+      <button>보내기</button>
+    </form>
+    <button id="stop" class="stop">멈춤</button>
+  </section>
+</main>
+<div id="notice" class="notice" role="status" hidden></div>
+<script type="module" src="/static/user.js"></script>
+</html>

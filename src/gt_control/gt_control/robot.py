@@ -54,17 +54,21 @@ class Ros:
         self.rclpy, self.bridge = rclpy, CvBridge()
         # Ctrl+C 때 ROS가 먼저 꺼지면 정지 명령을 못 보내므로 직접 처리한다
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-        self.node = rclpy.create_node("gt_control")
-        self.color = self.depth = self.K = None
-        q = 2
-        self.node.create_subscription(Image, "/camera/color/image_raw", lambda m: self._put("color", m), q)
-        self.node.create_subscription(Image, "/camera/aligned_depth_to_color/image_raw",
-                                      lambda m: self._put("depth", m), q)
-        self.node.create_subscription(CameraInfo, "/camera/color/camera_info", self._info, q)
-        self.ex = SingleThreadedExecutor()
-        self.ex.add_node(self.node)
-        self.th = threading.Thread(target=self._spin, daemon=True)
-        self.th.start()
+        try:
+            self.node = rclpy.create_node("gt_control")
+            self.color = self.depth = self.K = None
+            q = 2
+            self.node.create_subscription(Image, "/camera/color/image_raw", lambda m: self._put("color", m), q)
+            self.node.create_subscription(Image, "/camera/aligned_depth_to_color/image_raw",
+                                          lambda m: self._put("depth", m), q)
+            self.node.create_subscription(CameraInfo, "/camera/color/camera_info", self._info, q)
+            self.ex = SingleThreadedExecutor()
+            self.ex.add_node(self.node)
+            self.th = threading.Thread(target=self._spin, daemon=True)
+            self.th.start()
+        except BaseException:                         # 반쯤 켜진 채 두면 다음에 켤 수 없다
+            rclpy.shutdown()
+            raise
 
     def _spin(self):
         try:
@@ -123,6 +127,7 @@ class Robot:
                           ("motion/check_motion", srv.CheckMotion),
                           ("motion/move_joint", srv.MoveJoint),
                           ("motion/move_line", srv.MoveLine),
+                          ("motion/move_spline_joint", srv.MoveSplineJoint),
                           ("motion/move_stop", srv.MoveStop)):
             c = ros.node.create_client(typ, PREFIX + name)
             if not c.wait_for_service(timeout_sec=5.0):
@@ -179,6 +184,18 @@ class Robot:
     def start_line(self, pose, vel, turn=20.0):
         self.call("motion/move_line", pos=[float(v) for v in pose], vel=[float(vel), float(turn)],
                   acc=[float(vel), float(turn)], time=0.0, radius=0.0, ref=0, mode=0, blend_type=0, sync_type=1)
+
+    def start_spline(self, path, seconds):
+        """관절각들을 멈추지 않고 차례로 지난다. 곧게 가는 이동과 달리 손목을 푸는 방법이 계산과 달라지지 않는다."""
+        from std_msgs.msg import Float64MultiArray
+        if not 2 <= len(path) <= 100:
+            raise Stop(f"한 번에 지날 수 있는 자세는 2~100개입니다({len(path)}개).")
+        self.call("motion/move_spline_joint", pos=[Float64MultiArray(data=[float(v) for v in q]) for q in path], pos_cnt=len(path),
+                  vel=[30.0] * 6, acc=[60.0] * 6, time=float(seconds), mode=0, sync_type=1)
+
+    def halt(self):
+        """멈춰 있을 때 보내도 되는 정지. 되풀이해 보낼 때 쓴다."""
+        self.call("motion/move_stop", timeout=2.0, check=False, stop_mode=1)
 
     def stop(self):
         try:

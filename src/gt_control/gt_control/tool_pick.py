@@ -86,7 +86,7 @@ def choose(outlines, high, roi):
     return best
 
 
-def find(dep, K, T, table, q, roi=ROI, outlines=(), at=None, exact=False, within=None):
+def find(dep, K, T, table, q, roi=ROI, outlines=(), at=None, exact=False, within=None, from_head=None):
     """outlines(화면에서 찾은 공구 윤곽들, 픽셀)가 있으면 그 가운데 하나를, 없으면 상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡을 점으로 정한다.
     at=(거리, 방향)을 주면 가운데 대신 그만큼 떨어진 곳을 잡는다. exact면 닿는 넓이를 따지지 않고, within이면 그 사이의 넓게 닿는 곳을 고른다(gt_vision.grasp.plan)."""
     x0, y0, w, h = roi
@@ -130,7 +130,13 @@ def find(dep, K, T, table, q, roi=ROI, outlines=(), at=None, exact=False, within
     base = float(np.median(P[me & up][:, 2]))                # 윤곽을 이 높이의 면에 놓고 mm로 바꾼다
     try:
         flat_outline = to_plane(outline, K, T, base)
-        g = plan(flat_outline, tops=np.c_[P[me & up][:, :2], height[me & up]], at=at, exact=exact, within=within)
+        if from_head:
+            g = plan(flat_outline)
+            if not g.head:
+                raise Stop("어느 쪽이 머리인지 가리지 못했습니다. 공구 전체가 상자 안에 보이게 놓아 주세요.")
+            g = plan(flat_outline, ratio=from_head / g.length)
+        else:
+            g = plan(flat_outline, tops=np.c_[P[me & up][:, :2], height[me & up]], at=at, exact=exact, within=within)
     except CannotGrasp as e:
         raise Stop(f"{e}.")
     way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
@@ -163,6 +169,7 @@ def look_pose():
 class Pick(Scan):
     """연결, 지도, 이동 감시는 scene_scan의 것을 쓴다."""
     roi, found = ROI, None
+    from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     force = FORCE             # 쥐는 힘(N)
     clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
@@ -199,7 +206,7 @@ class Pick(Scan):
     done = False              # 남은 횟수가 있어도 끝내려면 참으로 바꾼다
 
     def find(self, dep, q):
-        return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines)
+        return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines, from_head=self.from_head)
 
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""

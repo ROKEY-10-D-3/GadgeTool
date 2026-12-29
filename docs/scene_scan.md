@@ -29,10 +29,14 @@ ros2 run gt_control scene_scan run --only 21,22,23 --with ~/gadgetool_data/scene
 
 ## 실시간 3D 보기
 
-로봇 노트북에서 `cloud_share`를 켜고, 유선랜의 다른 노트북에서 RViz로 본다. 켜 둔 동안 쌓이고, 다시 켜면 비워진다.
+로봇 노트북에서 `source env.bash`를 하고 `cloud_share`를 켠다. [화면](ui.md)의 `real`과 `remote` 모두 3D를 열 때만 점과 지도를 받는다. RViz에서도 볼 수 있다.
+
+받는 쪽이 있는 도메인에만 보낸다. 양쪽에서 봐도 한 번만 계산하고, 아무도 보지 않으면 점과 로봇 모양을 계산하지 않는다. 지도는 받는 동안만 쌓이고, `cloud_share`를 다시 켜면 비워진다.
 
 ```bash
-ros2 run gt_bringup cloud_share                                       # 로봇 노트북
+GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share                     # 한 대일 때
+ros2 run gt_bringup cloud_share                                       # 두 대일 때는 위 명령 대신 이쪽
+rviz2 -d src/gt_bringup/config/scan.rviz                              # 로봇 노트북의 다른 터미널(env.bash)
 source lan.bash && rviz2 -d src/gt_bringup/config/scan.rviz           # 다른 노트북
 ```
 

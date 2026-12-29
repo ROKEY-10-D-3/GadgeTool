@@ -1,0 +1,249 @@
+"""명령, 작업 상태, 카메라. 연습용(FakeLink)과 ROS 토픽(RosLink)이 같은 함수를 가진다."""
+import json
+import math
+import re
+import threading
+import time
+
+from gt_ui import seen
+from gt_ui.voice import TOOLS
+from rclpy.logging import get_logger
+
+CAMERA, LAN_CAMERA = "/camera/color/image_raw", "/camera_view/compressed"
+WIDTH, FPS, QUALITY = 960, 8.0, 70       # 사람이 보는 화면이라 줄여서 보낸다
+KINDS = {"대기", "확인 중", "이동 중", "확인 대기", "완료", "거절", "취소", "중단", "잠김"}
+log = get_logger("ui_link")
+
+
+class Link:
+    def __init__(self):
+        self.task, self.other = "", lambda action, tool: None      # other: 다른 노드가 보낸 명령을 들었을 때
+        self.jpeg, self.count, self.viewers, self.seen = None, 0, 0, 0.0
+
+        self.lookers, self.scans = 0, {}                     # 3D 화면을 보는 수, {이름: (받은 시각, 자료)}
+        self.found = (0.0, None)                             # 인식한 공구: (받은 시각, 자료)
+
+    def task_state(self):
+        return "", self.task
+
+    def scan(self, name):
+        """cloud_share가 보낸 3D 자료. 끊기면 빈 것을 준다. 지도는 1초에 한 번 온다."""
+        return self.received(name)[0]
+
+    def received(self, name):
+        when, data = self.scans.get(name, (0.0, b""))
+        age = time.monotonic() - when
+        return (data, age) if data and age < 4.0 else (b"", None)
+
+    def take_tools(self, text):
+        """tools_seen 하나를 받는다. 잘못된 글이 와도 화면과 통신은 계속되어야 한다."""
+        try:
+            data, bad = seen.clean(text)
+        except ValueError as why:
+            log.warning(f"tools_seen을 읽지 못했습니다: {why}", throttle_duration_sec=5.0)
+            return
+        if bad:
+            log.warning(f"tools_seen에서 모르는 이름이거나 잘못 적힌 공구 {bad}개를 뺐습니다.", throttle_duration_sec=5.0)
+        self.found = (time.monotonic(), data)
+
+    def seen_tools(self):
+        """인식한 공구와 받은 지 지난 시간(age, 초). 노트북마다 시계가 달라 찍은 시각은 쓰지 않는다. 오래되면 None"""
+        when, data = self.found
+        age = time.monotonic() - when
+        return {**data, "age": round(age, 2)} if data and age < seen.GONE else None
+
+    def camera_ok(self):
+        return time.monotonic() - self.seen < 2.0
+
+
+class FakeLink(Link):
+    """작업 노드가 없으므로 전달 단계만 글로 흉내 낸다. 카메라와 공구 인식도 그림으로 흉내 낸다."""
+    STEPS = ("공구로 가는 중", "잡는 중", "가져오는 중", "내려놓는 중", "전달함")
+    # 1280x720 화면에서 (이름, 점수, 모양, 움직이는 폭)
+    SHOWN = (("hammer", 0.91, [[420, 200], [580, 200], [580, 250], [515, 250], [515, 520], [485, 520], [485, 250], [420, 250]], 110),
+             ("wrench", 0.78, [[820, 240], [850, 270], [880, 240], [890, 300], [862, 325], [862, 540], [838, 540], [838, 325], [810, 300]], 0),
+             ("file", 0.42, [[960, 590], [1210, 560], [1213, 585], [963, 615]], 0))
+
+    def __init__(self):
+        super().__init__()
+        self.turn = 0
+
+    def send(self, action, tool):
+        self.turn += 1
+        if action.startswith("deliver"):
+            threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
+        else:
+            self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
+                         "return": f"{TOOLS.get(tool, tool)} 거는 시늉"}[action]
+        return 1
+
+    def practice(self):
+        """연습용 카메라 화면과 인식 결과. 같은 모양이라 겹쳐 그린 선이 맞는지 볼 수 있다."""
+        move, shapes, tools = math.sin(time.monotonic() / 4), [], []
+        for name, conf, shape, wide in self.SHOWN:
+            shape = [[x + wide * move, y] for x, y in shape]
+            shapes.append(shape)
+            xs, ys = zip(*shape)
+            box = [min(xs), min(ys), max(xs), max(ys)]
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            tools.append({"name": name, "conf": conf, "box": box, "outline": shape if conf > seen.SURE else None,
+                          "xyz": [300 + (720 - y) * 0.4, (640 - x) * 0.4, 20.0]})
+        self.take_tools(json.dumps({"stamp": time.time(), "size": [1280, 720], "tools": tools}))
+        if self.viewers:
+            self.paint(shapes)
+
+    def paint(self, shapes):
+        import cv2
+        import numpy as np
+        image = np.full((540, WIDTH, 3), (150, 165, 160), np.uint8)
+        for shape in shapes:
+            cv2.fillPoly(image, [np.int32(np.array(shape) * WIDTH / 1280)], (70, 80, 75))
+        self.jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])[1].tobytes()
+        self.count, self.seen = self.count + 1, time.monotonic()
+
+    def play(self, turn):
+        for step in self.STEPS:
+            if turn != self.turn:
+                return
+            self.task = step
+            time.sleep(1.2)
+
+    def listeners(self):
+        return 1
+
+    def topics(self):
+        return []
+
+
+class RosLink(Link):
+    """lan이면 로봇 노트북의 lan_bridge, camera_share가 옮겨 주는 토픽을 쓴다(docs/network.md)."""
+
+    def __init__(self, node, lan=False):
+        super().__init__()
+        from gt_interfaces.msg import VoiceCommand
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from std_msgs.msg import String
+        self.node, self.kind, self.sub, self.next, self.lan = node, VoiceCommand, None, 0.0, lan
+        self.tasks = {}
+        self.mine, self.scan_subs = [], []
+        self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
+        node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
+        node.create_subscription(String, "task_state", self.state, 10)
+        self.newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)      # 보내는 쪽 설정이 무엇이든 받는다
+        node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), self.newest)
+        node.create_timer(0.5, self.camera)
+        node.create_timer(0.5, self.space)
+
+    def hear(self, message):
+        """내가 보낸 명령도 되돌아온다. 그것을 뺀 나머지만 알린다."""
+        command = (message.action, message.tool)
+        if command in self.mine:
+            self.mine.remove(command)
+        else:
+            self.other(*command)
+
+    def state(self, message):
+        text = message.data.strip()
+        match = re.fullmatch(r"\[(\w+)\]\s+(.+)", text, re.S)
+        name, body = match.groups() if match else ("", text)
+        kind = ""
+        if name == "tool_task":
+            kind, _, words = body.partition(" · ")
+            if kind not in KINDS or not words.strip():
+                return
+        self.tasks[name] = (time.monotonic(), kind, body if name == "tool_task" else text)
+
+    def task_state(self):
+        """공구 작업을 먼저 보인다. 다른 글이 와도 공구 작업의 수신 시각은 그대로 둔다."""
+        tasks = self.tasks.copy()
+        when, kind, text = tasks.pop("tool_task", (0, "", ""))
+        if kind and time.monotonic() - when >= 3:
+            kind = "잠김" if kind == "잠김" else ""
+            text = ("마지막 상태는 잠김이에요. " if kind else "") + "공구 작업 상태를 받을 수 없어요"
+        return kind, "\n".join(filter(None, [text, *(line for _, _, line in tasks.values())]))
+
+    def send(self, action, tool):
+        """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
+        count = self.listeners()
+        self.mine = [*self.mine[-9:], (action, tool)]
+        self.pub.publish(self.kind(action=action, tool=tool))
+        return count
+
+    def listeners(self):
+        return max(0, self.node.count_subscribers("voice_command") - 1)      # 하나는 이 화면이다
+
+    def bridge(self):
+        """로봇 노트북과 이어졌는지. lan_bridge만 task_state를 랜으로 보낸다."""
+        return any(info.node_name == "lan_bridge" for info in self.node.get_publishers_info_by_topic("task_state"))
+
+    def topics(self):
+        return [{"name": "음성 노드", "ok": self.node.count_publishers("voice_command") > 1},
+                {"name": "작업 노드", "ok": self.listeners() > 0},
+                {"name": "공구 위치 노드", "ok": self.has("get_tool_position")},
+                {"name": "카메라", "ok": self.node.count_publishers(CAMERA) > 0}]
+
+    def has(self, service):
+        return any(name.endswith("/" + service) for name, _ in self.node.get_service_names_and_types())
+
+    def camera(self):
+        """보는 사람이 있을 때만 원본 영상을 받는다. 원본은 초당 80MB라 늘 받으면 노트북이 느려진다."""
+        if self.viewers and self.sub is None:
+            from rclpy.qos import qos_profile_sensor_data
+            from sensor_msgs.msg import CompressedImage, Image
+            kind, name, work = (CompressedImage, LAN_CAMERA, self.small) if self.lan else (Image, CAMERA, self.image)
+            self.sub = self.node.create_subscription(kind, name, work, self.newest if self.lan else qos_profile_sensor_data)
+        elif not self.viewers and self.sub is not None:
+            self.node.destroy_subscription(self.sub)
+            self.sub = None
+
+    def space(self):
+        """3D 화면을 볼 때만 받는다. cloud_share는 받는 쪽이 없으면 계산도 하지 않는다."""
+        if self.lookers and not self.scan_subs:
+            from sensor_msgs.msg import PointCloud2
+            self.scan_subs = [self.node.create_subscription(PointCloud2, "scan/map", lambda m: self.points("map", m), 1),
+                              self.node.create_subscription(PointCloud2, "scan/live", lambda m: self.points("live", m), self.newest)]
+            if self.lan:                                     # real은 직접 읽은 관절각을 쓴다
+                from visualization_msgs.msg import MarkerArray
+                self.scan_subs.append(self.node.create_subscription(MarkerArray, "scan/robot", self.robot, self.newest))
+        elif not self.lookers and self.scan_subs:
+            for sub in self.scan_subs:
+                self.node.destroy_subscription(sub)
+            self.scan_subs = []
+            self.scans.clear()
+
+    def points(self, name, message):
+        if message.point_step == 16:                         # space3d.ROW와 같은 모양
+            data = bytes(message.data)
+            old = self.scans.get(name, (0.0, b""))[1]
+            self.scans[name] = (time.monotonic(), old if old == data else data)
+
+    def robot(self, message):
+        import numpy as np
+        rows = [(p.x, p.y, p.z, m.scale.x / 2, float(m.ns != "robot0")) for m in message.markers for p in m.points]
+        self.scans["robot"] = (time.monotonic(), np.array(rows, "<f4").tobytes())
+        try:                                                 # 옛 cloud_share는 관절각을 보내지 않는다
+            q = [float(v) for v in message.markers[0].text.split()]
+        except (IndexError, ValueError):
+            q = []
+        if len(q) == 6 and np.isfinite(q).all():
+            self.scans["joints"] = (time.monotonic(), q)
+
+    def small(self, message):
+        self.jpeg = bytes(message.data)                      # 이미 줄여서 압축한 화면이다
+        self.count, self.seen = self.count + 1, time.monotonic()
+
+    def image(self, message):
+        import cv2
+        import numpy as np
+        now = time.monotonic()
+        if now < self.next or message.encoding not in ("rgb8", "bgr8"):
+            return
+        self.next = now + 1 / FPS
+        image = np.frombuffer(message.data, np.uint8).reshape(message.height, message.step)
+        image = image[:, :message.width * 3].reshape(message.height, message.width, 3)
+        if message.encoding == "rgb8":
+            image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+        if message.width > WIDTH:
+            image = cv2.resize(image, (WIDTH, message.height * WIDTH // message.width), interpolation=cv2.INTER_AREA)
+        self.jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])[1].tobytes()
+        self.count, self.seen = self.count + 1, now

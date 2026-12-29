@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'ruler_task = gt_task.ruler_task:cli',
+            'tool_task = gt_task.tool_task:cli',
         ],
     },
 )

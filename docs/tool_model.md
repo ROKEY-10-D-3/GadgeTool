@@ -1,8 +1,26 @@
 # 공구 인식 모델
 
-우리 공구 10개로 학습한 YOLO26s-seg 모델이다. 지금은 [자 고정](ruler_hold.md)에서 쇠자를 찾는 데만 쓴다. 저장된 사진으로만 확인했고, **실제 로봇에서는 아직 쓰지 않았다.**
+우리 공구 10개로 학습한 YOLO26s-seg 모델이다. [자 고정](ruler_hold.md)에서 쇠자를 찾거나 화면에 인식한 공구를 보여 줄 때 쓴다. 저장된 사진으로만 확인했고, **실제 로봇에서는 아직 쓰지 않았다.**
 
-모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 노트북의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 파일이 있으면 이 모델을, 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
+모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 노트북의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
+
+## 화면에 인식한 공구 보내기
+
+로봇 노트북에서 카메라와 `yolo-detection` 컨테이너가 켜져 있을 때 저장소 루트에서 실행한다. `tools10_s.pt`가 꼭 필요하다. 2026-12-28에 저장한 스캔 영상과 깊이, 관절각을 토픽으로 흘려 확인했다(노트북 한 대, 초당 2.5번, 찍은 뒤 약 0.3초, CPU 0.5개). **실제 카메라와 로봇으로는 아직 확인하지 않았다.**
+
+```bash
+docker exec yolo-detection mkdir -p /tmp/gt_tools
+docker cp src/gt_vision/gt_vision yolo-detection:/tmp/gt_tools/
+docker cp src/gt_bringup/gt_bringup yolo-detection:/tmp/gt_tools/
+docker cp src/gt_control/gt_control yolo-detection:/tmp/gt_tools/
+docker cp src/gt_bringup/config/ruler_hold.yaml yolo-detection:/tmp/gt_tools/
+docker cp src/gt_bringup/config/T_gripper2camera.npy yolo-detection:/tmp/gt_tools/
+docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export PYTHONPATH=/tmp/gt_tools:$PYTHONPATH GT_RULER_CONFIG=/tmp/gt_tools/ruler_hold.yaml; python3 -m gt_vision.tools_pub --ros-args -p hz:=2.5'
+```
+
+[화면](ui.md#인식한-공구-보기)이 `tools_seen`을 받을 때만 최신 컬러 한 장을 인식한다. `hz`는 1초에 확인할 횟수다. 공구가 없으면 빈 목록을 보내고 새 영상이 없으면 보내지 않는다.
+
+3D 이름표에는 컬러와 0.2초 안에 찍힌 정렬 깊이, 카메라 내부 보정값, 촬영 시각 앞뒤의 관절각과 위에서 복사한 보정 파일이 필요하다. 컨테이너에서 `gt_control`이나 보정 파일을 못 읽으면 이유를 한 번 알리고 영상에만 표시한다. 위치는 윤곽 안에서 잰 점들의 중앙값이다. 보기만 하는 값이다.
 
 ## 이름
 

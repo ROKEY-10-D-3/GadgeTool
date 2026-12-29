@@ -31,6 +31,8 @@ source install/setup.bash
 
 터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에, 바닥에 누운 공구를 집는 `tool_pick`은 [집기 문서](docs/tool_pick.md)에 있습니다.
 
+사용자 화면과 관리자(티치펜던트) 화면은 [화면 문서](docs/ui.md)에 있습니다.
+
 책상과 걸이판의 위치, 걸이판 구멍 400개의 로봇 좌표는 [작업장 맵](docs/scene/README.md)에 있습니다.
 
 ## 기획 문서
