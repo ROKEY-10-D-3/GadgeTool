@@ -337,10 +337,14 @@ class Pick(Scan):
         self.bgr = bgr
         return bgr, dep, q
 
+    def seek(self, dep, T, q):
+        """공구를 찾는다. 다른 방법으로 찾는 프로그램이 바꿔 쓴다."""
+        return find(dep, self.K, T, self.table, q, self.roi, self.from_head, self.hole, self.min_rise, self.bgr, self.regions)
+
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
         T = self.camera(q)
-        found = find(dep, self.K, T, self.table, q, self.roi, self.from_head, self.hole, self.min_rise, self.bgr, self.regions)
+        found = self.seek(dep, T, q)
         g, gap = found.grasp, found.floor - self.table
         log.info(f"공구: x {g.point[0]:.0f}, y {g.point[1]:.0f}, x축 {g.handle_deg:.0f}도, 길이 {g.length:.0f}, 가운데에서 {np.hypot(*np.subtract(g.point, found.middle)):.0f} 옆, 잡을 폭 {g.width:.0f}, 높이 {found.top:.0f}mm")
         if abs(gap) > FLOOR_GAP:

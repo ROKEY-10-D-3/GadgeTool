@@ -12,6 +12,7 @@
  "tools": {
   "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0},
   "wrench_small": {"way": "hole", "hole": 18.8, "thick": 7.0, "grip": 62.0, "width": 13.0},
-  "hammer": {"way": "head", "neck": 17.0, "left": 37.0, "right": 33.0, "thick": 25.0, "grip": 70.0, "width": 17.0}
+  "hammer": {"way": "head", "neck": 17.0, "left": 37.0, "right": 33.0, "thick": 25.0, "grip": 70.0, "width": 17.0},
+  "monkey_wrench": {"way": "hole", "shape": "drop", "hole": 12.0, "thick": 12.5, "grip": 76.0, "width": 26.0, "down": 162.0, "foot": 60.0, "error": 1.2, "nudge": [4, -2]}
  }
 }

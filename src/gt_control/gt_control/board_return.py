@@ -6,6 +6,8 @@
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
   ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
   ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4 --clear 1     받침 없이 책상에 누운 렌치(7mm)
+  ros2 run gt_control board_return run monkey_wrench 8 --scene layout1 --hung hammer 5 6     몽키(PLAY TOOL)의 물방울 구멍. 후크 앞에서 두 번 멈춰 1mm씩 맞춘다
+  맨 끝에 --go를 붙이면 후크 앞에서 1mm씩 맞추는 것만 묻지 않는다. 맞춘 자리(hooks.json의 nudge)가 있는 공구만 된다
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
 
 찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
@@ -26,10 +28,12 @@ from rclpy.logging import get_logger
 
 from gt_control import grip, hang, settings
 from gt_control.hang_run import choose, hung_option, read_hung, scene_dir
+from gt_control.posture import follow, problem
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import SPEED
 from gt_control.space import between
+from gt_control.tool_drop import find_drop
 from gt_control.tool_eyes import NoEyes, ToolEyes
 from gt_control.tool_pick import ABOVE, ROI, Pick, look_pose
 from gt_control.tool_shoot import HOME, Web
@@ -39,17 +43,22 @@ GRIP = 55.0                   # 머리 밑면에서 잡을 곳까지. 46보다 �
 TALL = 30.0                   # 머리 끝에서 머리 밑면까지. hang.solid의 머리와 같은 값
 UP = 10.0                     # 계산보다 이만큼 높게 들어가 놓는다. 모의실험에서 후크가 맵보다 5mm 높아도 걸린 값이다
 LINE = 20.0                   # 후크 앞에서 곧게 움직이는 속도(mm/초)
+SLOW = 8.0                    # 물방울 구멍을 맞추고 끼울 때의 속도(mm/초)
+NEAR = 3.0                    # 물방울 구멍은 후크 끝에서 적어도 이만큼(mm) 앞에서 한 번 더 멈춘다
+FAR = 5.0                     # 사람이 처음 자리(hooks.json의 nudge)에서 옮길 수 있는 거리(mm). 이보다 크면 찾기나 후크 자리가 틀린 것이다
+NUDGE = {"8": (0, 1), "2": (0, -1), "4": (-1, 0), "6": (1, 0)}      # 1mm씩: (오른쪽, 위)
 QUIT = ("q", "ㅂ")
 SURE = 0.5                    # YOLO 점수가 이보다 높아야 그 공구로 본다. docs/tool_model.md의 시험과 같은 값
 
 
 class Return(Pick):
+    nonstop = False                # 후크 앞에서 맞추는 것을 묻지 않을지(--go)
     eyes = None               # YOLO. 없으면 구멍 크기만 보고 고른다
     from_head = TALL + GRIP
     up, camera_up, steps, lean, reached = None, True, None, 0.0, False   # up: 사람이 정한 높임값. None이면 공구에 맞춘다
 
     def setup(self, name, numbers, scene, hung=()):
-        self.tool, self.hooks, self.rack, self.others, margin = choose(name, numbers, scene, hung)
+        self.tool, self.hooks, self.rack, self.others, self.margin = choose(name, numbers, scene, hung)
         self.kind = name.removesuffix("_small")              # YOLO는 크기를 가리지 않고 wrench로 부른다
         self.high = self.up                                  # 머리는 후크 위로 넘기지만, 구멍은 높이면 아래쪽이 후크 끝에 부딪힌다
         if self.high is None:
@@ -60,7 +69,7 @@ class Return(Pick):
             self.from_head, self.hole = TALL + GRIP, None
         else:
             raise Stop(f"{name}: 거는 방법({self.tool['way']})을 모릅니다. 망치(head)와 렌치(hole)만 됩니다.")
-        log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
+        log.info(f"{name}: 좌우로 ±{self.margin:.1f}mm까지 빗나가도 걸립니다.")
 
     def aim(self, dep, q):
         """카메라가 위로 가게 걸 수 있는 팔 자세부터 찾고, 없으면 아래로 가는 것을 찾는다."""
@@ -81,6 +90,20 @@ class Return(Pick):
                 if not self.reached:                         # 공구를 못 찾은 것이라 기울기를 바꿔도 같다
                     break
         raise why
+
+    def confirm(self, text, note):
+        """후크 앞에서 맞출지 묻는다. --go면 묻지 않고 그대로 간다."""
+        if self.nonstop:
+            log.info(f"--go: {note}. 묻지 않고 이어 갑니다.")
+            return ""
+        return self.ask(text, note)
+
+    def seek(self, dep, T, q):
+        if self.tool.get("shape") != "drop":
+            return super().seek(dep, T, q)
+        if self.regions is None:                             # 물방울 구멍은 YOLO 윤곽 안에서만 찾는다
+            raise Stop(f"{self.kind}는 YOLO가 있어야 찾습니다. yolo-detection 컨테이너가 켜져 있는지 보세요.")
+        return find_drop(self.regions, self.bgr, dep, self.K, T, self.table, self.roi, self.tool)
 
     def yolo(self):
         """지금 사진에서 YOLO가 거는 공구라고 본 윤곽들. 구멍에 거는 공구에만 쓴다. YOLO가 없으면 None"""
@@ -157,13 +180,13 @@ class Return(Pick):
         turn = float(np.abs(self.robot.posj() - goal).max())
         self.watch(lambda: self.robot.start_joint(goal, SPEED), self.left(goal), turn / SPEED * 2 + 8, note)
 
-    def follow(self, path, note):
+    def follow(self, path, note, speed=LINE):
         """계산한 관절각을 차례로 지난다."""
         path = np.array(path)
         if np.abs(self.robot.posj() - path[0]).max() > 0.5:
             raise Stop(f"{note}: 출발할 자리가 계산과 다릅니다.")
         hand = np.array([hang.forward(p)[-1][:3, 3] for p in path])
-        seconds = max(np.linalg.norm(np.diff(hand, axis=0), axis=1).sum() / LINE, np.abs(np.diff(path, axis=0)).sum(0).max() / SPEED) + 1.0
+        seconds = max(np.linalg.norm(np.diff(hand, axis=0), axis=1).sum() / speed, np.abs(np.diff(path, axis=0)).sum(0).max() / SPEED) + 1.0
         self.watch(lambda: self.robot.start_spline(path[1:], seconds), self.left(path[-1]), seconds * 2 + 8, note)
 
     def part(self, *names):
@@ -195,6 +218,8 @@ class Return(Pick):
         if self.ask("  Enter = 후크 앞으로, q = 여기서 멈춤: ", "후크 앞으로 갈까요") in QUIT:
             raise Stop("공구를 든 채 멈췄습니다. 손으로 받은 뒤 gripopen으로 여세요.")
         self.joint_to(front[-1], "이동: 후크 앞으로")
+        if self.tool.get("shape") == "drop":
+            return self.slide_on()
         look = ("후크의 꺾인 끝이 구멍 한가운데를 향하는지 보세요." if self.hole else "머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요.")
         if self.ask(f"  {look} 맞으면 Enter = 걸기, q = 멈춤: ", "후크 앞") in QUIT:
             raise Stop("걸지 않고 멈췄습니다. 공구를 든 채입니다. 낮으면 --up을 늘리고, 높으면 줄여 다시 하세요.")
@@ -204,14 +229,114 @@ class Return(Pick):
             self.follow(path, note)
             last = path[-1:]
             if name == "내려 걸기":
-                self.held = None
-                width, _ = self.fingers(self.wide)
-                if width < self.wide - 5:
-                    raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
-                log.info(f"놓았습니다: 폭 {width:.1f}mm")
-                if self.ask("  공구가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "걸렸는지 보세요") in QUIT:
-                    raise Stop("후크 앞에서 멈췄습니다. 직접교시로 빼 주세요.")
+                self.let_go()
         self.joint_to(self.back[-1], "이동: 홈포즈로")
+
+    def let_go(self):
+        self.held = None
+        width, _ = self.fingers(self.wide)
+        if width < self.wide - 5:
+            raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
+        log.info(f"놓았습니다: 폭 {width:.1f}mm")
+        if self.ask("  공구가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "걸렸는지 보세요") in QUIT:
+            raise Stop("후크 앞에서 멈췄습니다. 직접교시로 빼 주세요.")
+
+    def slide_on(self):
+        """물방울 구멍: 후크 앞과 후크 끝 바로 앞에서 사람이 1mm씩 맞춘 뒤 천천히 끼운다."""
+        names = [s.name for s in self.steps]
+        todo = self.steps[names.index("후크 앞"):]
+        names = names[names.index("후크 앞"):]
+        down, away = names.index("내려 걸기"), names.index("놓고 빠지기")
+        tip = self.hooks[0][1] + self.rack.n * hang.REACH + self.rack.u * hang.RISE
+        reach = hang.ROD / 2 + self.tool["thick"] / 2 + NEAR
+        close = next((k for k, s in enumerate(todo[:down]) if np.linalg.norm(s.tool[:3, 3] - tip) < reach), 0) - 1
+        if close < 2:
+            raise Stop("후크 끝 앞에서 다시 맞출 자리가 없습니다. 공구를 든 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
+        off, line = np.zeros(2), np.array([s.q for s in todo])
+        start = np.array(self.tool.get("nudge", (0, 0)), float)  # 전에 사람이 맞춘 만큼 먼저 옮겨 놓고 묻는다
+        if start.any():
+            new = self.shifted(todo, start)
+            path = None if new is None else self.straight(line[0], new[0])
+            if path is None:
+                if self.nonstop:
+                    raise Stop("전에 맞춘 만큼 옮길 여유가 없습니다. 공구를 든 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
+                log.warning("전에 맞춘 만큼 옮길 여유가 없어 계산한 자리에서 시작합니다.")
+            else:
+                self.follow(path, "이동: 전에 맞춘 자리로", SLOW)
+                off, line = start, new
+        off, line = self.tune(todo, line, 0, off, "후크 앞")
+        self.follow(line[:close + 1], "이동: 후크 끝 바로 앞으로", SLOW)
+        off, line = self.tune(todo, line, close, off, "후크 끝 바로 앞")
+        log.info(f"맞춘 거리: 오른쪽 {off[0]:+.0f}, 위 {off[1]:+.0f}mm")
+        self.follow(line[close:down], "이동: 막대를 따라 끼우기", SLOW)
+        low = self.straight(line[down - 1], line[away - 1])      # 짧아서 계획에는 자세가 하나뿐이다. 로봇은 둘 이상을 받는다
+        if low is None:
+            raise Stop("내려 거는 길이 끊깁니다. 공구가 후크에 끼워진 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
+        self.follow(low, "이동: 내려 걸기", SLOW)
+        self.let_go()
+        self.follow(line[away - 1:], "이동: 뒤로 빠지기")
+        self.joint_to(self.back[-1], "이동: 홈포즈로")
+
+    def tune(self, todo, line, k, off, where):
+        """todo[k]에서 멈춰 서서 사람이 적는 대로 1mm씩 옮긴다. (옮긴 거리의 합, 그만큼 옮긴 길)"""
+        while True:
+            said = self.confirm(f"  {where}입니다. 구멍 한가운데가 후크 끝을 향하는지 보세요. {self.margin:.1f}mm만 빗나가도 후크에 부딪힙니다.\n"
+                            "  8 위, 2 아래, 4 왼쪽, 6 오른쪽 (걸이판을 마주 본 방향, 1mm씩. 66은 2mm). "
+                            f"지금 오른쪽 {off[0]:+.0f}, 위 {off[1]:+.0f}mm. Enter = 맞음, q = 멈춤: ", where)
+            if said in QUIT:
+                raise Stop("걸지 않고 멈췄습니다. 공구를 든 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
+            if not said:
+                return off, line
+            if set(said) - set(NUDGE):
+                log.info("8, 2, 4, 6과 Enter, q만 됩니다. 움직이지 않았습니다.")
+                continue
+            want = off + np.sum([NUDGE[c] for c in said], 0)
+            if np.abs(want - self.tool.get("nudge", (0, 0))).max() > FAR:
+                log.info(f"처음 자리에서 {FAR:.0f}mm 넘게는 옮기지 않습니다. 이만큼 어긋났으면 q로 멈추고 공구를 다시 잡으세요.")
+                continue
+            if (want == off).all():
+                continue
+            new = self.shifted(todo, want)
+            path = None if new is None else self.straight(line[k], new[k])
+            if path is None:
+                log.info("그쪽으로는 팔이나 공구의 여유가 모자라 옮기지 않았습니다.")
+                continue
+            self.follow(path, "이동: 맞추기", SLOW)
+            off, line = want, new
+
+    def straight(self, a, b):
+        """손 방향을 그대로 두고 a에서 b까지 곧게 가는 관절각들. 이어지지 않으면 None"""
+        poses, goal = [hang.forward(a)[-1] for _ in range(3)], hang.forward(b)[-1][:3, 3]
+        for F, t in zip(poses, (1 / 3, 2 / 3, 1)):
+            F[:3, 3] += (goal - F[:3, 3]) * t
+        path = follow(a, poses)
+        return None if path is None or np.abs(path[-1] - b).max() > 0.2 else path
+
+    def shifted(self, todo, off):
+        """걸이판을 따라 off(오른쪽, 위)만큼 옮긴 길의 관절각들. 팔이 안 닿거나 여유가 모자라면 None"""
+        move, width = self.rack.r * off[0] + self.rack.u * off[1], self.found.grasp.width
+        poses = [hang.forward(s.q)[-1] for s in todo]
+        for F in poses:
+            F[:3, 3] += move
+        line = follow(todo[0].q, poses)
+        if line is None or (np.abs(line) > hang.RANGE - hang.ROOM).any():
+            return None
+        line, tool = np.array(line[1:]), {**self.tool, "width": width}
+        every, rest = hang.rods(self.rack), hang.rods(self.rack, [h[0] for h in self.hooks])
+        for s, q in zip(todo, line):
+            if problem(hang.wrap(q), self.table) or hang.gap(q, self.rack, every, self.others) < hang.CLOSE:
+                return None
+            if s.name != "놓고 빠지기":
+                T = s.tool.copy()
+                T[:3, 3] += move
+                board, side = hang.tool_gap(T, tool, self.rack, rest, self.others)
+                if board < hang.SPARE - 0.5 or side < hang.BESIDE:
+                    return None
+            for wide in {width} if s.name in ("후크 앞", "밀어 넣기") else {width, self.wide}:
+                board, side = hang.finger_gap(q, wide, self.rack, every, self.others)
+                if board < 0 or side < hang.BESIDE:
+                    return None
+        return line
 
     def search(self, dep, q):
         """걸 수 있는 공구를 찾을 때까지 다시 본다. 사람이 그만두면 False"""
@@ -271,6 +396,7 @@ def main():
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
     parser.add_argument("--up", type=float, help=f"계산보다 높게 들어가는 거리(mm). 기본은 망치 {UP:.0f}, 렌치 0")
+    parser.add_argument("--go", action="store_true", help="후크 앞에서 1mm씩 맞추는 것을 묻지 않고, 전에 맞춘 자리에 바로 끼운다")
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
@@ -287,6 +413,9 @@ def main():
     p.roi, p.up, p.clear, p.min_rise = a.roi, a.up, a.clear, a.lowest
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
+        if a.go and (a.what != "run" or "nudge" not in p.tool):
+            raise Stop("--go는 run에서, 후크 앞에서 맞춘 자리(hooks.json의 nudge)가 있는 공구만 됩니다.")
+        p.nonstop = a.go
         if a.web or os.getenv("SSH_CONNECTION"):
             p.web = Web()
         if p.hole:
