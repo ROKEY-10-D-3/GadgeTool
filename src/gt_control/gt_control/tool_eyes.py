@@ -47,6 +47,12 @@ class ToolEyes:
         self.ready = True
         return [np.array(t["outline"], np.int32) for t in self.last["tools"]]
 
+    def named(self):
+        """outlines가 마지막으로 받은 공구마다 (윤곽, 가장 확신한 이름, {이름: 확신도}). 순서는 outlines와 같다.
+        이름은 자주 틀리니 참고로만 쓴다. 이름을 보내지 않던 예전 컨테이너 코드면 None과 빈 사전이다."""
+        tools = self.last["tools"] if self.last else []
+        return [(np.array(t["outline"], np.int32), t.get("name"), t.get("names", {})) for t in tools]
+
     def close(self):
         if self.proc is not None:
             self.proc.terminate()                      # 컨테이너 안쪽은 신호가 끊기면 스스로 꺼진다

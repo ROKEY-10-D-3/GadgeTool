@@ -310,6 +310,7 @@ class Scan(Shoot):
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
     route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
+    watch_path = True         # 가는 길을 손목 카메라로 지켜보다 무언가 들어오면 멈춘다. 깨끗한 작업장에서 도는 흐름은 끈다
     last_depth = None
     turns = 0                 # 화면을 바로 세우려고 시계 방향으로 90도씩 돌리는 횟수
     max_tilt = 45             # 시작할 때 그리퍼가 이보다 기울어 있으면 움직이지 않는다(도)
@@ -394,9 +395,10 @@ class Scan(Shoot):
         for goal in corners_of(path):
             turn = np.abs(goal - here).max()
             if turn > 0.05:
-                self.route = between(here, goal, WAY_STEP)
-                swept = [body(q, TOOL_BALLS) for q in self.route]
-                self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
+                self.route = between(here, goal, WAY_STEP)       # 길에서 벗어나지 않는지는 늘 본다(reach)
+                if self.watch_path:                               # 손이 지나갈 자리에 무언가 들어오는지는 켰을 때만 본다
+                    swept = [body(q, TOOL_BALLS) for q in self.route]
+                    self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
                 self.reach(goal, note)
             here = goal
         self.ahead = self.route = ()

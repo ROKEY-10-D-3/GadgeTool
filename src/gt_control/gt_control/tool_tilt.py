@@ -215,7 +215,8 @@ class Tilt(Pick):
             return False, f"잡지 못함, 오므린 폭 {width:.1f}mm"
         self.held = width
         try:
-            self.line(self.z + LIFT, "이동: 들기")
+            self.turn_on_floor()
+            self.line(self.lift_to(), "이동: 들기")
             self.both(rows, "held")
             last = self.rg.width()
             self.line(self.z + RELEASE, "이동: 내려놓기")
@@ -229,6 +230,13 @@ class Tilt(Pick):
         self.line(self.z + ABOVE, "이동: 올라가기")
         return self.conclude(when, rows, (width, last))
 
+    def lift_to(self):
+        """잡은 뒤 처음 드는 높이(TCP z, mm)"""
+        return self.z + LIFT
+
+    def turn_on_floor(self):
+        """들기 전에 공구를 잡은 채 바닥에서 손목을 돌린다. 여기서는 돌리지 않는다."""
+
     def both(self, rows, key):
         """그 자리에서 한 번, 손목을 180도 돌려 한 번 재고 되돌아온다."""
         here = self.robot.posj()
@@ -237,12 +245,12 @@ class Tilt(Pick):
         rows[key + TURNED] = self.measure(f"재는 중: {PHASES[key]}, 돌림")
         self.spin(here, "이동: 손목 되돌리기")
 
-    def spin(self, goal, text):
-        """손목만 돌린다. 공구를 들고 있으면 도는 동안 놓쳤는지도 본다."""
+    def spin(self, goal, text, speed=SPIN):
+        """손목만 speed(도/초)로 돌린다. 공구를 들고 있으면 도는 동안 놓쳤는지도 본다."""
         def left():
             self.check_held()
             return float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0
-        self.watch(lambda: self.robot.start_joint(goal, SPIN), left, 180 / SPIN * 2 + 8, text)
+        self.watch(lambda: self.robot.start_joint(goal, speed), left, 180 / speed * 2 + 8, text)
 
     def fits(self, above, down):
         """손목을 돌릴 수 있고, 그때 공구가 지나갈 자리가 비어 있는 팔 자세인지"""
@@ -281,9 +289,10 @@ class Tilt(Pick):
         out = ~inside(P, q, 25)
         return P[out], u[out], v[out]
 
-    def sweep_blocked(self, way, span=(0, 180)):
+    def sweep_blocked(self, way, span=(0, 180), bump=BUMP):
         """잡은 곳을 가운데로 way(위에서 보아 왼쪽 1, 오른쪽 -1)로 span(도, 처음과 끝)만큼 돌 때 공구와 손이 지나갈 자리가
-        화면에 다 보이고 비어 있으면 "", 아니면 까닭. 긴 쪽 끝은 원의 절반만 지나간다."""
+        화면에 다 보이고 비어 있으면 "", 아니면 까닭. 긴 쪽 끝은 원의 절반만 지나간다.
+        bump(mm)보다 낮은 물건은 막지 않는다고 본다. 바닥에서 돌릴 때는 공구가 바닥을 쓸므로 낮게 준다."""
         f, ((P, u, v), shape, q) = self.found, self.scene
         T = self.camera(q)
         flat = to_plane(f.outline, self.K, T, f.floor + f.top) - f.grasp.point
@@ -300,7 +309,7 @@ class Tilt(Pick):
         if (px < 0).any() or (px >= (shape[1], shape[0])).any():
             return UNSEEN
         at = np.int32(np.round((P[:, :2] - f.grasp.point) / CELL)) + half
-        near = ((at >= 0) & (at <= 2 * half)).all(1) & (P[:, 2] - f.floor > BUMP)
+        near = ((at >= 0) & (at <= 2 * half)).all(1) & (P[:, 2] - f.floor > bump)
         near[near] = area[at[near, 1], at[near, 0]] > 0
         mine = cv2.dilate(cv2.fillPoly(np.zeros(shape, np.uint8), [np.int32(f.outline)], 1), np.ones((31, 31)))
         high = np.zeros(shape, np.uint8)

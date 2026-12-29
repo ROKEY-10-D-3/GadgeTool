@@ -127,11 +127,14 @@ class Space:
         low = ~known & (self.centers[..., 2] < self.table + 150)
         self.far_tool = distance_transform_edt(np.pad(known, 1), sampling=CELL)[1:-1, 1:-1, 1:-1]
         self.far_arm = distance_transform_edt(~(self.solid | low), sampling=CELL)
+        self.far_seen = distance_transform_edt(~self.solid, sampling=CELL)   # 본 물건(과 책상)까지만. 모르는 곳은 빈 곳으로 본다
 
-    def room(self, q):
-        """관절각 q에서 막힌 곳까지 남는 거리: (손, 팔). 음수면 닿는다."""
+    def room(self, q, seen_only=False):
+        """관절각 q에서 막힌 곳까지 남는 거리: (손, 팔). 음수면 닿는다.
+        seen_only면 손목 카메라로 본 물건과 책상만 막힌 것으로 본다. 깨끗한 작업장에서만 쓴다."""
         out = []
-        for which, far, outside in ((TOOL_BALLS, self.far_tool, 0.0), (ARM_BALLS, self.far_arm, 1000.0)):
+        tool, arm = (self.far_seen, self.far_seen) if seen_only else (self.far_tool, self.far_arm)
+        for which, far, outside in ((TOOL_BALLS, tool, 1000.0 if seen_only else 0.0), (ARM_BALLS, arm, 1000.0)):
             c, r = body(q, which)
             if which is ARM_BALLS:                            # 어깨는 움직여도 자리가 거의 그대로다
                 away = (which[0] > 1) | ((which[0] == 1) & (which[1][:, 0] > 150))
@@ -151,10 +154,10 @@ class Space:
         self.arm_margin = min(MARGIN, max(CABLE, arm - 1))
         return hand, arm
 
-    def clear(self, path):
-        """길 전체에서 여유가 남는지"""
+    def clear(self, path, seen_only=False):
+        """길 전체에서 여유가 남는지. seen_only는 room과 같다"""
         for q in path:
-            hand, arm = self.room(q)
+            hand, arm = self.room(q, seen_only)
             if hand <= MARGIN or arm <= self.arm_margin or own_gap(q) <= MARGIN:
                 return False
         return True

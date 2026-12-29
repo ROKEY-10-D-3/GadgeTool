@@ -2,13 +2,15 @@
 import argparse
 import json
 
+import cv2
 import numpy as np
 import pytest
-from test_scene_scan import BENCH
+from test_scene_scan import BENCH, TABLE
 from test_tool_pick import SPOT, hammer
 from test_tool_tilt import G, TiltSim, felt, quick  # noqa: F401
 
 from gt_control import tool_balance as tb
+from gt_control import tool_known
 from gt_control import tool_pick as tp
 from gt_control.tool_tilt import Point
 
@@ -41,7 +43,7 @@ class BalanceSim(tb.Balance, TiltSim):
                 arm = (LONG[1] - x if moment > 0 else x - LONG[0]) / 1000
                 weight -= (abs(moment) - self.friction) / arm
                 moment = np.sign(moment) * self.friction
-            a = np.radians(self.deg - (self.q[5] - self.taken))
+            a = np.radians(self.heading())
             at = np.append(np.array(self.posx()[:2]) / 1000, 0.1)
             out += felt(self.q, weight, at + moment / weight * np.array([np.cos(a), np.sin(a), 0]))
         return out
@@ -180,6 +182,62 @@ def test_오늘_실기의_값():
     assert n.checked == (True, True) and abs(n.center - 22) < 18 and abs(n.weight / G * 1000 - 285) < 1
 
 
+SPANNER = 206.0               # 2026-12-28 몽키 스패너 길이(mm)
+FULL_G = 285.0                # 그 스패너가 온전히 들렸을 때 느껴진 무게(g)
+
+
+def test_판단_웹캠으로_수평이면_확인된_균형():
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, (1.0, -2.0), length=SPANNER)
+    assert got.state == "balanced" and got.side == 0 and got.sure
+
+
+def test_판단_웹캠도_저울도_없으면_확인되지_않은_균형():
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G)
+    assert got.state == "balanced" and not got.sure and "확인하지 못함" in got.why
+    assert tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, weight_g=290).sure     # 저울 무게만큼 느껴지면 온전히 들린 것이다
+
+
+def test_판단_2026_12_28_가짜_균형은_무게로_가림():
+    """-20mm에서 기우는 힘이 0.013Nm로 작았지만 174g만 느껴졌다. 끝이 바닥에 닿은 것이다."""
+    got = tb.call(point(-20, 0.013, 174), FULL_G / 1000 * G)
+    assert got.state == "grounded" and got.side == 0 and not got.sure
+    alone = tb.call(point(-20, 0.013, 174), 174 / 1000 * G, weight_g=290)  # 처음 잡은 곳이라 견줄 무게가 없어도 저울 무게로 가린다
+    assert alone.state == "grounded" and alone.sure
+
+
+def test_판단_2026_12_28_웹캠으로_끝이_바닥에_닿은_것을_가림():
+    """20:01 webcam_tilt: 가운데에서 손잡이 쪽으로 19mm를 잡고 -20.1도. 화살표 쪽 끝까지 122mm라 19도면 바닥에 닿는다."""
+    got = tb.call(point(-19, 0.01, 285), FULL_G / 1000 * G, (-20.1, -19.0), length=SPANNER)
+    assert got.state == "grounded" and got.side == 1 and got.sure and "바닥에 닿았음" in got.why
+    assert tb.call(point(-19, 0.01, 285), FULL_G / 1000 * G, (-20.1, -19.0)).state == "heavy"   # 길이를 모르면 닿았는지는 못 본다
+
+
+def test_판단_토크로_무거운_쪽을_웹캠과_견줌():
+    weight = FULL_G / 1000 * G
+    same = tb.call(point(-41, 0.106, 285), weight, (-8.0, -6.0), length=SPANNER)
+    assert same.state == "heavy" and same.side == 1 and same.sure
+    other = tb.call(point(-41, 0.106, 285), weight, (8.0, 6.0), length=SPANNER)
+    assert other.state == "heavy" and other.side == 1 and not other.sure and "다름" in other.why
+    alone = tb.call(point(-41, 0.106, 285), weight)
+    assert alone.state == "heavy" and alone.side == 1 and not alone.sure
+
+
+def test_판단_토크가_작아도_웹캠으로_기울면_균형이_아님():
+    got = tb.call(point(10, 0.02, 285), FULL_G / 1000 * G, (7.0, 9.0), length=SPANNER)
+    assert got.state == "heavy" and got.side == -1 and not got.sure   # 화살표 쪽이 올라갔으니 반대쪽이 무겁다
+
+
+@pytest.mark.parametrize("webcam, note", [((-5.0, 10.0), "서로 다름"), ((-1.0, None), "한 번만"), ((None, 2.0), "한 번만")])
+def test_판단_웹캠을_믿을_수_없으면_토크만_씀(webcam, note):
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, webcam, length=SPANNER)
+    assert got.state == "balanced" and not got.sure and note in got.why
+
+
+def test_판단_기준값이_webcam_tilt와_같음():
+    from gt_control import webcam_tilt
+    assert (tb.LEVEL, tb.AGREE) == (webcam_tilt.TILTED, webcam_tilt.AGREE)
+
+
 @pytest.mark.parametrize("lost, goal", [((), 40.0), ((40.0,), 55.0), ((14.0,), 40.0), ((40.0, 55.0), 70.0), ((40.0, 55.0, 70.0), 20.0), ((14.0, 40.0, 55.0, 70.0), None)])
 def test_놓친_곳은_피함(lost, goal):
     got = tb.decide([point(-20, 0.05, 150), point(0, 0.12, 200)], lost).goal
@@ -240,6 +298,28 @@ def test_처음에는_가운데에서_머리_쪽으로_조금_옮겨_잡음():
     _, dep, q = f.look("")
     f.aim(dep, q)
     assert f.wide_side == 1 and -3 <= f.offset() <= tb.HOP + 3
+
+
+@pytest.mark.parametrize("toward, near", [("head", 30.0), ("arrow", None)])
+def test_등록된_공구면_등록된_무게중심부터_잡음(monkeypatch, toward, near):
+    """2026-12-29 14:21 실기: 등록된 몽키로 알아보고도 +14mm부터 잡다 놓쳤다. 등록된 무게중심이 있으면 거기부터 잡는다.
+    머리 쪽 기준으로 등록되지 않았으면 방향을 믿을 수 없어 전처럼 가운데 근처부터 잡는다."""
+    item = dict(id="hammer_01", kind="hammer", length_mm=190, width_mm=44, weight_g=290, center_mm=30.0, center_toward=toward)
+    monkeypatch.setattr(tb, "load", lambda: ([item], []))
+    monkeypatch.setattr(tb, "identify", lambda *a: tool_known.Match("known", "hammer", 0.9, item, ""))
+    monkeypatch.setattr(tb, "kind_of", lambda *a: {"hammer": 0.9})
+    f = BalanceSim(30)
+    f.options.ask = True
+    f.q = tp.look_pose()
+    f.shots = [f.look("")]
+    f.begin()
+    f.named_seen = [(None, "hammer", {"hammer": 0.9})]
+    _, dep, q = f.look("")
+    f.aim(dep, q)
+    if near is None:
+        assert -3 <= f.offset() <= tb.HOP + 3
+    else:
+        assert abs(f.offset() - near) <= 3 and f.wide_side == 1
 
 
 def test_미끄러지면_무엇을_하다_그랬는지_남김(monkeypatch):
@@ -325,7 +405,189 @@ def test_새로_쓰는_이름이_물려받은_이름과_겹치지_않음():
     """2026-12-28: reach와 blocked라는 이름이 물려받은 것과 겹쳐 오류가 났다."""
     import inspect
     import re
-    mine = set(re.findall(r"self\.(\w+)(?:, self\.\w+)* = \[\]", inspect.getsource(tb.Balance))) | {"moments", "lost", "fell", "barred", "heads", "goal", "axis", "middle", "next", "spot", "aim_near", "first", "moved_by", "sizes", "widths", "now_doing", "even_spot", "start_spot", "next_blind", "wide_side"}
+    mine = set(re.findall(r"self\.(\w+)(?:, self\.\w+)* = \[\]", inspect.getsource(tb.Balance))) | {"moments", "lost", "fell", "barred", "heads", "goal", "axis", "middle", "next", "spot", "aim_near", "first", "moved_by", "sizes", "widths", "now_doing", "even_spot", "start_spot", "next_blind", "wide_side", "known_spot", "said_known"}
     for c in tb.Balance.__mro__[1:-1]:
         used = set(vars(c)) | set(re.findall(r"self\.(\w+)", inspect.getsource(c)))
         assert not mine & used, c
+
+
+def judged(*rows):
+    """(잡은 곳, 모멘트, 느껴진 g, 웹캠 기울기) -> climb에 넣을 (Point, Call)"""
+    out = []
+    for at, moment, grams, deg in rows:
+        p = point(at, moment, grams)
+        top = max(g for _, _, g, _ in rows) / 1000 * G
+        out.append((p, tb.call(p, top, (deg, deg), length=SPANNER)))
+    return out
+
+
+def test_웹캠_처진_쪽으로_토크_크기만큼_옮김():
+    n = tb.climb(judged((0, 0.03, 285, -6.0)))               # 화살표 쪽이 처짐, 거리는 0.03Nm / 무게
+    p = point(0, 0.03, 285)
+    assert abs(n.goal - 0.03 / p.weight * 1000) < 1e-6
+
+
+def test_기운_각이_달라도_토크가_같으면_같은_거리():
+    a, b = (tb.climb(judged((0, 0.03, 285, deg))).goal for deg in (-6.0, -15.0))
+    assert a > 0 and abs(a - b) < 1e-6
+
+
+def test_토크가_크면_더_멀리_옮김():
+    a, b = (tb.climb(judged((0, m, 285, -6.0))).goal for m in (0.02, 0.06))
+    assert 0 < a < b <= tb.STEP[1]
+
+
+def test_토크와_웹캠이_다르면_웹캠이_본_쪽으로_토크_크기만큼():
+    n = tb.climb(judged((0, -0.03, 285, -10.0)))             # 토크는 반대쪽, 웹캠으로는 화살표 쪽이 처짐
+    p = point(0, -0.03, 285)
+    assert n.goal is not None and abs(n.goal - 0.03 / p.weight * 1000) < 1e-6
+
+
+def test_높이_들고_재면_많이_기울어도_바닥에_닿았다고_보지_않음():
+    p = point(-19, 0.01, 285)
+    assert tb.call(p, p.weight, (-20.1, -20.1), length=SPANNER).state == "grounded"           # 40mm만 들면 닿는다
+    assert tb.call(p, p.weight, (-20.1, -20.1), length=SPANNER, lift=170.0).state == "heavy"  # 웹캠 앞 보는 자리
+
+
+def test_끝이_바닥에_닿았으면_더_크게_옮김():
+    n = tb.climb(judged((-19, 0.01, 285, -20.1)))            # 2026-12-28 20:01: 화살표 쪽 끝이 바닥에 닿음
+    assert n.goal is not None and n.goal - (-19) >= tb.STEP[0]
+
+
+def test_처진_쪽이_바뀌면_사이에서_기우는_힘이_0인_곳을_잡음():
+    n = tb.climb(judged((0, 0.03, 285, -6.0), (20, -0.026, 285, 5.0)))
+    assert n.goal is not None and 8 < n.goal < 13 and n.checked == (True, True)
+
+
+def test_좁혀지면_끝냄():
+    n = tb.climb(judged((10, 0.004, 285, -4.0), (16, -0.004, 285, 4.0)))
+    assert n.goal is None and 12 < n.center < 14
+
+
+def test_웹캠으로_수평이면_끝냄_못_재면_토크에_맡김():
+    assert tb.climb(judged((11, 0.0, 285, 0.5))).goal is None
+    p = point(11, 0.0, 285)
+    assert tb.climb([(p, tb.call(p, p.weight))]) is None     # 웹캠이 없으면 토크 방식(decide)으로 정한다
+
+
+def test_놓친_곳은_건너뛰고_손가락이_못_들어가는_곳_앞에서_멈춤():
+    n = tb.climb(judged((0, 0.03, 285, -6.0)), lost=[10])
+    assert n.goal >= 10 + tb.HOP - 1e-6
+    assert tb.climb(judged((0, 0.03, 285, -6.0)), walls=[10]).goal is None
+
+
+def asking(f, monkeypatch, items=(), match=None):
+    """등록된 공구인지 묻는 흐름을 켠 가상 작업. match를 주면 크기 판단을 그것으로 바꾼다(크기 판단은 test_tool_known에서 본다)."""
+    f.options.ask, f.asked = True, []
+    monkeypatch.setattr(tb, "load", lambda: (list(items), []))
+    if match is not None:
+        monkeypatch.setattr(tb, "identify", lambda *a: match)
+    ask = f.ask
+    f.ask = lambda text, note, *a: (f.asked.append(note), ask(text, note, *a))[1]
+    return f
+
+
+def test_등록되지_않은_공구는_물어보고_아니라면_잡지_않음(tmp_path, monkeypatch):
+    f = asking(BalanceSim(30, answers=["", "", ""]), monkeypatch)
+    f.run()
+    assert "공구 등록을 진행할까요?" in f.asked and f.spots == [] and not list(tmp_path.glob("*-balance-*"))
+    assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_등록하겠다고_하면_무게중심을_찾음(tmp_path, monkeypatch):
+    f = asking(BalanceSim(30, answers=["", "", "y"] + [""] * 9), monkeypatch)
+    f.run()
+    meta, _ = summary(tmp_path)
+    assert len(f.spots) >= 2 and abs(meta["center_mm"] - 30) < 12
+
+
+ITEM = dict(id="wrench_01", kind="wrench", length_mm=190, width_mm=24)
+
+
+@pytest.mark.parametrize("weight, friction, answer, fewest, most", [
+    (290, np.inf, None, 1, 1),                      # 무게가 같으면 한 번 들고 끝낸다
+    (420, 0.05, "", 2, 2),                          # 처음엔 기울어 가벼워 넘기고, 수평인 곳에서 다르다고 묻는다. 아니라면 끝낸다
+    (420, 0.05, "y", 3, tb.TRIES),                  # 새로 등록하면 이어서 찾는다
+    (290, 0.05, None, 2, tb.TRIES)])                # 기울어 가볍게 느껴져도 다르다고 하지 않고, 다음 곳에서 맞으면 끝낸다
+def test_크기가_같은_등록_공구는_무게로_확인(tmp_path, monkeypatch, weight, friction, answer, fewest, most):
+    item = dict(ITEM, weight_g=weight)
+    known = tb.identify.__globals__["Match"]("known", "wrench", 0.9, item, "크기가 같음")
+    f = asking(BalanceSim(30, friction=friction, answers=["", "", ""] + ([answer] if answer is not None else []) + [""] * 9),   # 둘레, 첫 집기, 두 번째 집기 다음에 묻는다
+               monkeypatch, [item], known)
+    f.run()
+    assert "공구 등록을 진행할까요?" not in f.asked
+    assert ("새로 등록할까요?" in f.asked) == (answer is not None)
+    assert fewest <= len(f.spots) <= most and np.abs(f.q - tp.HOME).max() < 0.1
+    assert f.match is None                          # 무게로 확인을 마쳤다
+
+
+@pytest.mark.parametrize("name, saved", [("", "new_01"), ("my-spanner", "my-spanner"), ("나쁜 이름", "new_01")])   # YOLO가 못 보면 --tool 이름(new)이 종류
+def test_등록하면_끝난_뒤_이름을_묻고_파일로_남김(tmp_path, monkeypatch, name, saved):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = asking(BalanceSim(30, answers=["", "", "y"] + [""] * 12), monkeypatch)
+    real = f.ask
+    f.ask = lambda text, note, *a: name if note == "등록 이름" else real(text, note, *a)
+    f.run()
+    item = json.loads((tmp_path / "tools" / f"{saved}.json").read_text(encoding="utf-8"))
+    meta, _ = summary(tmp_path)
+    assert item["center_mm"] == round(meta["center_mm"], 1) and item["sure"] and not item["in_db"]
+    assert abs(item["weight_g"] - 290) < 60 and item["center_toward"] == "head" and item["from_head_mm"] > 0
+    assert item["record"].endswith("-balance-new") and item["force_n"] == f.force
+
+
+def test_묻지_않으면_등록_파일을_남기지_않음(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = BalanceSim(30)
+    f.run()
+    assert not (tmp_path / "tools").exists()
+
+
+class HoleSim(BalanceSim):
+    """손잡이에 구멍이 뚫린 가상 망치. 컬러 사진에 공구를 어둡게, 구멍을 책상 색으로 그린다. hole: (가운데에서 머리 쪽 mm, 지름 mm)"""
+
+    def __init__(self, *a, hole=None, **k):
+        super().__init__(*a, **k)
+        self.hole = hole
+
+    def look(self, note):
+        _, dep, q = super().look(note)
+        C, z = self.camera(q), dep.astype(float)
+        v, u = np.mgrid[0:720, 0:1280]
+        ray = np.stack([(u - 640) / 910, (v - 360) / 910, np.ones(u.shape)], -1)
+        height = (ray * z[..., None]) @ C[2, :3] + C[2, 3]
+        bgr = np.full((720, 1280, 3), 200, np.uint8)
+        bgr[(z > 0) & (height > TABLE + 3)] = 60
+        if self.hole:
+            a = np.radians(self.deg)
+            at = np.linalg.inv(C) @ [*(np.array(SPOT) + self.hole[0] * np.array([np.cos(a), np.sin(a)])), TABLE + self.thing, 1]
+            spot = np.zeros((720, 1280), np.uint8)
+            cv2.circle(spot, (int(910 * at[0] / at[2] + 640), int(910 * at[1] / at[2] + 360)), int(self.hole[1] / 2 * 910 / at[2]), 1, -1)
+            bgr[spot > 0] = 200
+            hole = spot > 0                                  # 깊이로도 구멍 너머 책상이 보이게 한다
+            dep = dep.copy()
+            dep[hole] = np.round((TABLE - C[2, 3]) / (ray[hole] @ C[2, :3])).astype(dep.dtype)
+        self.bgr = bgr
+        return bgr, dep, q
+
+
+@pytest.mark.parametrize("hole, answers, way", [
+    ((-60, 10.0), {}, "hole"),                                  # 찾은 구멍이 맞다
+    ((-60, 10.0), {"구멍이 맞나요?": "n", "어떻게 걸까요?": ""}, None),   # 구멍이 아니라고 하면 거는 방법을 묻는다
+    (None, {"어떻게 걸까요?": "h"}, "head"),                      # 구멍이 없으면 머리를 걸친다
+    (None, {}, None)])                                          # Enter면 나중에 정한다
+def test_등록하면_구멍과_거는_값도_남김(tmp_path, monkeypatch, hole, answers, way):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = asking(HoleSim(30, answers=["", "", "y"] + [""] * 12, hole=hole), monkeypatch)
+    real = f.ask
+    f.ask = lambda text, note, *a: (f.asked.append(note), answers[note])[1] if note in answers else real(text, note, *a)
+    f.run()
+    item = json.loads((tmp_path / "tools" / "new_01.json").read_text(encoding="utf-8"))
+    h = item["hang"]
+    assert h["way"] == way and ("구멍이 맞나요?" in f.asked) == (hole is not None)
+    assert ("어떻게 걸까요?" in f.asked) == (way != "hole")
+    if way == "hole":
+        assert abs(h["hole"] - 10) < 2 and abs(h["hole_at_mm"] + 60) < 5 and h["confirmed"]
+        assert h["grip"] == pytest.approx(abs(item["center_mm"] - h["hole_at_mm"]), abs=0.11) and h["grip_from"] == "hole_center"
+        assert list(tmp_path.glob("*-balance-new/hole.png"))       # 사람이 보고 답할 사진
+    if way == "head":
+        assert h["grip"] == item["from_head_mm"] and h["grip_from"] == "head_end"
