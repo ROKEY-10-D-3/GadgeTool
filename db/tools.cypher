@@ -18,7 +18,8 @@ UNWIND [
   {tool: 'cutter',        aliases: ['커터칼', '커터', '칼']},
   {tool: 'ruler',         aliases: ['쇠자']},  // '자'는 짧아서 잘못 인식하기 쉬워 넣지 않는다
   {tool: 'screwdriver',   aliases: ['드라이버', '도라이바']},
-  {tool: 'monkey_wrench', aliases: ['몽키', '몽키렌치', '몽키스패너']},
+  {tool: 'monkey_wrench', kind: 'monkey_wrench', ko: '검은 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '검은몽키']},
+  {tool: 'monkey_wrench_blue', kind: 'monkey_wrench', ko: '파란 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '파란몽키', '파란색몽키']},
   {tool: 'wrench',        aliases: ['렌치', '스패너']},
   {tool: 'file',          aliases: ['쇠줄']},  // '줄'은 "망치 줄래"와 겹쳐 넣지 않는다
   {tool: 'square',        aliases: ['직각자']},
@@ -27,7 +28,8 @@ UNWIND [
   {tool: 'scissors',      aliases: ['가위']}
 ] AS row
 MERGE (t:Tool {name: row.tool})
-SET t.ko = row.aliases[0]  // Neo4j 화면에서 한글 이름으로 볼 때 쓴다
+SET t.kind = coalesce(row.kind, t.kind),
+    t.ko = coalesce(row.ko, row.aliases[0])  // Neo4j 화면에서 한글 이름으로 볼 때 쓴다
 WITH t, row
 UNWIND row.aliases AS text
 MERGE (a:Alias {text: text})
@@ -68,13 +70,17 @@ UNWIND [
   {action: '조이기', material: '나사',   tool: 'screwdriver'},
   {action: '조이기', material: '볼트',   tool: 'wrench'},        // 크기가 맞는 렌치가 없으면 몽키. 어느 것인지 되묻는다
   {action: '조이기', material: '볼트',   tool: 'monkey_wrench'},
+  {action: '조이기', material: '볼트',   tool: 'monkey_wrench_blue'},
   {action: '조이기', material: '너트',   tool: 'wrench'},
   {action: '조이기', material: '너트',   tool: 'monkey_wrench'},
+  {action: '조이기', material: '너트',   tool: 'monkey_wrench_blue'},
   {action: '풀기',   material: '나사',   tool: 'screwdriver'},
   {action: '풀기',   material: '볼트',   tool: 'wrench'},
   {action: '풀기',   material: '볼트',   tool: 'monkey_wrench'},
+  {action: '풀기',   material: '볼트',   tool: 'monkey_wrench_blue'},
   {action: '풀기',   material: '너트',   tool: 'wrench'},
   {action: '풀기',   material: '너트',   tool: 'monkey_wrench'},
+  {action: '풀기',   material: '너트',   tool: 'monkey_wrench_blue'},
   {action: '구부리기', material: '철사', tool: 'pliers'},
   {action: '다듬기', material: '금속',   tool: 'file'},
   {action: '선 긋기', material: '종이',   tool: 'ruler'},

@@ -62,9 +62,47 @@ def share(robot, team):
     budget = Budget(fps, mbps)
     count = {"sent": 0, "bytes": 0, "skipped": 0, "since": time.monotonic()}
 
+    program_sub, pending, program_until = None, None, 0.0
+
+    def watch():
+        # 음성 노드도 영상을 받지만, 카메라 칸을 열 때만 구독하는 건 gt_ui다.
+        nonlocal program_sub, pending, program_until
+        subs = team.get_subscriptions_info_by_topic(publisher.topic_name)
+        if any(sub.node_name == "gt_ui" for sub in subs):
+            if program_sub is None:
+                program_sub = robot.create_subscription(CompressedImage, "program_view/compressed", program, newest)
+        elif program_sub is not None:
+            robot.destroy_subscription(program_sub)
+            program_sub, pending, program_until = None, None, 0.0
+
+    def send(message, viewers, now):
+        size = len(message.data)
+        if not budget.allow(size, viewers, now):
+            count["skipped"] += 1
+            return False
+        publisher.publish(message)
+        count["sent"] += 1
+        count["bytes"] += size * viewers
+        return True
+
+    def flush():
+        nonlocal pending
+        if pending is None:
+            return
+        viewers, now = publisher.get_subscription_count(), time.monotonic()
+        if now >= program_until:
+            pending = None
+        elif viewers and budget.due(now) and send(pending, viewers, now):
+            pending = None
+
+    def program(message):
+        nonlocal pending, program_until
+        pending, program_until = message, time.monotonic() + 1.0
+        flush()
+
     def show(message):
         viewers, now = publisher.get_subscription_count(), time.monotonic()
-        if not viewers or not budget.due(now):
+        if not viewers or now < program_until or not budget.due(now):
             return
         if message.encoding not in ("rgb8", "bgr8"):
             robot.get_logger().error(f"모르는 영상 형식입니다: {message.encoding}", throttle_duration_sec=5)
@@ -74,12 +112,7 @@ def share(robot, team):
         if message.encoding == "rgb8":
             image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
         data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, budget.quality])[1].tobytes()
-        if budget.allow(len(data), viewers, now):
-            publisher.publish(CompressedImage(header=message.header, format="jpeg", data=data))
-            count["sent"] += 1
-            count["bytes"] += len(data) * viewers
-        else:
-            count["skipped"] += 1
+        send(CompressedImage(header=message.header, format="jpeg", data=data), viewers, now)
 
     def report():
         now = time.monotonic()
@@ -90,6 +123,8 @@ def share(robot, team):
         count.update(sent=0, bytes=0, skipped=0, since=now)
 
     robot.create_subscription(Image, source, show, newest)
+    robot.create_timer(0.5, watch)
+    robot.create_timer(0.02, flush)      # 다음 영상이 오지 않아도 남은 안내 한 장을 보낸다
     robot.create_timer(5.0, report)
 
 

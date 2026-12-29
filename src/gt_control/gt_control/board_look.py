@@ -1,4 +1,4 @@
-"""걸린 공구를 두 자리에서 찍고 잰다. check는 계산만, run은 단계마다 Enter, 멈춤은 q와 Enter."""
+"""걸린 공구를 두 자리에서 찍고 잰다. check는 계산만, run은 처음 한 번 Enter, 멈춤은 q와 Enter."""
 import argparse
 import json
 import signal
@@ -9,6 +9,7 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_control import grip, hang, posture, settings
+from gt_control.board_return import step_option
 from gt_control.board_take import SPOT, Take, no_window, pose
 from gt_control.hang_run import hung_option, read_hung, scene_dir
 from gt_control.robot import Stop
@@ -58,7 +59,8 @@ class Look(Take):
             self.length = TCP_LENGTH
         flange = self.X.copy()
         flange[2, 3] += self.length
-        for roll in (0, 180, 90, -90):                       # 사진이 바로 서는 자세부터 본다
+        best = None                                          # 사진은 어느 쪽으로 서도 잴 수 있으니 가장 덜 도는 자세를 쓴다
+        for roll in (0, 180, 90, -90):
             for wrist in (1, -1):
                 try:
                     qs = [np.array(HOME, float)]
@@ -76,10 +78,15 @@ class Look(Take):
                 except Stop as e:
                     why = e
                     continue
-                for i, q in enumerate(qs[1:], 1):
-                    log.info(f"볼 자리 {i}: 카메라 {self.camera(q)[:3, 3].round(1).tolist()}mm, 관절 {q.round(1).tolist()}도")
-                return paths
-        raise Stop(f"340mm 앞에서 정면과 8도로 볼 길이 없습니다. {why}")
+                turn = sum(np.abs(path[-1] - path[0]).max() for path in paths)
+                if best is None or turn < best[0]:
+                    best = turn, qs, paths
+        if best is None:
+            raise Stop(f"340mm 앞에서 정면과 8도로 볼 길이 없습니다. {why}")
+        turn, qs, paths = best
+        for i, q in enumerate(qs[1:], 1):
+            log.info(f"볼 자리 {i}: 카메라 {self.camera(q)[:3, 3].round(1).tolist()}mm, 관절 {q.round(1).tolist()}도")
+        return paths
 
     def preview(self):
         self.views(self.wide)
@@ -93,10 +100,7 @@ class Look(Take):
 
     def inspect(self, measure):
         back = self.begin()
-        self.rg.check_ready()
-        width = self.rg.width()
-        if self.held is not None or self.rg.status() & grip.GRIPPED or not 0 <= width <= grip.MAX_WIDTH:
-            raise Stop("시작할 때 그리퍼가 비어 있는지 확인하세요.")
+        width = self.empty_hand()
         self.clear_path(back, [width], self.hung)
         paths = self.views(width)
         if not self.ready_for("둘레를 비우고 홈포즈로", back[0]):
@@ -141,7 +145,7 @@ class Look(Take):
 
     def run(self):
         try:
-            from gt_vision.hung_look import measure
+            from gt_control.hung_look import measure
         except ImportError as e:
             raise Stop(f"걸린 공구를 재는 기능을 불러올 수 없습니다. {e}") from e
         self.folder = None
@@ -167,6 +171,7 @@ def main():
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
+    step_option(parser)
     parser.add_argument("--pull", action="store_true", help="잰 뒤 공구를 빼서 책상에 놓기")
     parser.add_argument("--spot", nargs=3, type=float, action="append", metavar=("X", "Y", "YAW"))
     a = parser.parse_args()
@@ -174,6 +179,7 @@ def main():
         signal.signal(k, signal.default_int_handler)
     p = Look(settings.load())
     p.pull = a.pull
+    p.go = not a.step
     p.remote = no_window()
     try:
         p.setup(a.tool, a.hooks, scene_dir(), read_hung(parser, a), a.spot or SPOT)

@@ -112,13 +112,14 @@ def compare(found, known):
 
 
 def dumps(data):
-    """hooks.json을 지금 모양대로(후크와 공구 하나에 한 줄) 쓴다"""
+    """hooks.json을 지금 모양대로(후크와 공구 하나에 한 줄) 쓴다. "tools"는 옛 파일에만 있다"""
     rows = lambda items: ",\n".join(items)
     hooks = rows(f"  {json.dumps(h, ensure_ascii=False)}" for h in data["hooks"])
-    tools = rows(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in data["tools"].items())
+    tools = rows(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in data.get("tools", {}).items())
+    tools = f',\n "tools": {{\n{tools}\n }}' if "tools" in data else ""
     rest = {k: v for k, v in data.items() if k not in ("hooks", "tools")}
     more = "".join(f',\n "{k}": {json.dumps(v, ensure_ascii=False)}' for k, v in rest.items())
-    return f'{{\n "hooks": [\n{hooks}\n ],\n "tools": {{\n{tools}\n }}{more}\n}}\n'
+    return f'{{\n "hooks": [\n{hooks}\n ]{tools}{more}\n}}\n'
 
 
 def front(scan):

@@ -162,7 +162,7 @@ def test_집었다_내려놓고_바닥에_닿지_않음(monkeypatch, tmp_path):
     f = ready([BENCH, *longnose(90)], [""] * 4)
     f.run(1)
     assert len(said) == 1 and "성공" in said[0]
-    assert 2.5 < f.lowest < 12 and np.abs(f.q - tp.HOME).max() < 0.1
+    assert tp.DEEP - 0.5 < f.lowest < 12 and np.abs(f.q - tp.HOME).max() < 0.1
 
 
 def test_한쪽이_막히면_다른_손잡이를_잡고_다_막히면_멈춤():

@@ -45,6 +45,14 @@ def test_공구를_말하면_그것만_반납():
     assert places.understand(text, ALIASES, {1, 2, 3}) == ("return", "hammer", [])
 
 
+def test_몽키가_둘이면_어디_있는지도_되물음():
+    black, blue = "monkey_wrench", "monkey_wrench_blue"
+    aliases = {"몽키": {black, blue}, "검은몽키": {black}, "파란몽키": {blue}}
+    kind, ask = r.understand("몽키 어디 있어?", aliases, {1})
+    assert kind == "ask" and "검은 몽키" in ask and "파란 몽키" in ask
+    assert r.understand("파란 몽키 어디 있어?", aliases, {1}) == ("where", blue)
+
+
 def test_없는_번호():
     assert r.understand("7번 후크 봐봐", ALIASES, {1, 2, 3})[0] == "ask"
 

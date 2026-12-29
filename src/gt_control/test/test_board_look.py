@@ -76,20 +76,21 @@ def camera(monkeypatch, tmp_path):
     p.setup("hammer", [5, 6], SCENE, [("wrench", [8])])
     monkeypatch.setattr(bl.settings, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(scene_scan, "wait_depth", lambda rig, clock: clock())
-    monkeypatch.setitem(sys.modules, "gt_vision.hung_look", SimpleNamespace(measure=p.measure))
+    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=p.measure))
     return p
 
 
 def test_기본은_두_장_찍고_홈에서_재기만(camera):
     assert camera.pull is False and camera.run()
     assert len(camera.shots) == 2 and camera.shift == (1, -1)
-    assert camera.asked[-1] == "걸린 공구 재기" and np.allclose(camera.q, bl.HOME)
+    assert camera.asked == ["둘레를 비우고 홈포즈로"] and np.allclose(camera.q, bl.HOME)
     assert not camera.widths and not camera.events
 
 
 def test_찍고_홈에서_재고_보정한_자리로_빼기(camera, tmp_path):
     p = camera
     p.pull = True
+    p.go = False
     assert p.run()
     assert p.asked[:7] == ["둘레를 비우고 홈포즈로", "볼 자리 1로", "1번 찍기", "볼 자리 2로", "2번 찍기",
                            "홈포즈로 복귀", "걸린 공구 재기"]
@@ -122,6 +123,7 @@ def test_찍으러_가는_도중_멈춤(camera):
 
 
 def test_깊이가_비면_재기_전에_멈춤(camera, monkeypatch):
+    camera.go = False
     bgr, depth, _ = camera.look("")
     monkeypatch.setattr(camera, "look", lambda note: (bgr, np.zeros_like(depth), camera.posj()))
     with pytest.raises(Stop, match="깊이가 없습니다"):
@@ -130,6 +132,7 @@ def test_깊이가_비면_재기_전에_멈춤(camera, monkeypatch):
 
 
 def test_두번째_촬영_취소(camera):
+    camera.go = False
     camera.refuse = "2번 찍기"
     assert camera.run() is False
     assert len(camera.shots) == 1 and not camera.widths
@@ -140,3 +143,32 @@ def test_한_장만_재면_빼지_않음(camera):
     with pytest.raises(Stop, match="두 장이 모두"):
         camera.inspect(camera.measure)
     assert not camera.widths
+
+
+@pytest.mark.parametrize("name, hooks, others", [("hammer", [5, 6], ("wrench", [8])), ("wrench", [8], ("hammer", [5, 6]))])
+def test_재는_자세는_덜_도는_쪽(name, hooks, others):
+    p = bl.Look(CFG)
+    p.setup(name, hooks, SCENE, [others, ("monkey_wrench", [4])])
+    paths = p.views(p.wide)
+    assert sum(np.abs(a[-1] - a[0]).max() for a in paths) < 190          # 사진을 바로 세우던 때는 342도, 370도
+    q = np.concatenate(paths)
+    assert np.abs(q[:, 4]).min() > 80                                    # 손목 특이점을 지나지 않는다
+    assert scene_scan.upright(p.camera(paths[0][-1])) == 2
+
+
+def test_화면은_위쪽이_위로_오게_돌림():
+    up = np.array([0, 0, 1.])
+    for turns in range(4):
+        image = np.zeros((90, 160), np.uint8)
+        a = np.radians(90 * turns)
+        y = np.array([np.sin(a), 0, -np.cos(a)])                          # 화면 아래쪽(y)이 로봇에서 가리키는 곳
+        z = np.array([0, 1., 0])
+        T = np.eye(4)
+        T[:3, :3] = np.stack([np.cross(y, z), y, z], 1)
+        u, v = up @ T[:3, 0], up @ T[:3, 1]
+        image[int(45 + 40 * v), int(80 + 40 * u)] = 255                   # 위쪽을 나타내는 점
+        shown = np.rot90(image, -scene_scan.upright(T))
+        assert np.argwhere(shown)[0][0] < shown.shape[0] / 3
+    down = np.eye(4)
+    down[:3, :3] = np.diag([1, -1, -1])
+    assert scene_scan.upright(down) == 0

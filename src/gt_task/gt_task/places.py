@@ -18,15 +18,14 @@ import time
 import urllib.error
 import urllib.request
 
-import numpy as np
 from rclpy.logging import get_logger
 
 from gt_control import hang
+from gt_voice.command import distinct_names
+from gt_voice.tools import NAMES
 
 log = get_logger("places")
 SCENE = os.environ.get("GT_SCENE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
-NAMES = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
-         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
 
 
@@ -71,24 +70,28 @@ def understand(text, aliases, known):
         rest = rest[:number.start()] + rest[number.end():]
         if not _HOME.fullmatch(rest) or not tools:
             return None
+    elif not _HANG.fullmatch(rest):
+        return None
+    if len(tools) > 1:
+        if any(len(plain[f]) > 1 for f in found):
+            return "ask", f"{distinct_names(tools, plain)} 중 어느 것을 걸까요?", []
+        return "ask", "공구 하나씩 말해 주세요.", []
+    if number:
         digits = re.findall("[0-9]+", "".join(KOREAN.get(c, c) for c in re.sub("이랑", " ", number.group())))
         nos = list(dict.fromkeys(n for d in digits for n in split(d, known)))
-        if len(tools) > 1:
-            return "ask", "공구 하나씩 말해 주세요.", []
         missing = [n for n in nos if n not in known]
         if missing:
             return "ask", f"{missing[0]}번 후크는 없어요. 있는 번호는 {', '.join(map(str, sorted(known)))}번이에요.", []
         return "home", tools.pop(), nos
-    if not _HANG.fullmatch(rest):
-        return None
-    if len(tools) != 1:
-        return "ask", "어떤 공구를 걸까요?" if not tools else "공구 하나씩 말해 주세요.", []
+    if not tools:
+        return "ask", "어떤 공구를 걸까요?", []
     return "return", tools.pop(), []
 
 
 # 규칙 --------------------------------------------------------------------------
 def revision(folder):
-    return sha256((Path(folder) / "hooks.json").read_bytes() + b"\0" + (Path(folder) / "scene.json").read_bytes()).hexdigest()
+    files = [Path(folder) / "hooks.json", Path(folder) / "scene.json", hang.sizes(folder)[1]]
+    return sha256(b"\0".join(Path(f).read_bytes() for f in files if f)).hexdigest()
 
 
 def hook_id(row, cols):
@@ -127,9 +130,9 @@ class Board:
         ids = sorted(ids, key=self.order.index)
         best = None
         for key in ways:
-            size, need = self.sizes[key], 1 if self.sizes[key]["way"] == "hole" else 2
+            size, need = self.sizes[key], 2 if self.sizes[key]["way"] == "head" else 1
             if len(ids) != need:
-                got = (False, None, key, "구멍에 끼우는 공구라 후크 하나만 씁니다" if need == 1 else "머리를 얹는 공구라 이웃한 후크 두 개가 필요합니다")
+                got = (False, None, key, "후크 하나에 거는 공구입니다" if need == 1 else "머리를 얹는 공구라 이웃한 후크 두 개가 필요합니다")
             else:
                 shapes = [self.hooks[i]["shape"] for i in ids]
                 if need == 2 and abs((shapes[0][1] - shapes[1][1]) @ self.rack.u) > 5:
@@ -213,10 +216,14 @@ class Places:
         plugs = [{"hook": r["id"], "hole": f"r{r['row']}c{c}"} for r in rows for c in r["cols"]]
         size = {"bent": {"rod": hang.ROD, "reach": hang.REACH, "rise": hang.RISE}, "straight": {"rod": hang.ROD, "reach": hang.FLAT, "rise": 0.0}}
         ways = [{"tool": t, "id": i, "pair": "+".join(ids), "margin": m, "way": w} for t in NAMES for ids, m, w in b.choices(t) for i in ids]
+        # 공구 치수의 원본은 tools.json이고 DB는 복사본이다. 작은 렌치(wrench_small)는 wrench에 small_hole처럼 적는다
+        sizes = [{"tool": t, "size": {**b.sizes.get(t, {}), **{f"small_{k}": v for k, v in b.sizes.get(t + "_small", {}).items()}}} for t in NAMES]
+        gone = dict.fromkeys({k for r in sizes for k in r["size"]})             # 치수 항목만 비운다. 사람이 Tool에 넣은 다른 값은 그대로 둔다
         for label, key in (("Tool", "name"), ("Hook", "id"), ("Rack", "name"), ("Place", "name"), ("Hole", "id")):      # 제약은 따로 보내야 한다
             self.graph.run((f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE", {}))
         self.graph.run(
             ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": list(NAMES)}),
+            ("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t += $gone SET t += r.size", {"rows": sizes, "gone": gone}),
             ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n, r.first_hole = 0, r += $facts",
              {"scan": b.scan, "n": b.rack.n.tolist(), "facts": b.facts}),
             *rename,

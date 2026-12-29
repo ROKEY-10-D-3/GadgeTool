@@ -115,3 +115,44 @@ def test_못_박기_DB_끊김():
 
     result = Advisor(Broken()).hear('못 박을 때 뭐 써?')
     assert 'DB' in result.ask and not result.action
+
+
+def test_망치_추천에_이름만_말하면_전달하지_않음():
+    class Hung(DB):
+        def tools_for(self, action, material):
+            return [dict(tool='hammer', present=None, absent=None, hooks=[3])]
+
+    advisor = Advisor(Hung())
+    assert advisor.hear('못 박을 때 뭐 써?').ask
+    assert advisor.hear('망치') is None
+
+
+def test_몽키_추천():
+    black, blue = 'monkey_wrench', 'monkey_wrench_blue'
+    hooks = {'wrench': [3], black: [4], blue: [5]}
+
+    class Hung(DB):
+        def tools_for(self, action, material):
+            return [dict(tool=t, present=None, absent=None, hooks=nos) for t, nos in hooks.items()]
+
+    advisor = Advisor(Hung())
+    question = '볼트 조이려면 뭐 써?'
+    for reply, tool in [('파란 몽키', blue), ('검은 몽키', black), ('5번', blue)]:
+        ask = advisor.hear(question).ask
+        assert '4번 검은 몽키' in ask and '5번 파란 몽키' in ask
+        again = advisor.hear('몽키')
+        assert not again.action and '검은 몽키' in again.ask and '파란 몽키' in again.ask
+        assert advisor.hear(reply)[:2] == ('deliver', tool)
+    assert advisor.hear(question).ask and advisor.hear('몽키').ask
+    again = advisor.hear('3번')                              # 렌치는 방금 다시 물은 것에 없다
+    assert not again or not again.action
+    hooks[black] = []
+    assert advisor.hear(question).ask
+    assert advisor.hear('몽키').tool == blue
+    del hooks[blue]
+    hooks[black] = [4]
+    assert '4번 몽키' in advisor.hear(question).ask
+    assert advisor.hear('몽키').tool == black
+    hooks['wrench'] = []
+    assert advisor.hear(question).ask
+    assert advisor.hear('몽키').tool == black

@@ -1,7 +1,7 @@
 """잡은 공구를 후크에 걸 수 있는지 판단하고, 거는 동안의 팔 자세를 계산한다. 로봇은 움직이지 않는다. 길이는 mm.
 
   ros2 run gt_control hang                   모든 공구와 후크의 결과를 보여 준다
-  ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene
+  ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene. 공구 치수는 tools.json에서 읽는다
 
 거는 방법은 세 가지다. hole은 공구의 구멍을 후크 하나에 끼우고, head는 머리를 후크 두 개에 얹고,
 fork는 벌어진 두 손잡이 사이로 후크 하나를 넣어 갈라진 곳을 얹는다(롱노즈). fork만 손잡이를 옆에서 비스듬히 잡는다.
@@ -75,6 +75,21 @@ class Step(NamedTuple):
     held: bool
 
 
+def sizes(folder):
+    """(공구 치수, 읽은 파일). 폴더의 tools.json, hooks.json 안의 "tools"(시험용과 옛 스캔), 위 폴더의 tools.json 차례로 찾는다. 없으면 ({}, None)"""
+    folder = os.path.abspath(folder)
+    for where, name in ((folder, "tools.json"), (folder, "hooks.json"), (os.path.dirname(folder), "tools.json")):
+        path = os.path.join(where, name)
+        if os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f)
+            if name == "tools.json":
+                return data, path
+            if "tools" in data:
+                return data["tools"], path
+    return {}, None
+
+
 def load(folder):
     """(걸이판, 공구 치수). folder에 scene.json이 없으면 위 폴더의 것을 쓴다. docs/scene/layout1처럼 후크 배치만 따로 둔 폴더"""
     where = folder if os.path.exists(os.path.join(folder, "scene.json")) else os.path.dirname(os.path.normpath(folder))
@@ -82,13 +97,16 @@ def load(folder):
         scene = json.load(f)
     with open(os.path.join(folder, "hooks.json")) as f:
         setup = json.load(f)
+    tools, path = sizes(folder)
+    if path is None:
+        raise FileNotFoundError(f"공구 치수 파일 tools.json이 없습니다: {folder}")
     hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
     n = np.array(scene["rack"]["normal"], float)
     n /= np.linalg.norm(n)
     r = np.cross([0, 0, 1.0], n)
     r /= np.linalg.norm(r)
     hooks = [(f"{h['row']}행 {h['cols'][0]}-{h['cols'][1]}열", np.mean([hole[h["row"], c] for c in h["cols"]], 0), h["type"]) for h in setup["hooks"]]
-    return Rack(n, r, np.cross(n, r), hooks), setup["tools"]
+    return Rack(n, r, np.cross(n, r), hooks), tools
 
 
 @lru_cache(maxsize=None)
@@ -123,6 +141,9 @@ def fit(tool, hooks):
     if tool["way"] == "hole":
         tall = max(b - a for a, b in (through(tool, [hooks[0][2]], d) for d in depths(tool, hooks)))
         margin = (tool["hole"] - tall) / 2
+        if "error" in tool and hooks[0][2] == "bent":            # 후크 앞에서 사람이 맞추는 공구. 기울여 끼울 때의 여유로 본다
+            margin = lean_room(tool, LEANS[0])
+            return Fit(margin >= tool["error"], margin, f"구멍 {tool['hole']:.0f}, {LEANS[0]:.0f}도 기울여")
         return Fit(margin >= ERROR, margin, f"구멍 {tool['hole']:.0f}, 지나는 막대 높이 {tall:.0f}")
     if tool["way"] == "fork":
         margin = (tool["gap"] - ROD) / 2
@@ -170,8 +191,25 @@ def lean_points(tool, hooks, rack, before=BEFORE[0], lean=0.0):
     return out + [("내려 걸기", o + rack.n * last + rack.u * (ROD - tool["hole"]) / 2, 0.0)]
 
 
+def lean_room(tool, lean):
+    """lean도 기울여 휜 후크에 끼우는 동안 구멍이 막대에서 가장 가까워질 때의 거리"""
+    rack = Rack(np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0]), [])
+    P, room = rod("bent"), np.inf
+    for _, at, deg in lean_points(tool, [("", np.zeros(3), "bent")], rack, BEFORE[0], lean)[:-1]:
+        a = np.radians(deg)
+        Q = P - at[[0, 2]]
+        away = np.maximum(np.abs(Q @ [np.cos(a), np.sin(a)]) - tool["thick"] / 2, 0)
+        near = away < ROD / 2
+        if near.any():
+            high = np.abs(Q[near] @ [-np.sin(a), np.cos(a)]) + np.sqrt((ROD / 2) ** 2 - away[near] ** 2)
+            room = min(room, tool["hole"] / 2 - high.max())
+    return float(room)
+
+
 def leans(tool, hooks):
     """써 볼 기울기. 좋은 것부터"""
+    if "error" in tool and hooks[0][2] == "bent":            # 덜 기울이면 여유가 모자란 공구
+        return tuple(a for a in LEANS if lean_room(tool, a) >= tool["error"])
     return LEANS if tool["way"] == "hole" and hooks[0][2] == "bent" else (0.0,)
 
 
@@ -186,13 +224,17 @@ def corners(P, slack=0.7):
 
 
 def solid(tool):
-    """공구를 덮는 (점들, 반지름). 좌표는 (가로, 위, 판 바깥), 원점은 거는 점. down은 거는 점에서 손잡이 끝까지다."""
+    """공구를 덮는 (점들, 반지름). 좌표는 (가로, 위, 판 바깥), 원점은 거는 점. down은 거는 점에서 반대쪽 끝까지다.
+    foot이 있으면 구멍 반대쪽 끝에 그 폭의 머리가 매달린다(몽키)."""
     r, down = tool["thick"] / 2, tool.get("down", 160.0)
     if tool["way"] == "hole":
         ring = tool["hole"] / 2 + 4
         P = [(ring * np.cos(a), ring * np.sin(a), 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
         P += [(x, -y, 0) for x in (-tool["width"] / 2, tool["width"] / 2) for y in np.arange(ring, down, 8)]
         P += [(ring * np.cos(a), ring * np.sin(a) - down + ring, 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+        if "foot" in tool:
+            wide = tool["foot"] / 2 - r
+            P += [(x, -y, 0) for x in np.linspace(-wide, wide, 5) for y in np.arange(down - 50, down - r + 1, 10)]
     elif tool["way"] == "fork":                              # 갈라진 곳 위의 날과 아래로 벌어지는 두 손잡이
         P = []
         for a, b in zip(SHAPE, SHAPE[1:]):
@@ -349,7 +391,8 @@ def plan(tool, hooks, rack, table, now=HOME, flips=(True, False), others=(), lea
                 spots = lean_points(tool, hooks, rack, before, lean) if lean else [(k, p, 0.0) for k, p in points(tool, hooks, rack, before)]
                 names, stops, tools = [], [], []
                 for (_, a, tilt), (name, b, to) in zip(spots, spots[1:]):
-                    for t in np.linspace(0, 1, max(2, int(np.linalg.norm(b - a) / 4) + 1))[1:]:
+                    # 제자리에서 기울기만 바뀔 때도 1.5도마다 나눈다. 한 칸에 크게 돌면 그 순간 관절이 빨라진다
+                    for t in np.linspace(0, 1, max(2, int(max(np.linalg.norm(b - a) / 4, abs(to - tilt) / 1.5)) + 1))[1:]:
                         F, T = hand(a + (b - a) * t, tool, rack, angle, flip, tilt + (to - tilt) * t)
                         names, stops, tools = names + [name], stops + [F], tools + [T]
                 last = stops[-1]

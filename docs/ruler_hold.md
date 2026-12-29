@@ -2,7 +2,7 @@
 
 "하이 가제툴, 자 좀 잡아줘"라고 하면 로봇이 책상 위의 쇠자를 찾아 벌린 두 손끝으로 약 10N으로 누르고, "놔줘"라고 하면 놓고 돌아온다. 집어 올리는 것이 아니라 눌러서 움직이지 않게 한다.
 
-> 정리하기 전의 원본은 2026-12-24에 실제 로봇에서 동작을 확인했다. **이 저장소에 맞게 옮긴 코드는 가짜 로봇으로만 시험했고, 실제 로봇에서는 아직 돌리지 않았다.** 처음에는 `check`부터 한다.
+> [실기 확인 목록](field_test.md) 2-1은 옮기기 전 코드의 기록이다. 처음에는 `check`부터 한다.
 
 ## 구성
 
@@ -19,11 +19,11 @@
 | | `robot.py`, `settings.py` | 로봇·그리퍼·카메라 공통 부분, 설정 읽기 |
 | `gt_bringup` | `config/ruler_hold.yaml` | 캘리브레이션 파일, 책상 높이, 그리퍼 주소 |
 
-말은 `voice_command` 토픽(`VoiceCommand`)으로 받는다. 로봇 동작은 아직 `gt_task`가 `gt_control`을 바로 불러 쓴다. action으로 바꾸는 것은 팀과 정한다.
+[현재 연결](overview.md#구조)을 action으로 바꿀지는 팀과 정한다.
 
 ### 토픽
 
-명령은 `voice_command`의 `hold`, `release`로 받는다([명령 문서](commands.md)). 팔이 움직이는 동안 온 명령과, 기다리기 시작하고 3초 안에 온 `hold`는 버린다.
+[음성 명령](commands.md)은 `voice_command`로 받는다. 이동 중에도 `stop`, `cancel`은 받는다. 자를 누르는 중에 `cancel`이 오면 `release`처럼 놓는다. 대기 시작 3초 안에 온 `hold`는 버린다.
 
 아래 토픽의 `번호`는 실행할 때마다 달라진다. 앞서 켠 인식 프로그램과 섞이지 않게 하기 위해서다.
 
@@ -36,7 +36,7 @@
 
 ## 따로 준비할 것
 
-저장소에 넣지 않은 것들이다. 기본 경로는 로봇 노트북 기준이고, 다르면 바꾼다.
+저장소에 넣지 않은 것들이다. 기본 경로는 로봇 PC 기준이고, 다르면 바꾼다.
 
 | 필요한 것 | 기본 위치 | 바꾸는 법 |
 |---|---|---|
@@ -46,7 +46,7 @@
 | `tools10_s.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
 | OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
 
-파이썬 패키지(버전은 로봇 노트북에서 쓰는 것):
+파이썬 패키지(버전은 로봇 PC에서 쓰는 것):
 
 - 노트북: `openai` 2.54.0, `python-dotenv` 1.2.4, `sounddevice` 0.5.6, `pymodbus` 3.6.9 (`onrobot.py`가 사용)
 - faster-whisper 가상환경: `faster-whisper` 1.2.1, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`
@@ -61,8 +61,8 @@
 ```bash
 ros2 run gt_voice listen               # 음성. 공구 전달과 함께 쓴다. 로봇에 연결하지 않음
 ros2 run gt_control ruler_hold check   # 계산만. 로봇이 움직이지 않음
-ros2 run gt_control ruler_hold run     # 로봇이 움직임
-ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터미널에 켜 둔다. 로봇이 움직임
+robot-run ros2 run gt_control ruler_hold run     # 로봇이 움직임
+robot-run ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터미널에 켜 둔다. 로봇이 움직임
 ```
 
 `ruler_voice`와 `listen`을 같이 켜지 않는다. 둘 다 마이크를 듣는다. `listen`에는 환경변수 `OPENAI_API_KEY`와 `NEO4J_PASSWORD`가 필요하다.
@@ -75,6 +75,6 @@ ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터�
 
 - 책상 받침을 깔거나 빼면 `table_z`를, 카메라를 건드리면 캘리브레이션을 다시 한다.
 - 카메라는 약 28cm보다 가까우면 거리를 못 잰다. 자 위 10cm 아래에서는 손을 볼 수 없고 힘으로만 감시한다.
-- 팔이 움직이는 동안에는 말을 듣지 않는다. 영상 창의 Esc나 비상정지 버튼을 쓴다.
+- 이동 중에는 자 고정과 놓기 명령을 받지 않는다. 영상 창의 Esc나 비상정지 버튼을 쓴다.
 - 칼로 자르는 작업에는 쓰지 않는다. 자 끝을 밀면 돌아간다(10N에서 약 1.2도).
 - 성공률과 선의 정확도는 재지 않았다. 15N은 가짜 로봇으로만 시험했다.

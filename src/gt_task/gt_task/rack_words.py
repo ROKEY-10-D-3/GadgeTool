@@ -3,6 +3,7 @@ import re
 import time
 
 from gt_task.places import _NUMBERS, _PLEASE, EMPTY, FULL, KOREAN, NAMES, UNKNOWN, PlaceError, named, split
+from gt_voice.command import distinct_names
 
 OLD = 600.0                   # 확인한 지 이만큼(초) 지났으면 지금은 다를 수 있다고 덧붙인다
 _RACK = "걸이판|거치대|후크|고리|걸이|타공판|보드|판"
@@ -104,7 +105,9 @@ def understand(text, aliases, known):
         return "list", []
     for alias, tools in sorted(aliases.items(), key=lambda a: -len(a[0])):
         alias = re.sub(r"\s", "", alias)
-        if whole.startswith(alias) and len(tools) == 1 and _WHERE.fullmatch(whole[len(alias):]):
+        if whole.startswith(alias) and _WHERE.fullmatch(whole[len(alias):]):
+            if len(tools) > 1:
+                return "ask", f"{distinct_names(tools, aliases)} 중 어느 것을 찾을까요?"
             return "where", next(iter(tools))
     return None
 

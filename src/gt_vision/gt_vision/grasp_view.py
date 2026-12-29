@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """카메라 화면에 공구를 잡을 점을 그린다. 로봇에 연결하지 않고 움직이지도 않는다.
 
-yolo-detection 컨테이너 안에서 실행한다(docs/grasp.md).
+yolo-detection 컨테이너 안에서 실행한다(docs/tool_pick.md).
 
   python3 -m gt_vision.grasp_view                     카메라로 본다. Space = 사진 저장, q = 끝내기
   python3 -m gt_vision.grasp_view --tool hammer       망치만 그린다

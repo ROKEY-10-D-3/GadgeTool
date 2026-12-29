@@ -9,8 +9,9 @@ from gt_task.places import EMPTY, FULL, Board, PlaceError, Places
 from gt_ui import hooks, shelf
 from gt_ui.links import FakeLink
 from gt_ui.voice import TOOLS, Voice
+from gt_voice.advice import tool_names
 
-NAMES = {label: {tool} for tool, label in TOOLS.items()}
+NAMES = tool_names(TOOLS)
 SCENE = Path(__file__).resolve().parents[2] / "gt_control/test/scene"
 A, B, C = "r2c9-10", "r2c15-16", "r2c17-18"
 

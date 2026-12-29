@@ -33,3 +33,72 @@ def test_화질을_다_낮춰도_넘치면_프레임을_거름():
 
 def test_카메라_주기와_나누어떨어지지_않는_fps():
     assert play(12, 100, 1, 1000)[0] == pytest.approx(12, abs=1)
+
+
+@pytest.fixture
+def shared(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from sensor_msgs.msg import Image
+    from gt_bringup import camera_share
+
+    robot, team, clock = Mock(), Mock(), Mock()
+    monkeypatch.setattr(camera_share, "time", clock)
+    clock.monotonic.return_value = 10
+    robot.declare_parameter.side_effect = lambda name, default: SimpleNamespace(value=default)
+    pub = team.create_publisher.return_value
+    pub.topic_name = "/camera_view/compressed"
+    subs = [SimpleNamespace(node_name="listen")]
+    pub.get_subscription_count.side_effect = lambda: len(subs)
+    team.get_subscriptions_info_by_topic.return_value = subs
+    camera_share.share(robot, team)
+    watch = robot.create_timer.call_args_list[0].args[1]
+    watch()
+    team.get_subscriptions_info_by_topic.assert_called_once_with(pub.topic_name)
+    robot.create_subscription.assert_called_once()
+    raw = robot.create_subscription.call_args.args[2]
+    subs.append(SimpleNamespace(node_name="gt_ui"))
+    watch()
+    _, topic, program, _ = robot.create_subscription.call_args.args
+    assert topic == "program_view/compressed"
+    image = Image(width=8, height=8, step=24, encoding="bgr8", data=bytes(192))
+    return robot, pub, clock, subs, watch, program, lambda: raw(image)
+
+
+def test_팀이_볼_때만_안내를_받고_끊기면_원본으로(shared):
+    from sensor_msgs.msg import CompressedImage
+
+    robot, pub, clock, subs, watch, program, raw = shared
+    frame = CompressedImage(format="jpeg", data=bytes(500_000))
+    program(frame)
+    clock.monotonic.return_value = 10.1
+    program(frame)                      # 두 명에게 보낸 첫 장으로 상한을 넘겨 쉰다
+    clock.monotonic.return_value = 11.0
+    raw()
+    pub.publish.assert_called_once_with(frame)
+    clock.monotonic.return_value = 11.2
+    raw()
+    assert bytes(pub.publish.call_args.args[0].data).startswith(b"\xff\xd8")
+    subs.pop()                          # 마지막 브라우저를 닫아도 음성 노드는 남는다
+    watch()
+    robot.destroy_subscription.assert_called_once_with(robot.create_subscription.return_value)
+
+
+def test_전송_사이에_한_장만_온_안내도_보냄(shared):
+    from sensor_msgs.msg import CompressedImage
+
+    robot, pub, clock, _, _, program, raw = shared
+    flush = robot.create_timer.call_args_list[1].args[1]
+    raw()
+    clock.monotonic.return_value = 10.04
+    raw()
+    pub.publish.reset_mock()
+    frame = CompressedImage(format="jpeg", data=b"program")
+    clock.monotonic.return_value = 10.05
+    program(frame)
+    pub.publish.assert_not_called()
+    clock.monotonic.return_value = 10.08
+    flush()
+    clock.monotonic.return_value = 10.2
+    flush()
+    pub.publish.assert_called_once_with(frame)

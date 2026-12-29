@@ -1,27 +1,26 @@
 """voice_command로 공구를 빼거나 건다. Enter 확인은 tool_task를 켠 터미널에서 한다."""
-import select
+import argparse
 import signal
-import sys
-import termios
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 
 import rclpy
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.logging import get_logger
+from rclpy.utilities import remove_ros_args
 
 from gt_control import board_take, grip, settings
-from gt_control.board_return import Return
+from gt_control.board_return import Return, step_option
 from gt_control.board_take import SPOT, Take
-from gt_control.grasp import grip_height
+from gt_control.photo_eyes import NoEyes, ToolEyes
 from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
 from gt_task.task_state import TaskState, question
-from gt_vision.grasp import SQUEEZE
 
 log = get_logger("tool_task")
 # 로봇을 마주 본 사람의 왼쪽이 +x다
@@ -44,10 +43,11 @@ def around(state, tool):
     return list(hung.items()), unsure
 
 
-def hooks(places, tool):
+def hooks(places, tool, state=None):
     """걸 때: (목적지, 이미 걸린 공구들, 확인할 것들). 번호는 바뀔 수 있어 후크는 id로 넘긴다."""
     numbers = places.ready(tool)
-    state = places.state()
+    if state is None:
+        state = places.state()
     ids = state["homes"].get(tool, [])
     by = {h["id"]: h for h in state["hooks"]}
     if not ids or set(numbers) != {by[i]["no"] for i in ids}:
@@ -76,10 +76,11 @@ def pickup(state, step):
     return ids, hung, unsure
 
 
-def taking(places, tool, placed=()):
+def taking(places, tool, placed=(), state=None):
     """앞 공구를 치운 뒤에는 목표 하나만 남아야 한다."""
     *front, step = places.take_plan(tool)
-    state = places.state()
+    if state is None:
+        state = places.state()
     if front or step["tool"] != tool or any(b["back"] == tool for b in state.get("blocks", [])):
         raise PlaceError(CHANGED)
     ids, hung, unsure = pickup(state, step)
@@ -89,7 +90,7 @@ def taking(places, tool, placed=()):
     return ids, hung, unsure
 
 
-def delivery(places, cfg, tool, spot):
+def delivery(places, cfg, tool, spot, state):
     """앞 공구를 옆에 놓은 뒤 목표를 뺄 길까지 미리 본다."""
     *front, step = places.take_plan(tool)
     if step["tool"] != tool:
@@ -99,7 +100,6 @@ def delivery(places, cfg, tool, spot):
     if front and set(front[0]["from"]).intersection(step["from"]):
         other = front[0]["tool"]
         raise PlaceError(f"{NAMES.get(other, other)}에 가려 있습니다. 같은 후크에 겹쳐 있어 뺄 수 없습니다.")
-    state = places.state()
     target = pickup(state, step)
     ids, hung, _ = target
     blocks = state.get("blocks", [])
@@ -125,9 +125,20 @@ def delivery(places, cfg, tool, spot):
     others = [(t, h) for t, h in hung if t != name]
     if board_take.blocking(cfg, tool, ids, SCENE, others, spot, placed=[(name, side)]):
         raise PlaceError(f"{named(name, '을를')} 옆에 놓아도 {named(tool, '이가')} 가려 있습니다.")
-    first[2].insert(0, f"{named(name, '을를')} {WHERE[side]}(x {side[0]}, y {side[1]})에 먼저 놓고 "
-                       f"{named(tool, '을를')} {WHERE[spot]}(x {spot[0]}, y {spot[1]})에 놓기. 두 자리 둘레가 비어 있음")
     return target, (name, first, side)
+
+
+def plan_text(state, tool, target, spot, first):
+    numbers = {h["id"]: h["no"] for h in state["hooks"]}
+
+    def route(name, data, desk):
+        hooks = ", ".join(str(numbers[i]) for i in data[0]) + "번 후크"
+        where = f"{WHERE[desk]}(x {desk[0]}, y {desk[1]})" if desk else "책상"
+        start, end = (hooks, where) if desk else (where, hooks)
+        return f"{NAMES.get(name, name)}: {start} → {end}"
+
+    goal = route(tool, target, spot)
+    return f"먼저 {route(*first)} / 다음 {goal}" if first else goal
 
 
 class Guard:
@@ -143,29 +154,28 @@ class Guard:
         self.tell("확인 중", note)
         return super().look(note)
 
-    def check_stop(self):
+    def check_cancel(self):
         if self.cancel.is_set():
             raise Stop("정지 요청으로 중단했습니다.")
         if hasattr(self, "ros") and self.ros.node.get_node_names().count("gt_control") > 1:
             raise Stop("다른 gt_control 노드가 켜졌습니다.")
-        if self.cancel.is_set():                # 노드를 찾는 사이에 취소했다
+
+    def check_stop(self):
+        self.check_cancel()
+        getattr(super(), "check_stop", lambda: None)()     # 자 고정(Scan)에는 없다
+
+    def check_quit(self):
+        getattr(super(), "check_quit", lambda: None)()
+        if self.cancel.is_set():
             raise Stop("정지 요청으로 중단했습니다.")
 
     def show(self, *args):
-        self.check_stop()                       # 이동 중이면 watch가 Stop을 받아 로봇을 멈춘다
+        self.check_cancel()                       # 이동 중이면 watch가 Stop을 받아 로봇을 멈춘다
         return super().show(*args)
 
     def watch(self, start, left, limit, note):
         self.tell("이동 중", note.removeprefix("이동: ").replace("홈포즈", "처음 자세"))
-
-        def go():
-            self.moving = True                  # 확인보다 먼저 켜야, 확인한 직후의 취소도 halt가 멈춘다
-            self.check_stop()                   # 힘과 위치를 읽는 사이에 취소했으면 출발하지 않는다
-            start()
-        try:
-            return super().watch(go, left, limit, note)
-        finally:
-            self.moving = False
+        return super().watch(start, left, limit, note)
 
     def halt(self):
         """다른 스레드에서 부른다. 화면이나 로봇 응답을 기다리지 않고 바로 멈춘다.
@@ -177,40 +187,23 @@ class Guard:
                 log.error(f"정지 명령에 답이 없어 다시 보냅니다: {error!r}")
             time.sleep(0.05)
 
-    def connect_gripper(self):
-        super().connect_gripper()
-        move = self.rg.move
-
-        def go(width, force):
-            self.check_stop()                   # 준비를 확인하는 사이에 취소했으면 보내지 않는다
-            self.sending(width)
-            move(width, force)
-        self.rg.move = go
-
     def fingers(self, width):
         self.check_stop()
         self.tell("이동 중", "공구 잡기" if self.closing(width) else "손가락 벌리기")
         return super().fingers(width)
 
     def ask(self, text, note):
+        if not self.confirm:
+            raise Stop(f"사람의 확인이 필요합니다. {note}")
         if self.unsure:
             told, self.unsure = "; ".join(self.unsure), ()
             if self.ask(f"  움직이기 전에 확인하세요({told}). 실제로도 그러면 Enter, 다르면 q: ", "후크를 확인하세요"):
                 raise Stop("기록과 달라 그만뒀습니다. 화면에서 걸린 공구를 먼저 고치거나 놓을 자리를 비워 주세요.")
-        if not sys.stdin.isatty():
-            raise Stop("Enter로 확인할 터미널이 없습니다.")
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        log.info(text)
         self.tell("확인 대기", question(text, note))
-        while True:
-            self.show(note)
-            if select.select([sys.stdin], [], [], 0)[0]:
-                line = sys.stdin.readline()
-                self.check_stop()
-                if not line:                    # EOF를 Enter로 보지 않는다
-                    raise Stop("터미널 입력이 끊겼습니다.")
-                self.tell("확인 중", "다음 동작을 확인하고 있어요.")
-                return line.strip().lower()
+        answer = super().ask(text, note)
+        self.check_cancel()
+        self.tell("확인 중", "다음 동작을 확인하고 있어요.")
+        return answer
 
 
 class VoiceReturn(Guard, Return):
@@ -218,18 +211,20 @@ class VoiceReturn(Guard, Return):
 
     def setup(self, name, numbers, scene, hung=()):
         super().setup(name, numbers, scene, hung)
-        self.clear = Return.clear
-        width = self.tool["width"]
-        if self.hole and grip_height(self.cfg["table_z"], self.cfg["table_width"], width,
-                                     max(width - SQUEEZE, 0.0), self.tool["thick"]) is None:
-            self.clear = 1.0
+        self.table_grip()
+        if self.hole and self.eyes is None:      # 사람이 사진을 보지 않으므로 이름은 YOLO가 확인한다. 없으면 묻는다
+            try:
+                self.eyes = ToolEyes()
+            except NoEyes as why:
+                if not self.confirm:
+                    raise Stop(f"{why}. 사람의 확인 없이는 공구를 가려낼 수 없습니다.") from why
+                log.warning(f"{why}. 찾은 공구가 맞는지 사람에게 묻습니다.")
 
     def closing(self, width):
         return width <= self.found.grasp.close_to
 
     def sending(self, width):
-        if self.closing(width):
-            self.engaged = True                 # 답을 못 받아도 쥐었다고 본다
+        return dict(engaged=True) if self.closing(width) else {}
 
     def fingers(self, width):
         got, gripped = super().fingers(width)
@@ -244,6 +239,8 @@ class VoiceReturn(Guard, Return):
 
     def close(self):
         try:
+            if self.eyes:
+                self.eyes.close()
             if hasattr(self, "rg"):
                 self.rg.client.close()
         finally:
@@ -257,8 +254,7 @@ class VoiceTake(Guard, Take):
         return width < self.expected
 
     def sending(self, width):
-        if self.closing(width):
-            self.where = "손"                   # 답을 못 받아도 쥐었다고 본다
+        return dict(where="손") if self.closing(width) else {}
 
     def follow(self, path, note):
         self.engaged = True                     # 곧게 가는 첫 이동부터 손이 후크 사이에 있다
@@ -277,7 +273,9 @@ class VoiceTake(Guard, Take):
 
 
 class ToolTask:
-    def __init__(self, node):
+    def __init__(self, node, step=False):
+        self.go = not step
+        node.declare_parameter("confirm", True)
         self.node, self.cancel = node, threading.Event()
         self.pool, self.job, self.move, self.halter, self.stuck = ThreadPoolExecutor(1), None, None, None, ""
         self.lock = threading.Lock()                # 정지 스레드를 띄우는 일과 작업이 끝나는 일이 엇갈리지 않게 한다
@@ -290,8 +288,8 @@ class ToolTask:
             return
         if self.job and not self.job.done():
             if action in ("stop", "cancel"):
-                log.info(f"{action} 명령을 받았습니다.")
                 self.halt()
+                log.info(f"{action} 명령을 받았습니다.")
                 self.state.notice(stopping=True)
             else:
                 self.state.notice()
@@ -301,6 +299,7 @@ class ToolTask:
         elif self.stuck:
             log.warning(f"명령을 받지 않습니다. {self.stuck}")
         else:
+            self.confirm = self.node.get_parameter("confirm").value
             self.cancel.clear()
             self.halter = None
             self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
@@ -343,15 +342,17 @@ class ToolTask:
             self.result("잠김", f"{named(tool or '공구', '을를')} 옮겼지만 위치를 저장하지 못했어요. 담당자에게 걸이판 기록 확인을 부탁해 주세요.")
 
     def result(self, kind, text):
-        self.state.tell(kind, self.first + text)
+        self.state.tell(kind, self.prefix + text)
 
     def move_one(self, places, cfg, tool, data, spot, placed=(), first=""):
         ids, hung, unsure = data
-        if spot and not first:
-            unsure.append(f"놓을 자리 x {spot[0]}, y {spot[1]} 둘레가 비어 있음")
+        if unsure and not self.confirm:
+            raise Stop("사람의 확인이 필요합니다. " + ", ".join(unsure))
         self.check_start()
         with closing((VoiceTake if spot else VoiceReturn)(cfg)) as move:
             move.tell = self.state.tell
+            move.go, move.confirm = self.go, self.confirm
+            move.begun, move.plan_text = bool(placed), self.plan
             move.cancel, move.unsure = self.cancel, unsure
             if placed:
                 move.setup(tool, ids, SCENE, hung, spot, placed=placed)
@@ -373,15 +374,20 @@ class ToolTask:
                 if halter:                      # 정지를 보내는 중에 ROS를 닫지 않는다. 답은 2초까지 기다린다
                     halter.join(5)
                 if first and move.where == "책상":
-                    self.first = first
+                    self.prefix = first
                 if move.engaged:
+                    if not spot and move.hanging:
+                        self.prefix = "후크에 걸렸는지는 확인하지 못했어요. "
                     self.drop(places, tool, ids, move.where if spot else "손")
-            self.first = first or self.first
+            self.prefix = first or self.prefix
             self.state.tell("확인 중", "공구 위치를 기록하고 있어요.")
             if spot:                            # 연결을 닫다가 실패해도 남도록 먼저 적는다
                 self.record(lambda: self.put_down(places, tool), tool, f"책상에 놓기 완료: {spot}")
             else:
-                self.record(lambda: places.hung(tool, ids, "tool_task"), tool, f"걸기 완료: {ids}")
+                if move.seen:                   # --step에서 사람이 걸린 것을 보고 Enter를 눌렀다
+                    return self.record(lambda: places.hung(tool, ids, "tool_task"), tool, f"걸기 완료: {ids}")
+                self.prefix = f"{named(tool, '이가')} 후크에 걸렸는지는 확인하지 못했어요. "
+                self.record(lambda: places.lost(tool, ids), tool, f"후크에 걸렸는지는 확인하지 못했습니다: {ids}")
 
     def check_start(self):
         if "gt_control" in self.node.get_node_names():
@@ -392,37 +398,48 @@ class ToolTask:
     def work(self, action, tool):
         spot = SPOTS.get(action)
         self.started = self.quit_early = False
-        self.first = ""
+        self.prefix = ""
         try:
             with grip.robot_lock():
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 placed = []
-                if spot:
-                    target, first = delivery(places, cfg, tool, spot)
-                    if first:
-                        name, data, side = first
-                        note = f"{named(name, '은는')} {WHERE[side]}에 놓았어요. "
-                        self.move_one(places, cfg, name, data, side, first=note)
-                        if self.stuck:
-                            return
-                        self.check_start()
-                        placed.append((name, side))
-                        self.result("확인 중", "걸이판을 다시 확인하고 있어요.")
-                        ids, hung, _ = target
-                        expected = {t: set(h) for t, h in hung if t != name}
-                        target = taking(places, tool, placed)
-                        now, others, _ = target
-                        if set(ids) != set(now) or expected != {t: set(h) for t, h in others}:
-                            raise PlaceError(CHANGED)
-                        if board_take.blocking(cfg, tool, now, SCENE, others, spot, placed=placed):
-                            raise PlaceError(CHANGED)
-                else:
-                    target = hooks(places, tool)
+                state = deepcopy(places.state())
+                target, first = delivery(places, cfg, tool, spot, state) if spot else (hooks(places, tool, state), None)
+                if places.state() != state:
+                    raise PlaceError(CHANGED)
+                self.plan = plan_text(state, tool, target, spot, first) + ". 팔 둘레와 놓을 자리를 비워 주세요."
+                log.info(self.plan)
+                self.state.tell("확인 중", self.plan)
+                if first:
+                    name, data, side = first
+                    questions = set(target[2])
+                    data[2].extend(q for q in target[2] if q not in data[2])
+                    note = f"{named(name, '은는')} {WHERE[side]}에 놓았어요. "
+                    self.move_one(places, cfg, name, data, side, first=note)
+                    if self.stuck:
+                        return
+                    self.check_start()
+                    placed.append((name, side))
+                    self.result("확인 중", "걸이판을 다시 확인하고 있어요.")
+                    ids, hung, _ = target
+                    expected = {t: set(h) for t, h in hung if t != name}
+                    state = deepcopy(places.state())
+                    target = taking(places, tool, placed, state)
+                    now, others, unsure = target
+                    if not set(unsure) <= questions:
+                        raise PlaceError(CHANGED)
+                    unsure.clear()
+                    if set(ids) != set(now) or expected != {t: set(h) for t, h in others}:
+                        raise PlaceError(CHANGED)
+                    if board_take.blocking(cfg, tool, now, SCENE, others, spot, placed=placed) or places.state() != state:
+                        raise PlaceError(CHANGED)
                 self.move_one(places, cfg, tool, target, spot, placed)
             if not self.stuck:
-                done = f"{WHERE[spot]}에 놓고" if spot else "걸이판에 걸고"
-                self.result("완료", f"{named(tool or '공구', '을를')} {done} 처음 자세로 돌아왔어요.")
+                if spot:
+                    self.result("완료", f"{named(tool, '을를')} {WHERE[spot]}에 놓고 처음 자세로 돌아왔어요.")
+                else:
+                    self.result("완료", "처음 자세로 돌아왔어요.")
         except (PlaceError, Stop, grip.GripError) as why:
             log.warning(f"{tool} {'빼기' if spot else '반납'} 중단: {why}")
             if self.cancel.is_set() or self.quit_early:
@@ -441,16 +458,19 @@ class ToolTask:
 
 
 def cli():
+    parser = argparse.ArgumentParser(prog="tool_task", allow_abbrev=False)
+    step_option(parser)
+    args = parser.parse_args(remove_ros_args()[1:])
     # Return의 Ros()가 기본 컨텍스트를 열고 닫는다. 명령을 받는 쪽은 따로 계속 돌린다.
     with Context() as context, SingleThreadedExecutor(context=context) as executor:
         node = rclpy.create_node("tool_task", context=context)
-        task = ToolTask(node)
+        task = ToolTask(node, args.step)
         executor.add_node(node)
         done = threading.Event()
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: done.set())
         try:
-            log.info("공구를 빼거나 거는 명령을 기다립니다. 단계마다 이 터미널에서 Enter로 확인하세요.")
+            log.info("공구를 빼거나 거는 명령을 기다립니다. 정지는 q 또는 ㅂ와 Enter입니다.")
             while not done.is_set():
                 executor.spin_once(timeout_sec=0.1)
         finally:

@@ -16,6 +16,7 @@
   <exec_depend>python3-opencv</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
+  <test_depend>dsr_msgs2</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

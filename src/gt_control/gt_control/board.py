@@ -9,6 +9,8 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
+from gt_control.robot import pose_to_mat
+
 
 def config_file():
     if os.getenv("GT_BOARD_CONFIG"):
@@ -20,14 +22,6 @@ def config_file():
 def load(path=None):
     with open(path or config_file()) as f:
         return yaml.safe_load(f)
-
-
-def pose_to_mat(p):
-    """두산 posx [x, y, z, a, b, c] (ZYZ) -> 4x4"""
-    T = np.eye(4)
-    T[:3, :3] = Rotation.from_euler("ZYZ", p[3:6], degrees=True).as_matrix()
-    T[:3, 3] = p[:3]
-    return T
 
 
 def mat_to_pose(T, near=None):

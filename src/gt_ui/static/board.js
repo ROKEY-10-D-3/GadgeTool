@@ -3,7 +3,7 @@ import { $, notice } from "./common.js";
 import { SHAPES } from "./tools.js";
 
 const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단위도 mm다
-const HANG = { hammer: 36, monkey_wrench: 38, wrench: 34 };       // 걸린 그림에서 후크에 닿는 높이. 나머지는 위쪽 끝
+const HANG = { hammer: 36, monkey_wrench: 38, monkey_wrench_blue: 38, wrench: 34 };       // 걸린 그림에서 후크에 닿는 높이. 나머지는 위쪽 끝
 const TURNED = { wrench: "rotate(180 50 86)" };      // tools.js의 그림과 달리 구멍 쪽을 위로 건다
 const KIND = { bent: "휜 후크", straight: "곧은 후크" };
 const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];

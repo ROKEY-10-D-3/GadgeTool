@@ -3,15 +3,12 @@
   ros2 run gt_control board_take check hammer 2 3 --hung wrench 1
   ros2 run gt_control board_take run wrench 1 --spot 420 60 -90
 
-check는 홈포즈부터 계산만 한다. run은 실제로 움직인다. 단계마다 Enter, 그만두기 q.
+check는 홈포즈부터 계산만 한다. run은 실제로 움직인다. 처음 한 번 Enter, 그만두기 q.
 --spot은 거는 점의 x, y와 머리 방향이다. 여러 번 적으면 앞에서부터 되는 자리를 찾는다.
 """
 import argparse
 import os
-import select
 import signal
-import sys
-import termios
 import time
 
 import numpy as np
@@ -20,12 +17,11 @@ from scipy.spatial.distance import cdist
 
 from gt_control import grip, hang, posture, settings
 from gt_control.auto_calib import mat_to_pose
-from gt_control.board_return import LINE, Return
+from gt_control.board_return import LINE, Return, step_option
 from gt_control.grasp import CLEAR, PAD
 from gt_control.hang_run import ABOVE, Move, choose, hung_option, read_hung, scene_dir
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
-from gt_control.scene_scan import Blocked
 from gt_control.space import ARM, balls, between, body
 from gt_control.tool_pick import EMPTY, SLIP
 from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP, Web
@@ -118,6 +114,10 @@ class Take(Return):
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
+        if "error" in tool:                                    # 걸 때 기울여야 들어간 공구는 똑바로 빼면 후크에 낀다
+            raise Stop(f"{name}: 기울여서 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
+        if tool["way"] == "fork":
+            raise Stop(f"{name}: 손잡이 사이로 건 공구를 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
         self.tool = {**tool, "deep": min(PAD, tool["thick"] / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)
@@ -267,8 +267,9 @@ class Take(Return):
     def check(self):
         self.moves = None
         for spot in self.spots:
+            # 카메라를 아래로 두면 6번 관절이 약 180도 덜 돈다. 안 될 때만 위로 둔다.
             # 낮은 후크는 홈포즈와 같은 손목이면 팔뚝이 책상에 닿는다. 그때만 후크 쪽에서 손목을 뒤집는다
-            for self.wrist, self.camera_up in ((1, True), (1, False), (-1, True), (-1, False)):
+            for self.wrist, self.camera_up in ((1, False), (1, True), (-1, False), (-1, True)):
                 try:
                     self.moves = self.plan(spot)
                 except Stop as e:
@@ -291,7 +292,7 @@ class Take(Return):
             except Exception as e:
                 raise Stop(f"순응 제어 해제 실패: {e}") from e
             if self.remote:
-                self.web = Web()
+                self.web = Web(self.ros.node)
         if not hasattr(self, "rg"):
             self.connect_gripper()
         return super().begin()
@@ -303,52 +304,6 @@ class Take(Return):
         finally:
             if hasattr(self, "K"):               # 연결하다 실패했으면 이미 닫혔다
                 super().close()
-
-    def ask(self, text, note):
-        if not sys.stdin.isatty():
-            raise Stop("Enter로 확인할 터미널이 없습니다.")
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        log.info(text)
-        while True:
-            self.show(note)
-            if select.select([sys.stdin], [], [], 0)[0]:
-                line = sys.stdin.readline()
-                if not line:
-                    raise Stop("터미널 입력이 끊겼습니다.")
-                return line.strip().lower()
-
-    def watch(self, start, left, limit, note):
-        if hasattr(self, "check_stop") or not sys.stdin.isatty():    # gt_task는 Guard가 취소를 살핀다
-            return super().watch(start, left, limit, note)
-
-        def check_quit():
-            while select.select([sys.stdin], [], [], 0)[0]:
-                line = sys.stdin.readline()
-                if not line:
-                    return
-                if line.strip().lower() in ("q", "ㅂ"):
-                    raise Stop("터미널에서 정지를 요청했습니다.")
-
-        def remaining():
-            check_quit()
-            return left()
-
-        try:
-            super().watch(start, remaining, limit, note)
-        except Blocked:
-            check_quit()       # 재개 질문에서 입력을 비우기 전에 확인한다
-            raise
-        check_quit()           # 마지막 busy()를 기다리는 동안 들어온 입력
-
-    def ready_for(self, name, q):
-        if self.ask(f"  Enter = {name}, q = 여기서 멈춤: ", name) != "":
-            if self.held is not None:
-                log.warning("공구를 쥔 채 멈췄습니다.")
-            return False
-        if np.abs(self.robot.posj() - q).max() > 0.5:
-            raise Stop(f"{name}: 기다리는 동안 팔이 움직였습니다.")
-        self.check_held()
-        return True
 
     def check_held(self):
         """처음 잡은 폭과 공구의 예상 폭을 모두 벗어나지 않아야 한다."""
@@ -394,9 +349,21 @@ class Take(Return):
             self.check_held()
             return np.linalg.norm(p - b)
 
+        begun, sent = False, 0.0
+
+        def go():
+            nonlocal begun, sent
+            begun = False
+            robot.start_line(goal.copy(), LINE)
+            sent = time.monotonic()
+
         def left():
+            """한 구간이 ARRIVE보다 짧다. 로봇이 움직이기 시작한 것을 보거나 0.5초가 지나야 도착으로 친다."""
+            nonlocal begun
             mm = check(a, b)
-            return (0.0 if mm <= ARRIVE else mm), 0.0
+            begun = begun or robot.busy()
+            there = mm <= ARRIVE and (begun or time.monotonic() - sent > 0.5)
+            return (0.0 if there else max(mm, 1.0)), 0.0
 
         wait = robot.wait
         attempted = False
@@ -409,6 +376,7 @@ class Take(Return):
             check(self.pull[0], self.pull[0], base)
             if robot.busy():
                 raise Stop("팔이 멈추지 않았습니다.")
+            self.check_stop()
             attempted = True
             robot.compliance(STIFFNESS)
             robot.wait = 0.5
@@ -417,7 +385,7 @@ class Take(Return):
                 goal[:3] = b
                 note = "이동: " + (lift if i == 0 else out).name
                 self.state()
-                self.watch(lambda: robot.start_line(goal.copy(), LINE), left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
+                self.watch(go, left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
             check(b, b)
         except BaseException:
             robot.stop()
@@ -443,10 +411,7 @@ class Take(Return):
         moves = self.check()
         try:
             back = self.begin()
-            self.rg.check_ready()
-            width = self.rg.width()
-            if self.rg.status() & grip.GRIPPED or not 0 <= width <= grip.MAX_WIDTH:
-                raise Stop("시작할 때 그리퍼가 비어 있는지 확인하세요.")
+            width = self.empty_hand()
             self.clear_path(back, [width], self.hung)
             if not self.ready_for("둘레를 비우고 홈포즈로", back[0]):
                 return False
@@ -501,6 +466,7 @@ def main():
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
+    step_option(parser)
     parser.add_argument("--spot", nargs=3, type=float, action="append", metavar=("X", "Y", "YAW"))
     parser.add_argument("--scene", default=scene_dir())
     parser.add_argument("--hard", action="store_true", help="순응 제어 없이 빼기")
@@ -508,6 +474,7 @@ def main():
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Take(settings.load(), hard=a.hard)
+    p.go = not a.step
     p.remote = no_window()
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a), a.spot or SPOT)
