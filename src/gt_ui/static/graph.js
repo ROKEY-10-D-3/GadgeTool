@@ -74,9 +74,10 @@ export function graph(box, { lines, least, both = false, digits = 1, seconds = 3
 export function microphone(box, note) {
   const chart = graph(box, { least: 200, digits: 0, lines: [{ name: "소리", color: "#257de0" }, { name: "말소리 기준", color: "#17332c", dash: true }] });
   return (now) => {
-    const on = now.mic && !now.muted && now.loud !== null;
+    const on = now.mic && !now.muted && now.loud != null;
     chart.add(on ? [now.loud, now.threshold] : [null, null]);
-    note.textContent = on ? `지금 ${now.loud.toFixed(0)} · 말소리 기준 ${now.threshold.toFixed(0)}` : now.muted ? "꺼 둠" : "소리 없음";
+    note.textContent = on ? `지금 ${now.loud.toFixed(0)} · 기준 ${now.threshold.toFixed(0)}` : now.cut ? "서버와 끊김" : now.muted ? "꺼 둠" : now.state === "transcribing" ? "말을 글로 옮기는 동안 쉬는 중" : now.state === "loading" ? "준비 중" : "소리 없음";
+    if (on && now.score != null) note.textContent += ` · 시동어 ${now.score.toFixed(2)}/${now.need.toFixed(2)}`;
   };
 }
 
@@ -98,8 +99,8 @@ export function force(box, legend, note) {
     last = push_no; seen = performance.now();
     chart.add(push || [null, null, null]);
     [...legend.querySelectorAll("b")].forEach((cell, i) => { cell.textContent = push ? push[i].toFixed(1) : "-"; });
-    if (!push) { note.textContent = mode === "remote" ? "안 옴 · 로봇 PC의 드라이버와 lan_bridge를 확인하세요" : "로봇에서 받지 못함"; return; }
+    if (!push) { note.textContent = mode === "cut" ? "서버와 끊김" : mode === "remote" ? "안 옴 · 로봇 PC의 드라이버와 lan_bridge를 확인하세요" : "로봇에서 받지 못함"; return; }
     const past = AXES.map((_, i) => chart.recent(i, 10)), sizes = past[0].map((_, k) => Math.hypot(...past.map((p) => p[k])));
-    note.textContent = `${mode === "fake" ? "가짜 값 · " : ""}크기 ${Math.hypot(...push).toFixed(1)} · 최대 ${Math.max(...sizes).toFixed(1)} · 흔들림 ±${Math.max(...past.map(spread)).toFixed(2)}`;
+    note.textContent = `${mode === "fake" ? "가짜 · " : ""}크기 ${Math.hypot(...push).toFixed(1)} · 최대 ${Math.max(...sizes).toFixed(1)} · 흔들림 ±${Math.max(...past.map(spread)).toFixed(2)}`;
   };
 }

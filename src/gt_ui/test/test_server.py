@@ -32,7 +32,7 @@ def graph(monkeypatch):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    shelf = Mock(now={"ok": False})
+    shelf = Mock(now={"ok": False}, read_at=time.monotonic())
     shelf.hear.return_value = False
     monkeypatch.setattr("gt_ui.server.Shelf", lambda *_: shelf)
     robot = FakeRobot()
@@ -328,7 +328,7 @@ def test_space(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "to_thread", directly)
 
     desk = SimpleNamespace(robot=None, link=Link(), now=None, width=None, mode="remote",
-                           shelf=Mock(now={"ok": False}), table=11.6)
+                           shelf=Mock(now={"ok": False}, read_at=0), table=11.6)
     desk.space = Space3D(desk)
     save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
     monkeypatch.setattr("gt_ui.hooks.FOLDER", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
@@ -499,3 +499,27 @@ def test_개발_화면은_꺼진_것과_대화를_함께_받음(site):
     assert first["turns"][-1]["answer"] == "알아들음" and first["events"][-1]["text"] == "보냄"
     assert not again["turns"] and not again["events"]                     # 같은 것을 두 번 보내지 않는다
     assert first["health"][0]["name"] == "DB" and not first["health"][0]["ok"] and first["health"][0]["fix"]
+
+
+def test_상태를_한번_못_만들어도_계속_보냄(site):
+    _, desk, port = site
+    real, desk.health = desk.health, Mock(side_effect=RuntimeError("고장"))
+
+    async def work(ws, _):
+        got = {json.loads(await asyncio.wait_for(ws.recv(), 3))["type"] for _ in range(6)}
+        assert got == {"voice"}
+        desk.health = real
+        while json.loads(await asyncio.wait_for(ws.recv(), 3))["type"] != "state":
+            pass
+    talk(port, "/ws/user", work)
+
+
+def test_시동어만_끄고_켬(site):
+    _, desk, port = site
+
+    async def work(_, ask):
+        assert (await ask(type="wake", on=False))["type"] == "done"
+        assert desk.voice.fast()["wake"] is False
+        assert (await ask(type="wake", on="false"))["type"] == "refused"
+        assert desk.voice.fast()["wake"] is False
+    talk(port, "/ws/user", work)

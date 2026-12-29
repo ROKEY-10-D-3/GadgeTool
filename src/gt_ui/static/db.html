@@ -2,24 +2,40 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>가제툴 · DB 보기</title>
+<title>가제툴 · 공구 위치와 DB</title>
 <link rel="stylesheet" href="/static/common.css">
 <link rel="stylesheet" href="/static/db.css">
 <script defer src="/static/db.js"></script>
 <header>
   <a href="/">← 개발 화면</a>
-  <h1>DB 관계도</h1>
+  <h1>공구 위치·DB</h1>
   <nav aria-label="보기 선택">
-    <button id="overview" aria-pressed="true">한눈에</button>
+    <button id="tools" aria-pressed="true">공구 위치</button>
     <button id="now" aria-pressed="false">지금 상태</button>
+    <button id="overview" aria-pressed="false">한눈에</button>
     <button id="knowledge" aria-pressed="false">지식</button>
     <button id="structure" aria-pressed="false">전체 구조</button>
   </nav>
   <small id="stamp">읽는 중…</small>
 </header>
 <p id="error" role="alert" hidden></p>
+<div id="table" class="table" hidden>
+  <p id="old" class="old" hidden></p>
+  <p class="hint">DB에 적힌 기록이에요. 카메라로 지금 보고 있는 것이 아니에요. 이 화면은 보기만 하고, 고칠 때는 <a href="/talk#board">걸이판 고치기</a>를 열어요.</p>
+  <table>
+    <caption>공구</caption>
+    <thead><tr><th scope="col">공구</th><th scope="col">지금 위치</th><th scope="col">정한 자리</th><th scope="col">상태</th><th scope="col">마지막 확인</th><th scope="col"></th></tr></thead>
+    <tbody id="tool-rows"></tbody>
+  </table>
+  <p id="unplaced" class="hint" hidden></p>
+  <table>
+    <caption>후크</caption>
+    <thead><tr><th scope="col">번호</th><th scope="col">걸린 공구</th><th scope="col">자리 주인</th><th scope="col">모양</th><th scope="col">마지막 확인</th></tr></thead>
+    <tbody id="hook-rows"></tbody>
+  </table>
+</div>
 <main hidden>
-  <section aria-label="DB 관계도">
+  <section aria-label="관계 그림">
     <div id="filters" role="group" aria-label="보일 종류"></div>
     <div id="legend"><span>걸려 있음·놓여 있음</span><span>정한 자리</span><span>가림</span><span>달려 있음</span><span>✓ 제자리</span></div>
     <div id="map">
@@ -35,6 +51,7 @@
         <g id="world"></g>
       </svg>
       <p id="empty" hidden>보이는 항목이 없습니다.</p>
+      <small id="pan">끌어서 옮기고 휠이나 두 손가락으로 확대해요</small>
       <button id="fit">화면에 맞추기</button>
     </div>
   </section>

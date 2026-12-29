@@ -25,6 +25,9 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 #task { font-size: 24px; font-weight: 700; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 22vh; overflow: auto; }
 #now[data-kind="확인 대기"] { background: var(--signal); } #now[data-kind="잠김"] { background: var(--stop); color: #fff; }
 #now[data-kind="확인 대기"] small, #now[data-kind="잠김"] small { color: inherit; }
+#failed { margin-top: 4px; color: var(--stop); font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.old { margin-top: 8px; padding: 6px 10px; border-radius: 5px; background: var(--signal); font-weight: 700; }
+.cut .links ul, .cut .views { opacity: .45; }
 .views { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #rack { flex: 1; min-height: 0; width: 100%; }
 #rack-note, #hung { margin-top: 8px; color: var(--soft); white-space: pre-line; }
@@ -42,7 +45,7 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 #log q { display: block; font-weight: 700; quotes: none; }
 #log .info { color: var(--soft); } #log .error { color: var(--stop); font-weight: 600; }
 #log .warn, #log .miss { font-weight: 600; } #log .ask { background: #fdf0c4; font-weight: 600; }
-.quick { display: flex; gap: 6px; margin: 10px 0 8px; } .quick button { flex: 1; min-height: 38px; background: #edf2ef; border-radius: 6px; }
+.quick { display: flex; gap: 6px; margin: 10px 0 8px; } .quick + .quick { margin-top: 0; } .quick button { flex: 1; padding: 0 4px; min-height: 38px; background: #edf2ef; border-radius: 6px; }
 #write { display: flex; gap: 6px; } #write input { flex: 1; min-width: 0; min-height: 44px; border: 1px solid var(--soft); border-radius: 6px; padding: 0 10px; }
 #write button { background: var(--ink); color: #fff; border-radius: 6px; padding: 0 16px; }
 .talk .stop { margin: 10px 0 4px; min-height: 60px; font-size: 24px; flex: none; }
@@ -54,3 +57,4 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
   header { flex-wrap: wrap; } nav { margin-left: 0; flex-wrap: wrap; } main, .views { grid-template-columns: minmax(0, 1fr); }
   main { padding-bottom: 96px; } .talk .stop { position: fixed; inset: auto 12px 14px; margin: 0; z-index: 5; }
 }
+@media (max-height: 800px) and (min-width: 1251px) { #rack-note.fine { display: none; } .old { font-size: 13px; padding: 4px 8px; } }

@@ -35,6 +35,7 @@ const send = connect("/ws/user", {
     show(now.camera);
     mark(now.seen, now.mode === "fake");
     rack.show(now.shelf, now.local, now.mode);
+    if (!loaded && now.turns.length) $("turns").replaceChildren();
     for (const turn of now.turns) if (turn.id > seen) {
       seen = turn.id; add(turn);
       if (turn.action === "look" && loaded) { $("see-board").click(); rack.point(turn.hooks); }     // 새로 연 화면에서 옛 대화를 따라가지 않는다
@@ -43,6 +44,7 @@ const send = connect("/ws/user", {
   },
   closed() {
     rack.closed();
+    seen = 0; loaded = false;               // 서버를 다시 켜면 번호가 처음부터 시작한다
     const task = $("task");
     const locked = taskKind === "잠김";
     task.dataset.kind = locked ? "잠김" : "";
@@ -124,5 +126,7 @@ for (const [name, label] of Object.entries(tools)) {
   };
   $("tools").append(button);
 }
-const first = { "#board": "see-board", "#space": "see-space" }[location.hash];      // 개발 화면에서 바로 열 때
+const [place, wanted] = location.hash.split("=");
+const first = { "#board": "see-board", "#space": "see-space" }[place];      // 개발 화면에서 바로 열 때
 if (first) $(first).click();
+if (place === "#board" && Object.hasOwn(tools, wanted)) rack.pick(wanted);      // 공구 위치 화면에서 고칠 공구를 골라 왔을 때

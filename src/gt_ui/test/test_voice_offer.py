@@ -40,7 +40,7 @@ def screen(request, monkeypatch):
     desk = Desk.__new__(Desk)
     desk.robot, desk.say, desk.turn = None, Mock(), Mock()
     desk.sent = []
-    desk.link = SimpleNamespace(send=lambda *args: desk.sent.append(args) or 1)
+    desk.link = SimpleNamespace(send=lambda *args: desk.sent.append(args) or 1, ready=lambda action: True)
     desk.voice = voice = Voice(desk)
     desk.shelf = shelf = Shelf(ShelfDesk(desk), Mock())
     desk.hook = dict(no=4, state="있음")

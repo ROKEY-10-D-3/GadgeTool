@@ -81,8 +81,10 @@ class Desk:
         self.shelf = Shelf(ShelfDesk(self), places)
         hooks.FOLDER = Path(SCENE)
         self.space = Space3D(self)
+        self.failed = None                                   # 마지막으로 실패한 공구 작업. 다음 작업이 끝날 때까지 남긴다
         link.other = self.others
         if isinstance(link, RosLink):
+            link.news = self.task_news
             self.voice.keys.receipts = link
 
     def say(self, level, text):
@@ -101,7 +103,7 @@ class Desk:
         if isinstance(self.link, FakeLink):
             works.append((self.link.practice, 0.2))
         if isinstance(self.link, RosLink):
-            works.append((self.check_reply, 0.2))
+            works += [(self.check_reply, 0.2), (self.check_task, 0.5)]
         for work, every in works:
             threading.Thread(target=self.repeat, args=(work, every), daemon=True).start()
 
@@ -127,8 +129,14 @@ class Desk:
 
     def answer(self, how, heard, action, tool, count):
         text = understood(action, tool)
-        if not count and action != "stop":
+        ready = self.link.ready(action) if count else False
+        if count and ready is False and action != "stop":     # 이미 보냈으므로 움직이지 않는다고 잘라 말하지 않는다
+            count = 0
+            text += " 그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요."
+        elif not count and action != "stop":
             text += " 그런데 받을 작업 노드가 꺼져 있어 로봇은 움직이지 않아요."
+        elif ready is None:
+            text += " 받을 작업 노드가 켜져 있는지는 이 화면에서 알 수 없어요."
         self.turn(how, heard, "command" if count or action == "stop" else "error", text, action, tool)
         self.say("info", f"{how}: {heard} -> {action} {tool}".rstrip())
 
@@ -158,6 +166,22 @@ class Desk:
             _, before, action, tool = pending.popleft()
             if before is self.link.reply:
                 self.turn("작업", "", "error", "작업 노드가 받지 않았어요. 담당자를 불러 주세요.", action, tool)
+
+    def task_news(self, kind, words, before, seconds):
+        """공구 작업의 단계를 기록에 남긴다. 중단과 거절은 10초 뒤 화면에서 사라지기 때문이다."""
+        if kind == "대기":
+            return
+        took = f" (앞 단계 '{before}' {seconds:.0f}초)" if before and before != "대기" else ""
+        self.say({"잠김": "error", "중단": "warn", "거절": "warn"}.get(kind, "info"), f"공구 작업 {kind}: {words}{took}")
+        if kind in ("잠김", "중단", "거절"):
+            self.failed = {"time": time.strftime("%H:%M:%S"), "kind": kind, "text": words}
+        elif kind == "완료":
+            self.failed = None
+
+    def check_task(self):
+        last = self.link.dropped()
+        if last:
+            self.say("warn", f"공구 작업 상태가 끊겼습니다. 마지막은 '{last[0]}: {last[1]}'")
 
     def others(self, action, tool):
         if action in ("stop", "cancel"):
@@ -224,11 +248,13 @@ class Desk:
 
     def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
-                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "health": self.health()}
+                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "health": self.health(),
+                "task_for": self.link.step_age(), "failed": self.failed}
 
     def health(self):
-        shelf = self.shelf.now
-        rows = [{"name": "DB", "why": "걸이판과 공구 기록", "ok": shelf["ok"], "note": shelf.get("note", ""), "fix": "로봇 PC와 랜선이 이어졌는지, .env의 주소가 맞는지 보세요"}]
+        shelf, late = self.shelf.now, time.monotonic() - self.shelf.read_at > 12
+        rows = [{"name": "DB", "why": "걸이판과 공구 기록", "ok": shelf["ok"] and not late,
+                 "note": shelf.get("note", "") or ("DB 응답이 늦어 걸이판 기록이 옛것일 수 있어요" if late else ""), "fix": "로봇 PC와 랜선이 이어졌는지, .env의 주소가 맞는지 보세요"}]
         if self.mode in ("real", "virtual"):
             rows.append({"name": "로봇", "why": "관절각과 상태를 읽어요", "ok": self.now is not None, "fix": "로봇 PC에서 roboton을 켜세요"})
         return rows + self.link.health()
@@ -262,6 +288,9 @@ class Desk:
         if not count:
             self.say("warn", f"{text} (받을 작업 노드가 없음)")
             raise Refused("명령을 받을 작업 노드가 꺼져 있습니다. 관리자에게 알려 주세요.")
+        if self.link.ready(action) is False:
+            self.say("warn", f"{text} (작업 노드의 상태가 오지 않음)")
+            raise Refused("명령은 보냈지만 작업 노드의 상태가 오지 않습니다. 꺼져 있으면 움직이지 않습니다.")
         self.say("info", text)
 
     def stop(self, who):
@@ -383,6 +412,8 @@ def static_dir():
 def edit(shelf, message):
     """화면에서 온 값의 종류만 검사한다. 자리 규칙은 걸이판에서 확인한다."""
     kind = message["type"]
+    if "mark" in message:
+        shelf.same(message["mark"])
     if kind in ("empty", "number"):
         hook = message["hook"]
         if not isinstance(hook, str):
@@ -464,9 +495,15 @@ def make_app(desk):
         async def push():
             turn = 0
             while True:                                      # 마이크 소리 막대는 0.1초마다, 나머지는 every번마다
-                if turn % every == 0:
-                    await send({"type": "state", **state()})
-                await send({"type": "voice", **desk.voice.fast(), **desk.force()})
+                news = []
+                try:
+                    if turn % every == 0:
+                        news.append({"type": "state", **state()})
+                    news.append({"type": "voice", **desk.voice.fast(), **desk.force()})
+                except Exception as error:                   # 하나를 못 만들어도 화면이 소리 없이 멈추면 안 된다
+                    log.error(f"화면에 보낼 상태를 만들지 못했습니다: {error!r}", throttle_duration_sec=5.0)
+                for data in news:
+                    await send(data)
                 turn += 1
                 await asyncio.sleep(0.1)
 
@@ -544,6 +581,10 @@ def make_app(desk):
                 edit(desk.shelf, message)
             elif kind == "mute":
                 desk.voice.mute(message["on"])
+            elif kind == "wake":
+                if not isinstance(message["on"], bool):
+                    raise ValueError
+                desk.voice.listen_for_wake(message["on"])
             else:
                 raise ValueError
         await talk(socket, state, handle, 4)

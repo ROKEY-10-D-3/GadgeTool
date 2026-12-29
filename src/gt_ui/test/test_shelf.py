@@ -545,3 +545,15 @@ def test_자리_없는_공구는_물은_빈_후크에_검(desk):
     hear(desk, "정리해")
     s.places.ready = lambda tool: [1]
     assert hear(desk, "응")[1][0] == "command" and s.places.homes == {"wrench": spot} and desk.sent == [("return", "wrench")]
+
+
+def test_그사이_기록이_바뀌었으면_고치지_않음(desk):
+    from gt_ui.server import edit
+    desk.shelf.look()
+    seen = desk.shelf.now["mark"]
+    desk.shelf.places.hangs["wrench"] = [B]              # 다른 노트북이 고쳤다
+    with pytest.raises(PlaceError, match="다시 골라"):
+        edit(desk.shelf, {"type": "home", "tool": "hammer", "hooks": [A], "mark": seen})
+    assert desk.shelf.now["mark"] != seen                # 바로 새 기록을 보인다
+    edit(desk.shelf, {"type": "home", "tool": "wrench", "hooks": [B], "mark": desk.shelf.now["mark"]})
+    assert desk.shelf.places.homes["wrench"] == [B]

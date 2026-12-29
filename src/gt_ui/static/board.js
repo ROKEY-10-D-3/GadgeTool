@@ -35,7 +35,7 @@ export function board(send, write) {
   let labels = {};
   let tool = "";
   let hooks = [];                          // 고른 후크의 id
-  let drawn = "", mode = "", pending = "";
+  let drawn = "", mode = "", pending = "", swap = 0;
   const label = (name) => labels[name] || name;
   const stale = (t) => !!t && Date.now() / 1000 - t >= 600;
   const stamp = (t, who) => [when(t) || "시각 모름", who || "확인자 모름", stale(t) ? "오래된 기록" : ""].filter(Boolean).join(" · ");
@@ -220,6 +220,7 @@ export function board(send, write) {
   }
 
   function save(message) {
+    if (now.mark && !["hooks", "retry_hooks"].includes(message.type)) message = { ...message, mark: now.mark };      // 보고 있던 기록과 다르면 서버가 거절한다
     if (!pending && send(message)) { pending = message.type; draw(); }
   }
 
@@ -259,6 +260,12 @@ export function board(send, write) {
       act("취소", () => choose(""));
       return;
     }
+    if (mode === "lies") {
+      $("about").textContent += "\n책상에 있다고 기록해요." + (hung.length ? ` ${told(nos(hung))}은 비었다고 바뀌어요.` : "");
+      act("책상에 있어요", () => save({ type: "lies", tool }), "main");
+      act("취소", () => choose(""));
+      return;
+    }
     if (mode === "hung" || mode === "home") {
       const place = mode === "home";
       $("about").textContent += "\n" + (place ? "정할 자리" : "지금 걸린 곳") + "의 후크를 고르세요. 망치는 두 개예요.";
@@ -279,7 +286,7 @@ export function board(send, write) {
     act("여기 걸려 있어요", () => choose("hung"), "main");
     if (mine.length && !hung.length && mine.every((id) => byId(id)?.tools.length === 0))
       act(`정한 자리(${told(nos(mine))})에 걸려 있어요`, () => save({ type: "hung", tool, hooks: mine }));
-    act("책상에 있어요", () => save({ type: "lies", tool }));
+    act("책상에 있어요", () => choose("lies"));
     act("어디 있는지 몰라요", () => choose("gone"));
     act("자리 정하기", () => choose("home"));
     if (mine.length) act("자리 지우기", () => choose("clear"));
@@ -316,7 +323,10 @@ export function board(send, write) {
         $("about").textContent += `\n${hook.no}번만 비었다고 기록해요. 정한 자리는 남아요.`;
         act(`${hook.no}번 비어 있음 확인`, () => save({ type: "empty", hook: hook.id }), "erase");
       } else if (mode === "number") {
-        for (const other of now.hooks) if (other !== hook) act(`${other.no}번과 번호 바꾸기`, () => save({ type: "number", hook: hook.id, no: other.no }));
+        for (const other of now.hooks) if (other !== hook) act(`${other.no}번과 번호 바꾸기`, () => { swap = other.no; choose("swap"); });
+      } else if (mode === "swap") {
+        $("about").textContent += `\n${hook.no}번과 ${swap}번의 번호를 맞바꿔요. 실제 판에 붙인 번호와 말로 부르는 번호도 같아야 해요.`;
+        act(`${hook.no}번 ↔ ${swap}번 바꾸기`, () => save({ type: "number", hook: hook.id, no: swap }), "main");
       } else if (mode === "pick") {
         $("about").textContent += "\n아래에서 공구를 고르세요.";
       } else {
@@ -412,7 +422,7 @@ export function board(send, write) {
       local = here; robot = how;
       if (!local) draft = null;
       if (now.retry && shelf.ok) $("hook-note").textContent = "후크 파일과 DB를 다시 맞췄어요. " + warning();
-      if (["gone", "clear", "empty"].includes(mode) && JSON.stringify(now) !== JSON.stringify(shelf)) mode = "";
+      if (["gone", "clear", "empty", "lies", "swap"].includes(mode) && JSON.stringify(now) !== JSON.stringify(shelf)) mode = "";
       now = shelf;
       hooks = now.ok ? hooks.filter(byId) : [];
       draw();

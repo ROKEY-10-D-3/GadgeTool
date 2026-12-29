@@ -26,12 +26,26 @@ def understood(action, tool):
             "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
 
 
+class WakeGate:
+    """시동어를 화면에서 끄고 켠다. 꺼도 점수는 계속 재서 그래프로 얼마나 헛반응하는지 볼 수 있다."""
+
+    def __init__(self, wake, keys):
+        self.wake, self.keys = wake, keys
+
+    def __getattr__(self, name):
+        return getattr(self.wake, name)
+
+    def feed(self, frame, loud):
+        heard = self.wake.feed(frame, loud)
+        return heard if self.keys.wake else None
+
+
 class Keys:
     """화면의 글과 말하기 버튼을 ListenNode에 전한다."""
 
     def __init__(self):
         self.generation, self.publishing = object(), threading.RLock()
-        self.inputs, self.muted = queue.Queue(), False
+        self.inputs, self.muted, self.wake = queue.Queue(), False, True
 
     def press(self, text="", request=None):
         self.inputs.put((request or self.generation, text))
@@ -45,6 +59,7 @@ class Keys:
 
 
 SILENT = "마이크에서 소리가 전혀 들어오지 않습니다. 노트북의 소리 설정을 확인하세요. 글로는 쓸 수 있습니다."
+STUCK = "마이크에서 소리가 더 오지 않습니다. 마이크 연결을 확인하고 화면을 다시 켜세요. 글로는 쓸 수 있습니다."
 
 
 class Voice:
@@ -55,6 +70,7 @@ class Voice:
         self.keys.stop = lambda text: self.special("말", text)
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, None, deque(maxlen=38)       # 점수는 최근 3초
+        self.level_at = self.score_at = 0.0                  # 마지막으로 값을 받은 시각. 오래된 값을 지금 값처럼 보이지 않는다
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
         self.node = None
@@ -77,7 +93,9 @@ class Voice:
                 from gt_voice.listen_node import ListenNode as make
             node = make(button=self.keys, on_event=self.event)
             node.check_front = self.desk.shelf.places is not None
-            self.node = node
+            if getattr(node, "_wake", None) is not None:
+                node._wake = WakeGate(node._wake, self.keys)
+            self.node, self.level_at = node, time.monotonic()
             self.mic = True
             node.run()
         except Exception as error:                           # 마이크 없이도 화면은 써야 한다
@@ -85,7 +103,7 @@ class Voice:
                 log.error(f"듣기를 켜지 못했거나 중단했습니다: {error!r}")
                 self.note = "마이크를 켜지 못했습니다. 글로 써 주세요."
         finally:
-            self.state, self.mic, self.level = "off", False, 0.0
+            self.state, self.mic, self.level, self.threshold = "off", False, 0.0, None
             self.node = None
             if node:
                 node.destroy_node()
@@ -106,16 +124,20 @@ class Voice:
         """ListenNode가 알려 주는 일. 뜻은 gt_voice/voice_ui.py와 같다. 여기서 처리한 말이면 True를 돌려줘 다시 해석하지 않게 한다."""
         if kind in ("waiting", "listening", "transcribing"):
             if kind == "waiting":
-                self.phrase = value
+                self.phrase, self.level_at = value, time.monotonic()
+            elif kind == "listening" and self.keys.wake and self.scores and self.need is not None and self.scores[-1] >= self.need \
+                    and time.monotonic() - self.score_at < 1.0:
+                self.desk.say("info", f"시동어에 반응해 듣기 시작 (점수 {self.scores[-1]:.2f}, 기준 {self.need:.2f})")
             self.state = kind
         elif kind == "no_mic":
             self.mic, self.note = False, "마이크를 찾지 못했습니다. 글로 써 주세요."
         elif kind == "level":
             self.level, self.threshold = value
+            self.level_at = time.monotonic()
             self.hush(time.monotonic())
         elif kind == "score":
             self.scores.append(value[0])
-            self.need = value[1]
+            self.need, self.score_at = value[1], time.monotonic()
         elif kind == "text":
             advisor = self.advisor
             typed = self.typed
@@ -246,11 +268,20 @@ class Voice:
         self.keys.muted = bool(on)
         self.scores.clear()
 
+    def listen_for_wake(self, on):
+        """꺼도 바로 말하기 버튼으로는 듣는다."""
+        self.keys.wake = bool(on)
+        self.desk.say("info", "시동어를 켰습니다." if on else "시동어를 껐습니다. 바로 말하기를 누를 때만 듣습니다.")
+
     # 화면에 보낼 것 -------------------------------------------------------------
     def fast(self):
-        return {"ear": self.state, "level": round(self.level / max(self.threshold or 1.0, 1.0), 3), "mic": self.mic,
-                "muted": self.keys.muted, "phrase": self.phrase, "note": self.note,
-                "score": round(max(self.scores), 2) if self.scores else None, "need": self.need,
-                # 그래프에 그릴 값. 아직 소리를 받지 않았으면 None
-                "loud": None if self.threshold is None else round(float(self.level), 1), "threshold": self.threshold and round(float(self.threshold), 1),
-                "score_now": round(self.scores[-1], 3) if self.scores else None}
+        now, scores = time.monotonic(), list(self.scores)
+        fresh = self.threshold is not None and now - self.level_at < 0.6 and self.state != "transcribing"      # 옮기는 동안은 마이크가 쉰다
+        scored = scores and now - self.score_at
+        stuck = self.mic and not self.note and self.state in ("waiting", "listening") and now - self.level_at > 4.0
+        return {"ear": self.state, "level": round(self.level / max(self.threshold or 1.0, 1.0), 3) if fresh else 0.0, "mic": self.mic,
+                "muted": self.keys.muted, "phrase": self.phrase, "note": STUCK if stuck else self.note, "wake": self.keys.wake,
+                "score": round(max(scores), 2) if scores and scored < 3.0 else None, "need": self.need,
+                # 그래프에 그릴 값. 지금 들어오는 소리가 없으면 None
+                "loud": round(float(self.level), 1) if fresh else None, "threshold": round(float(self.threshold), 1) if fresh else None,
+                "score_now": round(scores[-1], 3) if scores and scored < 1.0 else None}
