@@ -395,7 +395,7 @@ def test_board_messages(graph, monkeypatch):
     monkeypatch.setattr(asyncio, "to_thread", directly)
     desk = Mock()
     desk.user.return_value = {"turns": [], "shelf": {"ok": True}}
-    desk.voice.fast.return_value = {}
+    desk.voice.fast.return_value, desk.force.return_value, desk.link.watchers = {}, {}, 0
     desk.shelf.edit_hooks.return_value = ""
     desk.shelf.empty.side_effect = PlaceError("두 후크에 걸려 있어요.")
     app = make_app(desk)

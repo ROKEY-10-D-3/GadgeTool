@@ -1,12 +1,15 @@
 // 개발 화면. 무엇이 꺼져 있는지, 로봇이 무엇을 하는지, 걸이판 기록이 어떤지만 보여 준다.
 import { $, camera, connect, ear_text, notice } from "./common.js";
 import { PITCH, at, figure } from "./board.js";
+import { force, microphone } from "./graph.js";
 import { overlay } from "./seen.js";
 
 const MODES = { fake: "연습용 · 로봇 연결 안 함", virtual: "가상 로봇", remote: "유선으로 로봇 PC를 보는 모드", real: "로봇 PC에서 실행" };
 const show = camera($("image"), $("empty")), mark = overlay($("image"));
 const { tools, code } = await (await fetch("/setup")).json();
 $("code").textContent = code;
+const hear = microphone($("mic"), $("mic-note")), push = force($("push"), $("push-now"), $("push-note"));
+let mode = "";
 let drawn = "", rows = "", mic = null, health = [];
 
 const make = (tag, text = "", look = "") => Object.assign(document.createElement(tag), { textContent: text, className: look });
@@ -62,7 +65,8 @@ function add(item) {
 
 const send = connect("/ws/user", {
   state(now) {
-    $("mode").textContent = MODES[now.mode];
+    mode = now.mode;
+    $("mode").textContent = MODES[mode];
     $("admin").hidden = now.mode === "remote" || !now.local;
     health = now.health; links();
     $("now").dataset.kind = now.task_kind;
@@ -77,6 +81,7 @@ const send = connect("/ws/user", {
     if (fresh.length && low) log.scrollTop = log.scrollHeight;
   },
   voice(now) {
+    hear(now); push(now, mode);
     const [title, hint] = ear_text(now), ok = now.mic && !now.muted;
     mic = { name: "마이크", ok, why: title, note: hint || title };
     links();

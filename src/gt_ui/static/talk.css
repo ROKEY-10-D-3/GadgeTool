@@ -84,8 +84,8 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .acts button { min-height: 48px; border-radius: 8px; background: #fff; border: 2px solid var(--line); font-weight: 700; padding: 4px 12px; }
 .acts .main { background: var(--signal); border-color: var(--signal); }
 .places { list-style: none; margin: 0; padding: 0; } .places li + li { border-top: 1px solid var(--line); }
-.places button { width: 100%; min-height: 48px; display: flex; justify-content: space-between; align-items: center; background: none; font-weight: 700; padding: 0 4px; }
-.places span { font-weight: 600; color: var(--soft); }
+.places button { width: 100%; min-height: 48px; display: flex; justify-content: space-between; align-items: center; background: none; gap: 12px; font-weight: 700; padding: 4px; white-space: nowrap; }
+.places span { font-weight: 600; color: var(--soft); white-space: normal; text-align: right; }
 .rack-picture { display: flex; flex-direction: column; min-height: 0; }
 .rack-picture #front { flex: 1; }
 #layers { white-space: pre-line; text-align: center; font-weight: 700; background: var(--plate); max-height: 30%; overflow: auto; }

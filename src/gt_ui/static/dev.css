@@ -18,12 +18,14 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 #health p { color: var(--soft); font-size: 14px; }
 #health code { display: block; margin-top: 6px; padding: 6px 8px; background: #f1f4f2; border-radius: 5px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }
 
+.views.graphs { flex: 0 0 clamp(190px, 27vh, 250px); } .graphs h2 { margin-bottom: 2px; } #push-note, #mic-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+
 #now { background: #fff; border-radius: 8px; padding: 12px 18px; }
 #now small { color: var(--soft); }
 #task { font-size: 24px; font-weight: 700; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 22vh; overflow: auto; }
 #now[data-kind="확인 대기"] { background: var(--signal); } #now[data-kind="잠김"] { background: var(--stop); color: #fff; }
 #now[data-kind="확인 대기"] small, #now[data-kind="잠김"] small { color: inherit; }
-.views { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.views { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #rack { flex: 1; min-height: 0; width: 100%; }
 #rack-note, #hung { margin-top: 8px; color: var(--soft); white-space: pre-line; }
 #hung { color: var(--ink); font-weight: 600; }

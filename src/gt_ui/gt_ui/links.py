@@ -26,6 +26,7 @@ class Link:
         self.task, self.other = "", lambda action, tool: None      # other: 다른 노드가 보낸 명령을 들었을 때
         self.jpeg, self.count, self.viewers, self.seen = None, 0, 0, 0.0
 
+        self.watchers, self.push = 0, (0, 0.0, None)         # 화면을 보는 수, 외력(번호, 받은 시각, [X, Y, Z])
         self.lookers, self.scans = 0, {}                     # 3D 화면을 보는 수, {이름: (받은 시각, 자료)}
         self.found = (0.0, None)                             # 인식한 공구: (받은 시각, 자료)
 
@@ -62,6 +63,11 @@ class Link:
         when, data = self.found
         age = time.monotonic() - when
         return {**data, "age": round(age, 2)} if data and age < seen.GONE else None
+
+    def force(self):
+        """랜으로 받은 외력 (번호, 값). 1초 동안 오지 않으면 값이 None"""
+        number, when, values = self.push
+        return number, values if time.monotonic() - when < 1.0 else None
 
     def camera_ok(self):
         return time.monotonic() - self.seen < 2.0
@@ -142,7 +148,7 @@ class RosLink(Link):
         self.tasks = {}
         self.pending, self.reply = deque(), object()       # 발행 전과 같은 표시면 아직 답이 없다
         self.offset, self.first_stamp = None, 0
-        self.mine, self.scan_subs = deque(maxlen=10), []
+        self.mine, self.scan_subs, self.push_sub = deque(maxlen=10), [], None
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
         node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
         node.create_subscription(String, "task_state", self.state, 10)
@@ -150,6 +156,8 @@ class RosLink(Link):
         node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), self.newest)
         node.create_timer(0.5, self.camera)
         node.create_timer(0.5, self.space)
+        if lan:                                              # real은 로봇에서 직접 읽는다
+            node.create_timer(0.5, self.watch_force)
 
     def hear(self, message):
         """내가 보낸 명령도 되돌아온다. 그것을 뺀 나머지만 알린다."""
@@ -264,6 +272,20 @@ class RosLink(Link):
                 self.program_sub, self.program_until = None, 0.0
             self.node.destroy_subscription(self.sub)
             self.sub, self.count = None, 0                   # 다시 열 때 지난 화면을 먼저 보내지 않는다
+
+    def watch_force(self):
+        """화면을 볼 때만 받는다. lan_bridge는 받는 쪽이 없으면 로봇에 묻지 않는다."""
+        if self.watchers and self.push_sub is None:
+            from geometry_msgs.msg import Vector3Stamped
+            self.push_sub = self.node.create_subscription(Vector3Stamped, "tool_force", self.take_force, self.newest)
+        elif not self.watchers and self.push_sub is not None:
+            self.node.destroy_subscription(self.push_sub)
+            self.push_sub = None
+
+    def take_force(self, message):
+        values = [message.vector.x, message.vector.y, message.vector.z]
+        if all(map(math.isfinite, values)):
+            self.push = (self.push[0] + 1, time.monotonic(), [round(v, 2) for v in values])
 
     def space(self):
         """3D 화면을 볼 때만 받는다. cloud_share는 받는 쪽이 없으면 계산도 하지 않는다."""

@@ -54,7 +54,7 @@ class Voice:
         self.keys.receipts = None
         self.keys.stop = lambda text: self.special("말", text)
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
-        self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
+        self.level, self.threshold, self.scores = 0.0, None, deque(maxlen=38)       # 점수는 최근 3초
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
         self.node = None
@@ -248,6 +248,9 @@ class Voice:
 
     # 화면에 보낼 것 -------------------------------------------------------------
     def fast(self):
-        return {"ear": self.state, "level": round(self.level / max(self.threshold, 1.0), 3), "mic": self.mic,
+        return {"ear": self.state, "level": round(self.level / max(self.threshold or 1.0, 1.0), 3), "mic": self.mic,
                 "muted": self.keys.muted, "phrase": self.phrase, "note": self.note,
-                "score": round(max(self.scores), 2) if self.scores else None, "need": self.need}
+                "score": round(max(self.scores), 2) if self.scores else None, "need": self.need,
+                # 그래프에 그릴 값. 아직 소리를 받지 않았으면 None
+                "loud": None if self.threshold is None else round(float(self.level), 1), "threshold": self.threshold and round(float(self.threshold), 1),
+                "score_now": round(self.scores[-1], 3) if self.scores else None}

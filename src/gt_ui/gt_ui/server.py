@@ -75,7 +75,7 @@ class Desk:
         self.events, self.number = deque(maxlen=200), 0
         self.pendant = Pendant(robot, points, table, self.say)
         self.points, self.table = points, table
-        self.now, self.slow, self.width, self.fails = None, {}, None, 0
+        self.now, self.slow, self.width, self.fails, self.push = None, {}, None, 0, (0, None)
         self.admins, self.gripping, self.closing = 0, False, threading.Event()
         self.turns, self.voice = deque(maxlen=60), Voice(self)
         self.shelf = Shelf(ShelfDesk(self), places)
@@ -97,7 +97,7 @@ class Desk:
 
     # 뒤에서 도는 일 ------------------------------------------------------------
     def run(self):
-        works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_width, 2.0), (self.shelf.look, 1.0)]
+        works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_push, 0.2), (self.read_width, 2.0), (self.shelf.look, 1.0)]
         if isinstance(self.link, FakeLink):
             works.append((self.link.practice, 0.2))
         if isinstance(self.link, RosLink):
@@ -183,6 +183,22 @@ class Desk:
                 self.slow = self.robot.slow()
             except EXPECTED:
                 pass                                         # 끊긴 것은 read가 알린다
+
+    def read_push(self):
+        """그래프에 그릴 외력 (번호, 값). 화면을 보는 동안만 읽는다. 원격이면 lan_bridge가 읽어 보낸다."""
+        if self.robot is None:
+            return
+        values = None
+        if self.now and self.link.watchers:
+            try:
+                values = [round(v, 2) for v in self.robot.push()]
+            except EXPECTED:
+                pass
+        self.push = (self.push[0] + 1, values)
+
+    def force(self):
+        number, values = self.link.force() if self.robot is None else self.push
+        return {"push": values, "push_no": number}
 
     def read_width(self):
         if self.robot and self.admins and not self.gripping:
@@ -450,7 +466,7 @@ def make_app(desk):
             while True:                                      # 마이크 소리 막대는 0.1초마다, 나머지는 every번마다
                 if turn % every == 0:
                     await send({"type": "state", **state()})
-                await send({"type": "voice", **desk.voice.fast()})
+                await send({"type": "voice", **desk.voice.fast(), **desk.force()})
                 turn += 1
                 await asyncio.sleep(0.1)
 
@@ -469,6 +485,7 @@ def make_app(desk):
             except (TypeError, ValueError, KeyError):
                 await send({"type": "refused", "of": message.get("type"), "text": "잘못된 명령입니다."})
 
+        desk.link.watchers += 1
         pushing, jobs = asyncio.create_task(push()), set()
         try:
             while True:
@@ -490,6 +507,7 @@ def make_app(desk):
         except (WebSocketDisconnect, ValueError, AttributeError, RuntimeError):
             pass
         finally:
+            desk.link.watchers -= 1
             pushing.cancel()
 
     @app.websocket("/ws/user")
