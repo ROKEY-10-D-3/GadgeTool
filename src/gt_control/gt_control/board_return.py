@@ -63,10 +63,10 @@ class Return(Pick):
         log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
 
     def aim(self, dep, q):
-        """카메라가 위로 가게 걸 수 있는 팔 자세부터 찾고, 없으면 아래로 가는 것을 찾는다."""
+        """6번 관절이 덜 도는, 카메라가 아래로 가는 팔 자세부터 찾고, 없으면 위로 가는 것을 찾는다."""
         self.reached = False
         self.regions = self.yolo()
-        for self.lean, self.camera_up in [(a, up) for a in hang.leans(self.tool, self.hooks) for up in (True, False)]:
+        for self.lean, self.camera_up in [(a, up) for a in hang.leans(self.tool, self.hooks) for up in (False, True)]:
             self.steps = None
             try:
                 super().aim(dep, q)

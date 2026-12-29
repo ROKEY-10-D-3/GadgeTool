@@ -267,8 +267,9 @@ class Take(Return):
     def check(self):
         self.moves = None
         for spot in self.spots:
+            # 카메라를 아래로 두면 6번 관절이 약 180도 덜 돈다. 안 될 때만 위로 둔다.
             # 낮은 후크는 홈포즈와 같은 손목이면 팔뚝이 책상에 닿는다. 그때만 후크 쪽에서 손목을 뒤집는다
-            for self.wrist, self.camera_up in ((1, True), (1, False), (-1, True), (-1, False)):
+            for self.wrist, self.camera_up in ((1, False), (1, True), (-1, False), (-1, True)):
                 try:
                     self.moves = self.plan(spot)
                 except Stop as e:

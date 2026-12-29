@@ -23,7 +23,8 @@ def test_걸린_자리부터_책상까지(name, hooks, hung):
     t = bt.Take(CFG)
     t.setup(name, hooks, SCENE, hung)
     moves = t.check()
-    assert t.camera_up and t.spot == bt.SPOT
+    assert not t.camera_up and t.spot == bt.SPOT
+    assert np.abs(np.diff(np.vstack([m.path for m in moves])[:, 5])).sum() < 90      # 카메라를 위로 두면 360도 넘게 돈다
     assert np.allclose(moves[0].path[0], HOME) and np.allclose(moves[-1].path[-1], HOME)
     for a, b in zip(moves, moves[1:]):
         assert np.allclose(a.path[-1], b.path[0])
