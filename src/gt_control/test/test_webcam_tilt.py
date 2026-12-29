@@ -167,7 +167,7 @@ def test_웹캠을_본_뒤_멈춰도_기록하고_멈춘_까닭은_그대로_알
 def test_웹캠을_쓸_때는_보는_자리에서_도는_원도_비어_있어야_함(tmp_path):
     f = SideSim(0, 0.04, answers=("", "", "q"))
     f.side_eye = FakeSide(f, 0.0)
-    f.world.append(box((520, 110, TABLE + 70), (30, 30, 140)))      # 보는 자리 후보들 옆의 높은 물건
+    f.world += [box((300, -80, TABLE + 70), (30, 30, 140)), box((300, 200, TABLE + 70), (30, 30, 140))]   # 보는 자리 후보들(홈 자리와 그 옆) 곁의 높은 물건
     f.run(1)
     assert f.log == [] and "물건" in f.no_turn
 

@@ -76,3 +76,17 @@ def test_걸기_값은_거는_점에서_무게중심까지의_거리():
                      grip_from="hole_center", found_by="color")
     assert rh.hang_entry("head", 22.0, from_head=73.0)["grip"] == 73.0
     assert rh.hang_entry(None, 22.0)["grip"] is None
+
+
+def test_깊이로_보아_공구_면이면_컬러로_찾은_구멍에서_뺌():
+    """턱 끝의 반짝임처럼 책상 색으로 보여도, 깊이로 보아 그 자리가 공구 윗면이면 구멍이 아니다(2026-12-29 실기)."""
+    K = np.array([[600.0, 0, 320], [0, 600.0, 240], [0, 0, 1]])
+    T = np.eye(4)
+    T[:3, :3] = np.diag([1.0, -1.0, -1.0])                  # 아래를 보는 카메라
+    T[2, 3] = 340.0                                          # 책상(0) 위 340mm
+    box = np.array([[300, 220], [340, 220], [340, 260], [300, 260]])
+    hole = rh.Hole(0.0, 0.0, 10.0, 10.0, 80.0, "color", box)
+    for depth, kept in ((340, "color+depth"), (337, "color+depth"), (330, None), (0, "color")):   # 바닥, 둘레 쇠와 섞인 바닥, 공구 윗면(10mm), 깊이 없음
+        dep = np.full((480, 640), depth, np.uint16)
+        (h, _), = rh.through_depth([hole], dep, K, T, 0.0, 10.0)
+        assert (h.by if h else None) == kept

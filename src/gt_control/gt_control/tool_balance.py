@@ -62,6 +62,10 @@ INWARD = 0.025                # Nm. 맨 끝에서 잰 모멘트가 이만큼 안
 SLACK = 15.0                  # 정한 자리에서 이만큼(mm) 안의 폭이 고른 곳을 잡는다
 HOP = 15.0                    # 놓친 곳에서 이만큼(mm)은 떨어져 잡는다
 FAR = 70.0                    # 놓친 곳을 건너뛸 때도 이미 잰 곳에서 이보다(mm) 멀리 가지 않는다
+CLOSE = 320.0                 # 구멍을 볼 때 카메라에서 공구 윗면까지(mm). 깊이는 28cm보다 가까우면 비어 나온다. 처음 사진(약 54cm)의 1.7배로 크게 보인다
+ONE_SHOT = 190.0              # 이보다 짧은 공구는 가운데 위에서 한 장, 길면 양 끝 위에서 한 장씩 찍는다
+WIDEN = 12.0                  # 가까이 찍은 사진에서 구멍을 찾을 윤곽을 이만큼(mm) 넓힌다. 깊이 윤곽은 끝이 20mm쯤 덜 잡혔다(17:53 실기)
+BY = {"color": "컬러", "depth": "깊이", "color+depth": "컬러와 깊이"}
 SHOTS = 3                     # 윤곽을 찾는 횟수. 합쳐서 빠진 곳을 메운다
 YES = ("y", "yes", "ㅛ")
 TRIES = 7                     # 놓친 것까지 합쳐 잡아 보는 횟수의 끝
@@ -263,6 +267,7 @@ class Balance(Tilt):
 
     def begin(self):
         self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []
+        self.dropped = False
         self.calls, self.grounded, self.settled = {}, [], None
         self.match, self.end_now = None, False               # 등록된 공구인지(tool_known.Match). 무게로 확인하면 지운다
         self.registering, self.kind, self.kind_conf, self.ended_ok = False, "", 0.0, False
@@ -454,7 +459,9 @@ class Balance(Tilt):
         if self.axis is not None:
             far = np.linalg.norm(np.subtract(f.middle, self.middle))
             turned = abs((f.grasp.handle_deg - self.axis + 180) % 360 - 180)
-            if far > STRAY[0] or turned > STRAY[1]:
+            if (far > STRAY[0] or turned > STRAY[1]) and self.dropped and turned < 80:
+                log.info(f"놓친 뒤라 공구가 옮겨진 것({far:.0f}mm, {turned:.0f}도)을 그대로 받아들입니다. 화살표 쪽은 앞과 같게 봅니다.")
+            elif far > STRAY[0] or turned > STRAY[1]:
                 self.path = None
                 raise Stop(f"공구가 앞에 잡은 뒤로 많이 옮겨졌습니다({far:.0f}mm, {turned:.0f}도). 있던 자리와 방향으로 되돌리거나, 끝내고 처음부터 하세요.")
         log.info(f"{len(self.moments) + len(self.lost) + 1}번째 잡기: 가운데에서 화살표 쪽으로 {self.offset():+.0f}mm")
@@ -470,7 +477,11 @@ class Balance(Tilt):
             if not self.recognize():
                 self.done = True
                 return False, "등록하지 않기로 해 잡지 않음"
+            if self.registering:
+                self.hole_shot["close"] = self.close_shots()
+                self.hole_shot["holes"] = self.close_holes()        # 잡기 전에 구멍부터 찾아 알린다
         self.axis, self.middle, self.verdict, at = g.handle_deg, self.found.middle, None, self.offset()
+        self.dropped = False
         self.heads.append(g.head)
         self.sizes.append((g.length, self.moved_by))
         _, why = super().once()
@@ -479,6 +490,7 @@ class Balance(Tilt):
             self.lost.append((at, v.why if v else why))
             if v is None:
                 self.fell.append(at)
+                self.dropped = True                          # 놓친 공구는 떨어지며 옮겨진다. 다음에 다시 찾을 때 그 자리를 받아들인다(2026-12-29 17:28 실기)
             if not self.moments:
                 self.goal = self.next_blind()
                 self.done = self.goal is None
@@ -625,24 +637,109 @@ class Balance(Tilt):
                                length_mm=max(self.sizes)[0], record=folder, holes=self.holes(base, folder)))
 
     def holes(self, base, folder):
-        """처음 잡기 전 사진에서 찾은 구멍들 [(Hole, 가운데에서 화살표 쪽 mm)]. 위치는 finish처럼 base를 뺀다. 그린 사진을 folder에 남긴다"""
+        """처음 잡기 전 사진에서 찾은 구멍들 [(Hole, 가운데에서 화살표 쪽 mm)]. 위치는 finish처럼 base를 뺀다. 그린 사진을 folder에 남긴다.
+        가까이 찍은 사진(close_shots)이 있으면 그것에서 먼저 찾고, 컬러로 찾은 것은 깊이로도 책상이 보이는지 확인한다."""
         shot = self.hole_shot
         if not shot:
             return []
         f = shot["found"]
-        try:
-            got = register_hole.find_holes(shot["bgr"], shot["dep"], f.outline, self.K, shot["T"], self.table, f.floor + f.top)
-        except (cv2.error, ValueError) as e:
-            log.warning(f"구멍을 찾다 멈췄습니다: {e}")
-            return []
-        if shot["bgr"] is not None:
-            cv2.imwrite(str(folder / "hole.png"), register_hole.draw(shot["bgr"], got, f.outline))
+        got, drawn = shot.get("holes") or ([], [])
+        for name, img in drawn:
+            cv2.imwrite(str(folder / name), img)
+        if not got and not shot.get("close"):                 # 가까이 찍지 못했을 때만 처음 사진에서 찾는다(턱 끝 반짝임을 구멍으로 잡았다)
+            try:
+                got = register_hole.find_holes(shot["bgr"], shot["dep"], f.outline, self.K, shot["T"], self.table, f.floor + f.top)
+            except (cv2.error, ValueError) as e:
+                log.warning(f"구멍을 찾다 멈췄습니다: {e}")
+                return []
+            if shot["bgr"] is not None:
+                cv2.imwrite(str(folder / "hole.png"), register_hole.draw(shot["bgr"], got, f.outline))
         out = [(h, register_hole.along((h.x, h.y), f.middle, f.grasp.handle_deg) - base) for h in got]
         for h, at in out:
-            log.info(f"구멍: 폭 {h.width:.1f} x {h.length:.1f}mm, 가운데에서 화살표 쪽 {at:+.0f}mm ({'컬러' if h.by == 'color' else '깊이'}로 찾음)")
+            log.info(f"구멍: 폭 {h.width:.1f} x {h.length:.1f}mm, 가운데에서 화살표 쪽 {at:+.0f}mm ({BY.get(h.by, h.by)}로 찾음)")
         if not out:
-            log.info("처음 내려다본 사진에서 구멍을 찾지 못했습니다.")
+            log.info("가까이 찍은 사진에서 구멍을 찾지 못했습니다." if shot.get("close") else "처음 내려다본 사진에서 구멍을 찾지 못했습니다.")
         return out
+
+    def close_holes(self):
+        """가까이 찍은 사진들에서 구멍을 찾는다. 컬러로 찾고 깊이로 확인한다. ([Hole 넓은 차례], [(파일 이름, 그린 사진)])"""
+        shot = self.hole_shot
+        f, got, drawn = shot["found"], [], []
+        top = f.floor + f.top
+        for i, c in enumerate(shot.get("close") or []):
+            try:
+                line = self.close_outline(f, shot["T"], c["T"])
+                tight = self.close_outline(f, shot["T"], c["T"], 0.0)
+                floor = register_hole.ring_floor(c["dep"], line, self.K, c["T"], top)
+                floor = f.floor if floor is None else floor
+                found = register_hole.find_holes(c["bgr"], c["dep"], line, self.K, c["T"], floor, top, register_hole.CLOSE_DESK)
+                checked = register_hole.through_depth(found, c["dep"], self.K, c["T"], floor, top)
+            except (cv2.error, ValueError) as e:
+                log.warning(f"가까이 찍은 사진에서 구멍을 찾다 멈췄습니다: {e}")
+                continue
+            log.info(f"구멍 보기 {i + 1}: 깊이로 본 바닥 {floor - f.floor:+.1f}mm(처음 사진 대비), 공구 윗면 {top - floor:.0f}mm 위, 컬러로 찾은 곳 {len(found)}곳")
+            for h, (k, rise) in zip(found, checked):
+                said = "깊이 없음" if rise is None else f"깊이로 본 높이 {rise:+.1f}mm"
+                log.info(f"  폭 {h.width:.1f} x {h.length:.1f}mm, {said} → {'구멍' if k else '공구 면이라 뺌'}")
+            kept = [k for k, _ in checked if k]
+            img = register_hole.draw(c["bgr"], kept, tight)
+            drawn.append((f"hole_close{i + 1}.png", img))
+            if kept and not got:
+                drawn.append(("hole.png", img))
+            got += [h for h in kept if all(np.hypot(h.x - o.x, h.y - o.y) > 5 for o in got)]   # 두 장에 같은 구멍이 찍힐 수 있다
+        got = sorted(got, key=lambda h: -h.area)
+        log.info(f"가까이 찍은 사진에서 구멍 {len(got)}곳을 찾았습니다." + (" 등록할 때 사진을 보고 맞는지 묻습니다." if got else ""))
+        return got, drawn
+
+    def close_outline(self, f, far, near, widen=WIDEN):
+        """처음 사진(카메라 far)의 공구 윤곽을 WIDEN만큼 넓혀, 가까이 찍은 사진(카메라 near)의 픽셀로 옮긴다."""
+        flat = to_plane(f.outline, self.K, far, f.floor + f.top)
+        lo = flat.min(0) - WIDEN - 5
+        grid = cv2.fillPoly(np.zeros(np.int32(np.ceil(flat.max(0) - lo + WIDEN + 5))[::-1] + 1, np.uint8), [np.int32(np.round(flat - lo))], 1)
+        if widen > 0:
+            grid = cv2.dilate(grid, register_hole._disk(widen))
+        line = max(cv2.findContours(grid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0] + lo
+        return self.project(near, np.c_[line, np.full(len(line), f.floor + f.top)])
+
+    def close_shots(self):
+        """구멍을 찾으려고, 잡기 전에 손목 카메라를 공구 위 CLOSE까지 내려 한두 장 더 찍고 처음 자리로 돌아온다.
+        처음 사진은 약 54cm에서 찍어 1mm가 1.8픽셀뿐이라 몽키 손잡이 끝 고리(구멍 10mm, 둘레 쇠 3~4mm)를 못 찾았다(2026-12-29 실기).
+        팔은 공중에서만 움직이고, 갈 길에 여유가 없으면 찍지 않는다. [dict(bgr, dep, T)]"""
+        from gt_control.scene_scan import solve
+        from gt_control.space import between
+        f, start = self.found, self.robot.posj()
+        T0 = self.camera(start)
+        flat = to_plane(f.outline, self.K, T0, f.floor + f.top)
+        a = np.radians(f.grasp.handle_deg)
+        u = np.array([np.cos(a), np.sin(a)])
+        s = (flat - f.middle) @ u
+        spots = [np.array(f.middle, float)] if s.max() - s.min() < ONE_SHOT else [f.middle + u * (s.max() - 30), f.middle + u * (s.min() + 30)]
+        shots, here = [], start
+        keep = os.path.join(settings.DATA_DIR, time.strftime("holes_%m%d_%H%M%S"))   # 나중에 다시 맞춰 보려고 원본을 남긴다
+        try:
+            for i, xy in enumerate(spots):
+                C = T0.copy()
+                C[:3, 3] = np.r_[xy, f.floor + f.top] - C[:3, 2] * CLOSE
+                q = solve(C, self.X, here)
+                if q is None:
+                    log.info(f"구멍 보기 {i + 1}: 카메라를 그 자리로 옮길 수 없어 건너뜁니다.")
+                    continue
+                if not self.space.clear(between(here, q), seen_only=True):
+                    log.info(f"구멍 보기 {i + 1}: 갈 길에 여유가 없어 건너뜁니다.")
+                    continue
+                self.travel(np.array([here, q]), f"이동: 구멍을 가까이 보러 ({i + 1}/{len(spots)})")
+                here = self.robot.posj()
+                bgr, dep, q = self.look(f"구멍 보기 ({i + 1}/{len(spots)})")   # 처음 사진은 hole_shot에 남겨 두었고, 다음 잡기 전에 다시 찍는다
+                shots.append(dict(bgr=bgr, dep=dep, T=self.camera(q)))
+                os.makedirs(keep, exist_ok=True)
+                cv2.imwrite(os.path.join(keep, f"close{i + 1}.png"), bgr)
+                cv2.imwrite(os.path.join(keep, f"close{i + 1}_depth.png"), dep)
+                np.save(os.path.join(keep, f"close{i + 1}_T.npy"), self.camera(q))
+        finally:
+            if np.abs(self.robot.posj() - start).max() > 0.05:
+                self.travel(np.array([self.robot.posj(), start]), "이동: 내려다보던 자리로 돌아가기")
+        log.info(f"구멍을 찾으려고 가까이서 {len(shots)}장 찍었습니다." + (f" 원본: {keep}" if shots else ""))
+        return shots
 
     def hang(self, got, from_head):
         """걸 때 쓸 값(register_hole.hang_entry). 구멍을 찾았으면 맞는지 묻고, 없으면 거는 방법을 묻는다"""

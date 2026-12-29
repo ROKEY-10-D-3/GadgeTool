@@ -18,7 +18,10 @@ SMALL, LARGE = 4.0, 40.0   # 구멍의 좁은 쪽 폭과 긴 쪽 길이로 받�
 RIM = 1.5                  # 구멍은 윤곽에서 이만큼(mm) 넘게 안쪽에 있어야 한다. 가장자리에는 책상과 그림자가 섞인다
 AROUND = (4.0, 15.0)       # 윤곽 바깥 이 사이(mm)의 색을 책상 색으로 본다
 DESK = 22.0                # 책상 색과의 차이(Lab 거리)가 이보다 작으면 책상으로 본다
+CLOSE_DESK = 45.0          # 가까이 찍은 사진에서 쓰는 DESK. 구멍 너머 책상은 공구 그림자에 어두워 16~32였고, 둘레 쇠는 60이 넘었다(12-29 실기).
+                           # 이렇게 넓히면 은색 공구 면도 들어오지만 깊이(through_depth)로 거른다
 THROUGH = 3.0              # 깊이로 찾을 때 책상에서 이만큼(mm) 안이면 구멍 너머 책상으로 본다
+LOW_PART = 0.6             # through_depth: 구멍 너머가 공구 높이의 이 몫보다 낮으면 구멍으로 본다
 DEEP_ONLY = 10.0           # 이보다 얇은 공구는 깊이로 구멍을 찾지 않는다. 깊이 잡음에 공구 면이 책상처럼 보인다
 
 
@@ -68,7 +71,7 @@ def _holes(candidate, tool, K, T, top, mm, by):
     return sorted(out, key=lambda h: -h.area)
 
 
-def find_holes(bgr, dep, outline, K, T, table, top):
+def find_holes(bgr, dep, outline, K, T, table, top, desk_gap=DESK):
     """공구 윤곽(픽셀 Nx2) 안의 구멍들을 넓은 차례로. table은 책상 높이, top은 공구 윗면 높이(로봇 좌표 mm). 없으면 []"""
     outline = np.asarray(outline, float)
     if len(outline) < 8:
@@ -83,14 +86,59 @@ def find_holes(bgr, dep, outline, K, T, table, top):
         if ring.sum() > 50:
             lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(float)
             desk = np.median(lab[ring], 0)
-            found = _holes(np.linalg.norm(lab - desk, axis=-1) < DESK, tool, K, T, top, mm, "color")
+            found = _holes(np.linalg.norm(lab - desk, axis=-1) < desk_gap, tool, K, T, top, mm, "color")
     if not found and dep is not None and top - table >= DEEP_ONLY:
-        v, u = np.mgrid[0:shape[0], 0:shape[1]]
-        z = dep.astype(float)
-        ray = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(shape)], -1)
-        height = (ray * z[..., None]) @ T[2, :3] + T[2, 3]
-        found = _holes((z > 0) & (np.abs(height - table) < THROUGH), tool, K, T, top, mm, "depth")
+        height = height_map(dep, K, T)
+        found = _holes(np.isfinite(height) & (np.abs(height - table) < THROUGH), tool, K, T, top, mm, "depth")
     return found
+
+
+def height_map(dep, K, T):
+    """깊이 사진의 픽셀마다 로봇 좌표 높이(mm). 깊이가 없는 곳은 nan"""
+    shape = dep.shape[:2]
+    v, u = np.mgrid[0:shape[0], 0:shape[1]]
+    z = dep.astype(float)
+    ray = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(shape)], -1)
+    height = (ray * z[..., None]) @ T[2, :3] + T[2, 3]
+    height[z <= 0] = np.nan
+    return height
+
+
+def through_depth(holes, dep, K, T, floor, top):
+    """컬러로 찾은 구멍 가운데 깊이로 보아도 그 너머가 바닥에 가까운 것만 [(Hole, 깊이로 본 높이 - floor 또는 None)].
+    floor는 공구 둘레에서 깊이로 잰 바닥, top은 공구 윗면 높이(로봇 좌표 mm). 깊이가 거의 없는 구멍은 그대로 둔다.
+    공구 면의 반짝임이 책상 색으로 보여 구멍으로 잡혔다(2026-12-29 실기, 몽키 턱 끝). 그런 곳은 깊이가 공구 윗면 쪽이다.
+    구멍 너머 바닥은 둘레 쇠와 섞여 높게 나온다(지름 12mm 구멍의 가운데값이 바닥 위 6mm, 12-29 실기).
+    그래서 낮은 쪽(20%)의 높이를 보고, 공구 높이의 LOW_PART보다 낮으면 받는다. 은색 공구 면은 같은 값이 8mm 넘었다."""
+    if dep is None or not holes:
+        return [(h, None) for h in holes]
+    height, out = height_map(dep, K, T), []
+    for h in holes:
+        inside = cv2.fillPoly(np.zeros(dep.shape[:2], np.uint8), [np.int32(h.pixels)], 1).astype(bool)
+        inside &= ~cv2.dilate((~inside).astype(np.uint8), _disk(2)).astype(bool)   # 가장자리 깊이는 공구와 섞인다
+        got = height[inside]
+        got = got[np.isfinite(got)]
+        if len(got) < 0.3 * max(inside.sum(), 1) or len(got) < 5:
+            out.append((h, None))                            # 깊이로 판단할 수 없다
+            continue
+        rise = float(np.percentile(got, 20)) - floor
+        if rise < max(THROUGH + 2, LOW_PART * (top - floor)):
+            out.append((h._replace(by=h.by + "+depth"), rise))
+        else:
+            out.append((None, rise))
+    return out
+
+
+def ring_floor(dep, outline, K, T, top):
+    """공구 윤곽(픽셀) 바깥 AROUND 사이에서 깊이로 잰 바닥 높이(로봇 좌표 mm). 못 재면 None"""
+    if dep is None:
+        return None
+    _, mm = _size(outline, K, T, top)
+    tool = cv2.fillPoly(np.zeros(dep.shape[:2], np.uint8), [np.rint(outline).astype(np.int32)], 1)
+    ring = cv2.dilate(tool, _disk(AROUND[1] / mm)).astype(bool) & ~cv2.dilate(tool, _disk(AROUND[0] / mm)).astype(bool)
+    got = height_map(dep, K, T)[ring]
+    got = got[np.isfinite(got)]
+    return float(np.median(got)) if len(got) > 50 else None
 
 
 def along(xy, middle, deg):

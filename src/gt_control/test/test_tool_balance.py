@@ -560,7 +560,12 @@ class HoleSim(BalanceSim):
         if self.hole:
             a = np.radians(self.deg)
             at = np.linalg.inv(C) @ [*(np.array(SPOT) + self.hole[0] * np.array([np.cos(a), np.sin(a)])), TABLE + self.thing, 1]
-            cv2.circle(bgr, (int(910 * at[0] / at[2] + 640), int(910 * at[1] / at[2] + 360)), int(self.hole[1] / 2 * 910 / at[2]), (200,) * 3, -1)
+            spot = np.zeros((720, 1280), np.uint8)
+            cv2.circle(spot, (int(910 * at[0] / at[2] + 640), int(910 * at[1] / at[2] + 360)), int(self.hole[1] / 2 * 910 / at[2]), 1, -1)
+            bgr[spot > 0] = 200
+            hole = spot > 0                                  # 깊이로도 구멍 너머 책상이 보이게 한다
+            dep = dep.copy()
+            dep[hole] = np.round((TABLE - C[2, 3]) / (ray[hole] @ C[2, :3])).astype(dep.dtype)
         self.bgr = bgr
         return bgr, dep, q
 
@@ -582,7 +587,7 @@ def test_등록하면_구멍과_거는_값도_남김(tmp_path, monkeypatch, hole
     assert ("어떻게 걸까요?" in f.asked) == (way != "hole")
     if way == "hole":
         assert abs(h["hole"] - 10) < 2 and abs(h["hole_at_mm"] + 60) < 5 and h["confirmed"]
-        assert h["grip"] == round(abs(item["center_mm"] - h["hole_at_mm"]), 1) and h["grip_from"] == "hole_center"
+        assert h["grip"] == pytest.approx(abs(item["center_mm"] - h["hole_at_mm"]), abs=0.11) and h["grip_from"] == "hole_center"
         assert list(tmp_path.glob("*-balance-new/hole.png"))       # 사람이 보고 답할 사진
     if way == "head":
         assert h["grip"] == item["from_head_mm"] and h["grip_from"] == "head_end"
