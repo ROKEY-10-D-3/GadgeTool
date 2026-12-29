@@ -4,8 +4,11 @@
 
   python3 -m gt_control.tool_balance check --tool spanner                처음 잡을 곳만 본다. 로봇은 움직이지 않는다
   robot-run python3 -m gt_control.tool_balance run --tool spanner        가운데 근처부터 잡아 본다. 옮길 때마다 Enter를 눌러야 움직인다
+  robot-run python3 -m gt_control.tool_balance run --webcam --tool spanner   잡을 때마다 웹캠으로 처진 쪽을 보고 그쪽으로 옮겨 잡는다
   --weight-g 290           저울로 잰 무게. 계산에는 쓰지 않고, 느껴진 무게가 맞았는지 비교만 한다
   --center 22              미리 아는 무게중심(가운데에서 화살표 쪽으로 mm). 계산에는 쓰지 않고, 끝난 뒤 비교만 한다
+  --webcam                 webcam_tilt처럼 옆 웹캠으로도 기울기를 본다. 웹캠으로 끝이 바닥에 닿았으면 그곳은 계산에서 빼고,
+                           토크와 웹캠(또는 저울 무게)으로 균형이 확인되면 거기서 끝낸다
 
 한 곳을 잡아 들고 재는 순서는 tool_tilt와 같다. 잴 때마다 무게중심을 '잡은 곳 + 기우는 힘 / 무게'로 어림하고, 아직 잡아 보지 않은 쪽으로
 20~40mm 옮긴다. 무게중심의 양쪽을 다 잡아 보았고 그 근처도 잡아 보았으면 끝낸다.
@@ -60,10 +63,12 @@ class Next(NamedTuple):
     checked: tuple            # 무게중심의 (화살표 반대쪽, 화살표 쪽)을 잡아 보았는지
 
 
-def decide(points, lost=(), walls=()):
-    """잰 곳들(Point), 놓친 곳들(mm), 손가락이 들어가지 않는 곳들(mm)로 다음에 잡을 곳을 정한다."""
+def decide(points, lost=(), walls=(), grounded=()):
+    """잰 곳들(Point), 놓친 곳들(mm), 손가락이 들어가지 않는 곳들(mm)로 다음에 잡을 곳을 정한다.
+    grounded: 웹캠으로 끝이 바닥에 닿은 것을 본 곳들(mm). 무게가 덜 느껴지지 않았어도 계산에서 뺀다."""
     top = max(p.weight for p in points)
     free = [p for p in points if p.weight >= FULL * top]
+    free = [p for p in free if p.offset not in grounded] or free      # 다 빠지면 어림이라도 한다
     weight = float(np.mean([p.weight for p in free]))
     center = float(np.mean([p.offset + p.moment / weight * 1000 for p in free]))
     checked, goals = [], []
@@ -94,6 +99,50 @@ def beyond(end, way, center, lost, walls):
         return goal
     front = min([wall, *map(far, slipped)]) / 2              # 너머로 못 가면 그 앞을 잡는다
     return None if front < NEAR else end + way * front
+
+
+def climb(judged, lost=(), walls=()):
+    """웹캠을 쓸 때 다음에 잡을 곳. judged: 잡은 차례대로 (Point, Call).
+    처진 쪽(Call.side)으로 토크가 말하는 만큼 옮긴다. 끝이 바닥에 닿았으면 토크가 작게 나오므로 적어도 STEP[0]은 옮긴다.
+    처진 쪽이 서로 다른 두 곳이 생기면 그 사이에서 기우는 힘이 0이 되는 곳을 잡는다. 처진 쪽을 모르면 None(토크만으로 정한다)."""
+    point, c = judged[-1]
+    full = [p for p, k in judged if k.state != "grounded"]
+    weight = float(np.mean([p.weight for p in full or [p for p, _ in judged]]))
+    def guess(p):
+        return p.offset + p.moment / weight * 1000
+    if c.state == "balanced":                                # 확인된 균형이면 끝, 토크만으로 본 균형이면 토크 방식에 맡긴다
+        return Next(None, guess(point), weight, (True, True)) if c.sure else None
+    low = max((p for p, k in judged if k.side > 0), default=None, key=lambda p: p.offset)    # 무게중심이 이보다 화살표 쪽
+    high = min((p for p, k in judged if k.side < 0), default=None, key=lambda p: p.offset)   # 무게중심이 이보다 반대쪽
+    if low and high and low.offset < high.offset:
+        sure = {p.offset: k.state != "grounded" for p, k in judged}
+        if sure[low.offset] and sure[high.offset] and low.moment > 0 > high.moment:
+            center = low.offset + (high.offset - low.offset) * low.moment / (low.moment - high.moment)   # 기우는 힘이 0이 되는 곳
+        else:
+            center = (low.offset + high.offset) / 2
+        center = float(np.clip(center, low.offset, high.offset))
+        if high.offset - low.offset < 2 * NEAR or min(abs(center - p.offset) for p, _ in judged) < NEAR / 2:
+            return Next(None, center, weight, (True, True))
+        return Next(center, center, weight, (True, True))
+    if c.side == 0:
+        return None
+    way = c.side
+    step = abs(guess(point) - point.offset)
+    step = float(np.clip(step + (STEP[0] if c.state == "grounded" else 0), NEAR, STEP[1]))
+    goal = point.offset + way * step
+    for v in sorted((v for v in lost if way * (v - point.offset) > 0), key=lambda v: way * (v - point.offset)):
+        if abs(goal - v) < HOP:                              # 놓친 곳은 건너뛴다
+            goal = v + way * HOP
+    wall = min((way * (v - point.offset) for v in walls if way * (v - point.offset) > 0), default=np.inf)
+    if way * (goal - point.offset) >= wall:
+        goal = point.offset + way * (wall - HOP)
+        if way * (goal - point.offset) < NEAR:
+            goal = None                                      # 더 옮겨 잡을 수 없다
+    checked = (high is not None, low is not None)
+    return Next(goal, guess(point), weight, checked)
+
+
+NAMES = {"balanced": "균형", "grounded": "끝이 바닥에 닿음", "heavy": "한쪽이 무거움"}
 
 
 class Call(NamedTuple):
@@ -158,6 +207,7 @@ def slide(profile, first):
 
 class Balance(Tilt):
     """공구 하나를 옮겨 잡으며 잰다. 한 곳을 재는 순서는 Tilt와 같다."""
+    side_eye = None           # 웹캠을 쓰면 webcam_tilt의 Side가 채운다
     axis = middle = goal = verdict = next = first = None
     now_doing = ""            # 화면에 보여 주는 지금 하는 일
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
@@ -165,6 +215,7 @@ class Balance(Tilt):
 
     def begin(self):
         self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []
+        self.calls, self.grounded, self.settled = {}, [], None
         return super().begin()
 
     def spot(self, f, axis):
@@ -255,6 +306,17 @@ class Balance(Tilt):
         self.now_doing = text
         return super().show(text, marks, draw)
 
+    def called(self, at):
+        c = self.calls.get(at)
+        if c is None:
+            return "-"
+        side = "" if c.side == 0 else (", 화살표 쪽" if c.side > 0 else ", 반대쪽")
+        return f"{NAMES[c.state]}{side}{'' if c.sure else ' (확인 안 됨)'}"
+
+    def webcam_angles(self):
+        """돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도). 웹캠을 쓰지 않으면 (None, None)"""
+        return None, None
+
     def aim_near(self, dep, q):
         """정한 자리에 손가락이 못 들어가면 덜 옮긴 자리로 바꾼다. 공구는 보이는데 그 자리만 안 될 때(머리가 너무 넓을 때 등)만 바꾼다."""
         while True:
@@ -312,7 +374,22 @@ class Balance(Tilt):
                 return False, why
         else:
             self.moments.append(Point(at, v.moment, v.limit, v.weight))
-        self.next = n = decide(self.moments, self.fell, self.barred)
+            o, top = self.options, max(p.weight for p in self.moments)
+            c = call(self.moments[-1], top, self.webcam_angles(), o.weight_g, self.found.grasp.length)
+            self.calls[at] = c
+            log.info(f"판단: {NAMES[c.state]}{'' if c.side == 0 else (', 화살표 쪽' if c.side > 0 else ', 화살표 반대쪽')}"
+                     f"{'' if c.sure else ' (확인 안 됨)'}. {c.why}")
+            if c.state == "grounded" and c.why.startswith("웹캠"):
+                self.grounded.append(at)
+        n = None
+        if self.side_eye and self.moments:
+            n = climb([(p, self.calls[p.offset]) for p in self.moments], self.fell, self.barred)
+            if n is not None and n.goal is None and n.checked == (True, True):
+                self.settled = at
+                log.info(f"{at:+.0f}mm까지 잡아 보고 무게중심을 찾았습니다." if self.calls[at].state != "balanced" else f"{at:+.0f}mm에서 균형이 확인되어 끝냅니다.")
+        if n is None:
+            n = decide(self.moments, self.fell, self.barred, self.grounded)
+        self.next = n
         self.goal, self.done = n.goal, n.goal is None
         log.info(f"지금까지 어림한 무게중심: 가운데에서 화살표 쪽으로 {n.center:+.0f}mm, 느껴진 무게 {n.weight / 9.80665e-3:.0f}g. "
                  + ("끝났습니다." if self.done else f"다음에는 {n.goal:+.0f}mm를 잡습니다."))
@@ -332,13 +409,19 @@ class Balance(Tilt):
     def finish(self, begun):
         o, base = self.options, max(self.sizes)[1]            # 가장 길게 찾은 윤곽의 가운데를 0으로 고쳐 적는다
         moments = [p._replace(offset=p.offset - base) for p in self.moments]
-        n = decide(moments, [v - base for v in self.fell], [v - base for v in self.barred])
+        n = decide(moments, [v - base for v in self.fell], [v - base for v in self.barred], [v - base for v in self.grounded])
+        if self.side_eye:                                    # 웹캠으로 찾아갔으면 그 어림값을 쓴다
+            n = climb([(m, self.calls[p.offset]) for m, p in zip(moments, self.moments)],
+                      [v - base for v in self.fell], [v - base for v in self.barred]) or n
         lost = [f"{at - base:+.0f} mm: {why}" for at, why in self.lost]
         side = "머리" if all(self.heads) else "화살표"
         grams, error = n.weight / 9.80665e-3, MIN_MOMENT / n.weight * 1000
         where = f"가운데에서 {side} {'쪽' if n.center >= 0 else '반대쪽'}으로 {abs(n.center):.0f} mm (오차 약 ±{error:.0f} mm)"
-        sure = n.goal is None and all(n.checked)
+        settled = getattr(self, "settled", None)
+        sure = settled is not None or (n.goal is None and all(n.checked))
         said = []
+        if settled is not None:
+            said.append(f"{settled - base:+.0f} mm에서 균형이 확인되어 끝냈습니다: {self.calls[settled].why}")
         if not sure:
             missing = [name for name, ok in zip((f"{side} 반대쪽", f"{side} 쪽"), n.checked) if not ok]
             said.append(f"확인이 끝나지 않은 어림값입니다. 잡아 보지 못한 곳: {', '.join(missing) or '무게중심 근처'}.")
@@ -354,13 +437,15 @@ class Balance(Tilt):
                     points=[p._asdict() for p in moments], lost=lost, barred=[v - base for v in self.barred], lengths=self.sizes, said=said)
         (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         top = max(p.weight for p in moments)
-        lines = [f"# 옮겨 잡아 무게중심 찾기: {name}", "", f"- 시각: {begun}", "- 확인 방법: **실기**. 관절 토크만 썼다.",
+        lines = [f"# 옮겨 잡아 무게중심 찾기: {name}", "", f"- 시각: {begun}", f"- 확인 방법: **실기**. {'관절 토크와 옆 웹캠을 함께 썼다' if self.side_eye else '관절 토크만 썼다'}.",
                  f"- 커밋: {meta['commit']}", f"- 공구: {o.tool or '적지 않음'}, 쥐는 힘 {self.force:g} N, 바닥 여유 {self.clear:g} mm",
                  f"- 메모: {o.note or '-'}", "", "## 결과", "", f"- **무게중심{'' if sure else ' 어림값'}: {where}**",
                  f"- 느껴진 무게: {grams:.0f} g", *(f"- {s}" for s in said), "",
                  f"가운데에서 {side} 쪽이 +다. 잡은 차례대로 적었고, 자세한 기록은 바로 뒤 시각의 `tilt` 폴더에 있다.", "",
-                 "| 잡은 곳 (mm) | 모멘트 (Nm) | 느껴진 무게 (g) | 계산에 썼는지 |", "|---|---|---|---|",
-                 *(f"| {p.offset:+.0f} | {p.moment:+.3f} | {p.weight / 9.80665e-3:.0f} | {'예' if p.weight >= FULL * top else '아니오 (끝이 바닥에 닿은 듯)'} |" for p in moments),
+                 "| 잡은 곳 (mm) | 모멘트 (Nm) | 느껴진 무게 (g) | 계산에 썼는지 | 판단 |", "|---|---|---|---|---|",
+                 *(f"| {p.offset:+.0f} | {p.moment:+.3f} | {p.weight / 9.80665e-3:.0f} | "
+                   f"{'아니오 (웹캠으로 끝이 바닥에 닿음)' if q.offset in self.grounded else '예' if p.weight >= FULL * top else '아니오 (끝이 바닥에 닿은 듯)'} | "
+                   f"{self.called(q.offset)} |" for p, q in zip(moments, self.moments)),
                  *(f"\n재지 못한 곳 {s}" for s in lost)]
         (folder / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         for s in said:
@@ -376,11 +461,14 @@ def parse(argv=None):
     p.add_argument("--center", type=float, metavar="MM", help="미리 아는 무게중심(가운데에서 화살표 쪽으로 mm). 비교만 한다")
     grip_options(p)
     p.add_argument("--no-yolo", action="store_true", help="윤곽도 깊이로만 찾는다")
+    p.add_argument("--webcam", action="store_true", help="옆 웹캠으로 처진 쪽을 보고 그쪽으로 옮겨 잡는다")
     p.add_argument("--note", default="")
     p.add_argument("--web", action="store_true")
     a = p.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9-]*", a.tool):
         p.error("--tool에는 영문, 숫자, -만 쓸 수 있습니다")
+    if a.webcam and a.no_yolo:
+        p.error("--webcam은 YOLO로 웹캠 속 공구를 찾으므로 --no-yolo와 함께 쓸 수 없습니다")
     if a.weight_g is not None and not 0 < a.weight_g < 3000:
         p.error("--weight-g는 0보다 크고 3000보다 작아야 합니다")
     a.heavy = None                                           # 잡는 곳마다 무거운 쪽이 달라져 비교하지 않는다
@@ -393,7 +481,11 @@ def main():
         raise Stop(f"{torque_log.OUT} 폴더가 없습니다. 저장소 맨 위 폴더에서 실행하세요.")
     for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨도 정지 명령을 보내고 끝나게
         signal.signal(k, signal.default_int_handler)
-    b = Balance(settings.load())
+    if a.webcam:
+        from gt_control.webcam_tilt import SideBalance       # webcam_tilt가 이 파일을 가져오므로 여기서 가져온다
+        b = SideBalance(settings.load())
+    else:
+        b = Balance(settings.load())
     b.options, b.roi, b.force, b.clear, b.yolo = a, WHOLE, a.force, a.clear, not a.no_yolo
     try:
         if a.web or os.getenv("SSH_CONNECTION"):

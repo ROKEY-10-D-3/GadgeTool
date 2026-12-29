@@ -5,7 +5,7 @@ tool_tilt처럼 공구를 들되, 옆모습이 웹캠에 보이게 손목을 돌
   python3 -m gt_control.webcam_tilt check                              잡을 곳과 돌릴 각만 본다. 로봇은 움직이지 않는다
   robot-run python3 -m gt_control.webcam_tilt run 1 --tool hammer      한 번 들어 본다. 옵션은 tool_tilt와 같다(--click은 빼고)
 
-순서: 잡기 -> 잡은 채 바닥에서 옆모습이 보이게 돌리기 -> 40mm 들기 -> 재기 -> 공중에서 180도 돌려 또 재기 -> 되돌려 내려놓기
+순서: 잡기 -> 3mm만 띄워 옆모습이 보이게 돌리기 -> 40mm 들기 -> 재기 -> 공중에서 180도 돌려 또 재기 -> 되돌려 내려놓기
 -> 빈손으로 같은 자세에서 재기. 들고 있는 채로 옆모습 쪽으로 돌리지 않는다. 공구는 돌린 방향 그대로 놓인다.
 들고 나서 놓치거나 멈추면 그때까지의 웹캠 사진과 잰 값을 docs/devlog/files/날짜-시각-tilt-이름-failed/ 에 남긴다.
 토크의 판단은 tool_tilt와 같고, 웹캠의 판단은 옆에 적어 견준다. 웹캠은 webcam_calibration으로 맞춰 두어야 한다.
@@ -15,6 +15,8 @@ import csv
 import json
 import os
 import signal
+import threading
+import time
 from datetime import datetime
 
 import cv2
@@ -27,6 +29,7 @@ from gt_control import grip, settings, torque_log
 from gt_control.posture import LIMIT, problem
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
+from gt_control.tool_balance import Balance
 from gt_control.tool_pick import LOWEST, WHOLE
 from gt_control.tool_shoot import TIP, Web
 from gt_control.tool_tilt import PHASES, SIDES, TURNED, UNSEEN, Points, Tilt, parse, turn_way
@@ -36,7 +39,8 @@ from gt_control.webcam_look import Yolo, around
 log = get_logger("webcam_tilt")
 
 SHOTS, ENOUGH = 7, 4          # 찍는 장수와, 그 가운데 공구를 찾아야 하는 장수
-FLOOR_SPIN = 15.0             # 공구를 바닥에 댄 채 손목을 돌리는 속도(도/초). 바닥과 비벼져 손끝에서 돌지 않게 공중(30)보다 느리게. 임시값
+FLOOR_SPIN = 15.0             # 바닥 가까이에서 손목을 돌리는 속도(도/초). 끝이 바닥에 스쳐도 손끝에서 돌지 않게 공중(30)보다 느리게. 임시값
+HOVER = 3.0                   # 옆모습 쪽으로 돌리기 전에 띄우는 높이(mm). 2026-12-29 바닥에 댄 채 돌리다 손끝에서 돌아가 놓쳤다
 NEAR = 60.0                   # 잡은 곳에서 이보다 먼(픽셀) 것은 다른 공구로 본다
 CLOSE_UP = 180                # 기록으로 남기는 사진의 절반 크기(픽셀). 공개 저장소에 올리므로 사람이 있는 둘레는 자른다
 TILTED, AGREE = 3.0, 8.0      # 기울기가 이보다 작으면(도) 수평으로 보고, 두 번 잰 것이 이보다 다르면 믿지 않는다
@@ -66,6 +70,54 @@ def see_side(looks):
     return (-1 if mean > 0 else 1), mean, ""
 
 
+class LiveCam:
+    """웹캠을 뒤에서 계속 읽어 최신 영상을 들고 있는다. 화면에 늘 보여 주면서 재기에도 쓴다.
+    read()는 앞서 준 것보다 새 영상을, fresh()는 부른 뒤에 찍힌 영상을 준다."""
+
+    def __init__(self):
+        self.cam, self.img, self.n, self.error, self.done = Cam(), None, 0, None, False
+        self.new = threading.Condition()
+        self.given = 0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while not self.done:
+            try:
+                img = self.cam.read()
+            except Stop as e:
+                with self.new:
+                    self.error = e
+                    self.new.notify_all()
+                time.sleep(0.5)
+                continue
+            with self.new:
+                self.img, self.n, self.error = img, self.n + 1, None
+                self.new.notify_all()
+
+    def _after(self, n):
+        with self.new:
+            if not self.new.wait_for(lambda: self.n > n or self.error, timeout=3.0) or self.n <= n:
+                raise self.error or Stop("웹캠 영상이 오지 않습니다.")
+            self.given = self.n
+            return self.img.copy()
+
+    def read(self):
+        return self._after(self.given)
+
+    def fresh(self):
+        return self._after(self.n + 1)                       # 부르는 사이에 찍히던 영상은 버린다
+
+    def latest(self):
+        with self.new:
+            return None if self.img is None else self.img.copy()
+
+    def close(self):
+        self.done = True
+        self.thread.join(timeout=2.0)                        # 읽는 도중에 닫지 않는다
+        self.cam.close()
+
+
 class SideEye:
     def __init__(self):
         """팔이 움직이기 전에 웹캠과 YOLO를 켜고 한 번 돌려 둔다."""
@@ -73,7 +125,7 @@ class SideEye:
         try:
             self.webcam = Webcam.load()
             around(self.webcam, 400.0)                       # 맞춘 값이 모자라면 여기서 멈춘다
-            self.cam, self.yolo = Cam(), Yolo()
+            self.cam, self.yolo = LiveCam(), Yolo()
             self.yolo.find(self.cam.fresh(), wait=60.0)
         except BaseException as e:
             self.close()
@@ -134,6 +186,25 @@ class Side:
             self.side_eye.close()
         super().close()
 
+    def show(self, text, marks=(), draw=None):
+        """손목 카메라 화면 오른쪽에 웹캠 화면을 붙여 보인다. 화면에만 보이고 기록 사진에는 넣지 않는다."""
+        self.live = True
+        try:
+            return super().show(text, marks, draw)
+        finally:
+            self.live = False
+
+    def paint(self, img):
+        img = super().paint(img)
+        cam = getattr(self.side_eye, "cam", None)
+        side = cam.latest() if getattr(self, "live", False) and hasattr(cam, "latest") else None
+        if side is None:
+            return img
+        h = img.shape[0]
+        side = cv2.resize(side, (round(side.shape[1] * h / side.shape[0]), h))
+        cv2.putText(side, "webcam", (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+        return np.hstack([img, side])
+
     def once(self):
         self.looks, self.pictures, self.rows, self.saved, self.floor_turned = {}, {}, {}, None, 0.0
         when, why = datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ""
@@ -159,24 +230,26 @@ class Side:
             low, high = min(0, first, first + second), max(0, first, first + second)
             if any(problem(q + [0, 0, 0, 0, 0, d], self.table) for q in (above, down) for d in np.linspace(low, high, 10)):
                 continue
-            floor = self.sweep_blocked(way, (min(0, first), max(0, first)), LOWEST)    # 바닥에서는 공구가 바닥을 쓸며 돈다
+            floor = self.sweep_blocked(way, (min(0, first), max(0, first)), LOWEST)    # 조금만 띄워 돌므로 낮은 물건에도 닿는다
             if floor and floor != UNSEEN:
-                floor = floor.replace("들고 돌릴 때", "바닥에서 돌릴 때")
+                floor = floor.replace("들고 돌릴 때", "바닥 가까이에서 돌릴 때")
             self.no_turn = floor or self.sweep_blocked(way, (low, high))
             if self.checking and self.no_turn == UNSEEN:     # check는 run보다 낮은 데서 볼 때가 많다
                 self.no_turn = ""
                 log.info("공구가 돌 자리가 이 화면에는 다 보이지 않습니다. run은 더 위에서 다시 확인합니다.")
             if not self.no_turn:
                 self.turns, self.yawed = (first, second), first * way
-                log.info(f"잡은 채 바닥에서 손목을 {self.yawed:+.0f}도 돌려 웹캠에 옆모습을 보이고, 든 뒤 180도 더 돌립니다.")
+                log.info(f"잡고 {HOVER:.0f}mm만 띄워 손목을 {self.yawed:+.0f}도 돌려 웹캠에 옆모습을 보이고, 든 뒤 180도 더 돌립니다.")
                 return True
         return False
 
     def turn_on_floor(self):
-        """들기 전에 공구를 잡은 채 바닥에서 옆모습이 웹캠에 보이게 돌린다. 내려놓은 뒤 되돌리지는 않는다."""
+        """들기 전에 HOVER만 띄워 옆모습이 웹캠에 보이게 돌린다. 바닥에 댄 채 돌리면 마찰로 공구가 손끝에서 돌아간다.
+        내려놓은 뒤 되돌리지는 않는다."""
         first = self.turns[0]
         if abs(first) > 0.5:
-            self.spin(self.robot.posj() + [0, 0, 0, 0, 0, first], "이동: 잡은 채 바닥에서 옆모습이 보이게 돌리기", FLOOR_SPIN)
+            self.line(self.z + HOVER, f"이동: {HOVER:.0f}mm 띄우기")
+            self.spin(self.robot.posj() + [0, 0, 0, 0, 0, first], "이동: 띄운 채 옆모습이 보이게 돌리기", FLOOR_SPIN)
             self.floor_turned = self.yawed
 
     def turned_reference(self):
@@ -200,6 +273,10 @@ class Side:
             if key == "held":
                 self.see(turned)
         self.spin(here, "이동: 손목 되돌리기")
+
+    def webcam_angles(self):
+        """돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도, 화살표 쪽이 올라가면 +). 못 쟀으면 None"""
+        return tuple(getattr(self, "looks", {}).get(k, (None, ""))[0] for k in ("held", "held" + TURNED))
 
     def see(self, turned):
         self.check_held()
@@ -272,6 +349,10 @@ class SideTilt(Side, Tilt):
 
 class SidePoints(Side, Points):
     pass
+
+
+class SideBalance(Side, Balance):
+    """옮겨 잡으며 무게중심을 찾되, 잡을 때마다 웹캠으로 처진 쪽을 보고 그쪽으로 토크만큼 옮긴다. tool_balance run --webcam"""
 
 
 def main():

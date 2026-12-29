@@ -385,3 +385,45 @@ def test_새로_쓰는_이름이_물려받은_이름과_겹치지_않음():
     for c in tb.Balance.__mro__[1:-1]:
         used = set(vars(c)) | set(re.findall(r"self\.(\w+)", inspect.getsource(c)))
         assert not mine & used, c
+
+
+def judged(*rows):
+    """(잡은 곳, 모멘트, 느껴진 g, 웹캠 기울기) -> climb에 넣을 (Point, Call)"""
+    out = []
+    for at, moment, grams, deg in rows:
+        p = point(at, moment, grams)
+        top = max(g for _, _, g, _ in rows) / 1000 * G
+        out.append((p, tb.call(p, top, (deg, deg), length=SPANNER)))
+    return out
+
+
+def test_웹캠_처진_쪽으로_토크만큼_옮김():
+    n = tb.climb(judged((0, 0.03, 285, -6.0)))               # 화살표 쪽이 처졌고 토크로는 약 11mm 화살표 쪽
+    assert n.goal is not None and 8 <= n.goal <= 15
+
+
+def test_끝이_바닥에_닿았으면_더_크게_옮김():
+    n = tb.climb(judged((-19, 0.01, 285, -20.1)))            # 2026-12-28 20:01: 화살표 쪽 끝이 바닥에 닿음
+    assert n.goal is not None and n.goal - (-19) >= tb.STEP[0]
+
+
+def test_처진_쪽이_바뀌면_사이에서_기우는_힘이_0인_곳을_잡음():
+    n = tb.climb(judged((0, 0.03, 285, -6.0), (20, -0.026, 285, 5.0)))
+    assert n.goal is not None and 8 < n.goal < 13 and n.checked == (True, True)
+
+
+def test_좁혀지면_끝냄():
+    n = tb.climb(judged((10, 0.004, 285, -4.0), (16, -0.004, 285, 4.0)))
+    assert n.goal is None and 12 < n.center < 14
+
+
+def test_웹캠으로_수평이면_끝냄_못_재면_토크에_맡김():
+    assert tb.climb(judged((11, 0.0, 285, 0.5))).goal is None
+    p = point(11, 0.0, 285)
+    assert tb.climb([(p, tb.call(p, p.weight))]) is None     # 웹캠이 없으면 토크 방식(decide)으로 정한다
+
+
+def test_놓친_곳은_건너뛰고_손가락이_못_들어가는_곳_앞에서_멈춤():
+    n = tb.climb(judged((0, 0.03, 285, -6.0)), lost=[10])
+    assert n.goal >= 10 + tb.HOP - 1e-6
+    assert tb.climb(judged((0, 0.03, 285, -6.0)), walls=[10]).goal is None

@@ -166,7 +166,7 @@ def test_실제로_지나가는_각만_비면_됨():
         assert ("다른 물건" in f.sweep_blocked(1, (-90, 90))) == blocked
 
 
-def test_옆모습_쪽으로는_잡은_채_바닥에서_돌리고_180도는_들고_돌림(tmp_path):
+def test_옆모습_쪽으로는_3mm만_띄워_돌리고_180도는_들고_돌림(tmp_path):
     f = SideSim(30, 0.04)
     f.side_eye = FakeSide(f, -10.0)
     spins, spin = [], f.spin
@@ -177,10 +177,10 @@ def test_옆모습_쪽으로는_잡은_채_바닥에서_돌리고_180도는_들�
     f.spin = record
     f.run(1)
     (t0, z0, v0, h0), *rest = spins
-    assert "바닥에서 옆모습" in t0 and v0 == wt.FLOOR_SPIN and h0           # 들기 전에, 잡은 채로
+    assert "띄운 채 옆모습" in t0 and v0 == wt.FLOOR_SPIN and h0 and abs(z0 - f.z - wt.HOVER) < 0.5   # 들기 전에, 잡고 3mm 띄워
     assert [("180도" in t, round(z - z0), held) for t, z, _, held in rest] == [
-        (True, tt.LIFT, True), (False, tt.LIFT, True),                      # 들고는 180도 돌리고 되돌리기만
-        (True, tt.LIFT, False), (False, tt.LIFT, False)]                    # 빈손도 같은 자세에서. 바닥에서 되돌리지 않는다
+        (True, tt.LIFT - wt.HOVER, True), (False, tt.LIFT - wt.HOVER, True),      # 들고는 180도 돌리고 되돌리기만
+        (True, tt.LIFT - wt.HOVER, False), (False, tt.LIFT - wt.HOVER, False)]                    # 빈손도 같은 자세에서. 바닥에서 되돌리지 않는다
     assert not any("원래 방향" in t for t, *_ in spins)
     assert np.abs(f.q - tp.HOME).max() < 0.1
 
@@ -198,3 +198,27 @@ def test_바닥에서_돌릴_때는_낮은_물건도_막음():
     f.scene = f.heights(dep, f.q), dep.shape, f.q
     assert f.sweep_blocked(1, (0, 90)) == ""
     assert "다른 물건" in f.sweep_blocked(1, (0, 90), tp.LOWEST)
+
+
+def test_웹캠을_뒤에서_읽어도_재기에는_새_영상을_줌(monkeypatch):
+    import time
+
+    class Fake:
+        n = 0
+
+        def read(self):
+            time.sleep(0.005)
+            Fake.n += 1
+            return np.full((4, 4, 3), Fake.n % 250, np.uint8)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(wt, "Cam", Fake)
+    cam = wt.LiveCam()
+    try:
+        a = cam.fresh()
+        b, c = cam.read(), cam.read()
+        assert b[0, 0, 0] != a[0, 0, 0] and c[0, 0, 0] != b[0, 0, 0] and cam.latest() is not None
+    finally:
+        cam.close()
+    assert not cam.thread.is_alive()
