@@ -10,6 +10,18 @@ const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITC
 const told = (nos) => `${nos.join(", ")}번`;
 const when = (t) => t ? new Date(t * 1000).toLocaleString("ko", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
+const STEPS = { ArrowLeft: [0, -1, "왼쪽"], ArrowRight: [0, 1, "오른쪽"], ArrowUp: [-1, 0, "위"], ArrowDown: [1, 0, "아래"] };
+
+function gap(row, left) {
+  left = Math.max(0, Math.min(18, left));
+  return { row: Math.max(0, Math.min(19, row)), cols: [left, left + 1] };
+}
+
+function nearest(event) {
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform($("front").getScreenCTM().inverse());
+  return gap(Math.round(point.y / PITCH), Math.floor(point.x / PITCH));
+}
+
 export function board(send, write) {
   let now = { ok: false, note: "걸이판을 불러오는 중입니다." };
   let draft = null, local = false, robot = "";
@@ -42,6 +54,7 @@ export function board(send, write) {
 
   function editing(out) {
     const { items, selected, pair, moving } = draft;
+    out += '<rect id="gaps" x="-18" y="-18" width="514" height="514" tabindex="0" role="button" aria-label="방향키로 구멍 사이를 고르고 Enter로 선택"/>';
     for (const [i, h] of items.entries()) {
       const [x, y] = at(h);
       out += `<g class="hook ${h.kind}${i === selected ? " on" : ""}" data-index="${i}" ${moving && i === selected ? 'pointer-events="none"' : 'tabindex="0"'} role="button" aria-label="${describe(h)}">
@@ -52,8 +65,38 @@ export function board(send, write) {
       const [x, y] = at(pair);
       out += `<rect class="preview" x="${x - 24}" y="${y - 11}" width="48" height="22" rx="10"/>`;
     }
-    $("front").innerHTML = out;
-    $("layers").textContent = moving ? "옮길 구멍을 누르세요." : "빈 구멍은 추가 · 후크는 이동, 종류 바꾸기, 빼기";
+    $("front").innerHTML = out + '<rect id="aim" class="preview" width="48" height="22" rx="10" visibility="hidden"/>';
+    const gaps = $("gaps"), aim = $("aim");
+    const hint = moving ? "옮길 두 구멍 사이를 누르세요." : "두 구멍 사이는 추가 · 후크는 이동, 종류 바꾸기, 빼기";
+    $("layers").textContent = hint;
+    let cursor = pair || (moving ? items[selected] : gap(0, 0));
+    function show(place) {
+      cursor = place;
+      const [x, y] = at(place);
+      aim.setAttribute("x", x - 24);
+      aim.setAttribute("y", y - 11);
+      aim.setAttribute("visibility", "visible");
+      $("layers").textContent = spot(place) + " · 방향키로 이동, Enter로 선택";
+    }
+    function hide() {
+      aim.setAttribute("visibility", "hidden");
+      $("layers").textContent = hint;
+    }
+    gaps.onpointermove = (event) => show(nearest(event));
+    gaps.onpointerleave = gaps.onblur = hide;
+    gaps.onfocus = () => show(cursor);
+    gaps.onclick = (event) => selectGap(event.detail ? nearest(event) : cursor);
+    gaps.onkeydown = (event) => {
+      const step = STEPS[event.key];
+      if (step) {
+        event.preventDefault();
+        show(gap(cursor.row + step[0], cursor.cols[0] + step[1]));
+      } else if (["Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        selectGap(cursor);
+        $("acts").querySelector(":scope > button")?.focus();
+      }
+    };
   }
 
   function update(selected = -1, moving = false, pair = null) {
@@ -67,9 +110,8 @@ export function board(send, write) {
     }
   }
 
-  function hole(row, col) {
-    const left = col === 19 ? 18 : col;
-    update(draft.moving ? draft.selected : -1, draft.moving, { row, cols: [left, left + 1] });
+  function selectGap({ row, cols }) {
+    if (draft && now.ok) update(draft.moving ? draft.selected : -1, draft.moving, { row, cols });
   }
 
   function differences() {
@@ -102,6 +144,12 @@ export function board(send, write) {
       $("about").textContent = "다른 곳에서 파일이 바뀌었어요. 그만두고 다시 시작해 주세요.";
     } else if (pair) {
       $("about").textContent += "\n" + (h ? spot(h) + " → " : "") + spot(pair);
+      const arrows = document.createElement("div");
+      arrows.className = "arrows";
+      $("acts").append(arrows);
+      for (const [dr, dc, text] of Object.values(STEPS)) {
+        act(text, () => selectGap(gap(pair.row + dr, pair.cols[0] + dc)), "", arrows);
+      }
       if (items.some((other) => other !== h && other.row === pair.row && other.cols.some((c) => pair.cols.includes(c))))
         $("about").textContent += " · 다른 후크와 겹쳐요.";
       else if (h) act("여기로 옮기기", () => { Object.assign(h, pair); update(); }, "main");
@@ -110,12 +158,12 @@ export function board(send, write) {
       act("선택 취소", () => update());
     } else if (h) {
       $("about").textContent += "\n" + describe(h);
-      if (moving) $("about").textContent += " · 옮길 구멍을 누르세요.";
+      if (moving) $("about").textContent += " · 옮길 두 구멍 사이를 누르세요.";
       else {
         const next = h.kind === "bent" ? "straight" : "bent";
         const occupied = h.id && byId(h.id)?.tools.length;
         if (occupied) $("about").textContent += "\n옮기거나 빼려면 먼저 공구를 치우고 기록을 고쳐 주세요.";
-        else act("옮기기", () => update(selected, true));
+        else act("옮기기", () => { update(selected, true); $("gaps").focus({ preventScroll: true }); });
         act(KIND[next] + "로 바꾸기", () => { h.kind = next; update(); });
         if (!occupied) act("빼기", () => { items.splice(selected, 1); update(); }, "erase");
       }
@@ -128,7 +176,7 @@ export function board(send, write) {
 
   function front() {
     let out = '<rect class="sheet" x="-18" y="-18" width="514" height="514" rx="4"/>';
-    for (let row = 0; row < 20; row++) for (let col = 0; col < 20; col++) out += `<circle class="pin" data-row="${row}" data-col="${col}" cx="${col * PITCH}" cy="${row * PITCH}" r="3.4"/>`;
+    for (let row = 0; row < 20; row++) for (let col = 0; col < 20; col++) out += `<circle class="pin" cx="${col * PITCH}" cy="${row * PITCH}" r="3.4"/>`;
     if (draft) return editing(out);
     for (const name of Object.keys(now.homes)) if (!same(home(name), hanging(name))) out += figure(name, home(name), "home");
     const stacked = now.hooks.filter((h) => h.tools.length > 1);
@@ -152,13 +200,13 @@ export function board(send, write) {
     $("front").innerHTML = out;            // 서버가 만든 번호와 정해진 이름만 들어간다
   }
 
-  function act(text, work, look = "") {
+  function act(text, work, look = "", parent = $("acts")) {
     const button = document.createElement("button");
     button.textContent = text;
     button.className = look;
     button.disabled = !!pending;
     button.onclick = work;
-    $("acts").append(button);
+    parent.append(button);
   }
 
   function choose(next, name = tool, ids = hooks) {
@@ -247,10 +295,11 @@ export function board(send, write) {
       return;
     }
     if (draft) return editPanel();
-    if (local && !mode && !tool && !hooks.length) act("후크 고치기", () => {
+    if (local && !mode && !tool && !hooks.length) act("후크 고치기", (event) => {
       $("hook-note").textContent = "";
       draft = { version: now.version, before: now.hooks, selected: -1, items: now.hooks.map((h) => ({ ...h })) };
       draw();
+      if (!event.detail) $("gaps").focus();
       $("panel").scrollTop = 0;
       if (matchMedia("(max-width: 860px)").matches) $("front").scrollIntoView({ block: "start" });
     });
@@ -325,12 +374,12 @@ export function board(send, write) {
     if (draft) {
       if (pending || !now.ok) return;
       const i = event.target.closest?.("[data-index]")?.dataset.index;
-      const { row, col } = event.target.dataset;
       if (i !== undefined) {
         event.preventDefault();
-        if (draft.moving) return notice("다른 후크와 겹쳐요. 빈 구멍을 눌러 주세요.", true);
+        if (draft.moving) return notice("다른 후크와 겹쳐요. 빈 두 구멍 사이를 눌러 주세요.", true);
         update(+i);
-      } else if (row !== undefined) hole(+row, +col);
+        if (event.type === "keydown") $("acts").firstElementChild?.focus();
+      }
       return;
     }
     const id = event.target.closest?.("[data-id]")?.dataset.id;

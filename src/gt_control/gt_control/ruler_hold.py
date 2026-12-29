@@ -84,6 +84,8 @@ class Hold(rt.Touch):
         out, t0 = [], time.time()
         while time.time() - t0 < 0.7 + seconds and not self.key:
             self.look("HOLDING (ESC OR ENTER = RELEASE)")
+            if self.key:
+                break
             self.state()
             f = self.force()[0]
             self.guard(f, still)
@@ -101,7 +103,7 @@ class Hold(rt.Touch):
             termios.tcflush(sys.stdin, termios.TCIFLUSH)   # 전에 잘못 누른 Enter는 버린다
         while not self.key:
             f = self.settle(0.5, still)
-            if f is None:
+            if self.key or f is None:
                 break
             z = self.robot.posx()[2]
             if last and abs(z - last[0]) > 0.1:        # 1mm에 힘이 얼마나 느는지 배워서 다음에 쓴다

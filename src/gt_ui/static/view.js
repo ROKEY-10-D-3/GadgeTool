@@ -41,6 +41,32 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
 
+export function visible(groups) {
+  return Object.values(groups).filter((group) => !group.off).flatMap((group) => group.parts);
+}
+
+// 그릴 때와 같은 지름으로 겹치는 점을 찾는다. 빈 곳을 누르면 가까운 점까지 허용한다.
+const diameter = (w, h) => Math.min(w, h) * FOCUS * 0.0023;
+export function pick(parts, data, m, width, height, x, y, scale = 1) {
+  const size = diameter(width, height) * scale;
+  let best = 10, depth = FAR, found;
+  for (const part of parts) {
+    for (let i = part.start * 4; i < (part.start + part.count) * 4; i += 4) {
+      const a = data[i], b = data[i + 1], c = data[i + 2];
+      const w = m[3]*a + m[7]*b + m[11]*c + m[15];
+      if (w < NEAR || w > FAR) continue;
+      const dx = (1 + (m[0]*a + m[4]*b + m[8]*c + m[12]) / w) * width / 2 - x;
+      const dy = (1 - (m[1]*a + m[5]*b + m[9]*c + m[13]) / w) * height / 2 - y;
+      const squared = dx*dx + dy*dy;
+      if (squared > 225) continue;
+      const radius = Math.min(9, Math.max(1, size / w)) / (2 * scale);
+      const d = Math.max(0, Math.sqrt(squared) - radius);
+      if (d < best || (d === best && w < depth)) { best = d; depth = w; found = part; }
+    }
+  }
+  return found;
+}
+
 function scene(canvas) {
   const g = canvas.getContext("webgl2", { antialias: true });
   if (!g) return null;
@@ -76,6 +102,8 @@ function scene(canvas) {
   const look = structuredClone(START);
   let X = [1, 0, 0], Y = [0, 1, 0];
   const map = thing(points, 16, cloud), live = thing(points, 16, cloud), grid = thing(points, 16, cloud);
+  const split = thing(points, 16, cloud);
+  let shown = [], data, matrix;
   const ball = [["p", 3, g.FLOAT, 0], ["k", 2, g.FLOAT, 12]];
   const robot = thing(round, 20, ball), growing = thing(points, 16, cloud);
   const mesh = () => thing(face, 20, [["p", 3, g.FLOAT, 0], ["c", 3, g.UNSIGNED_BYTE, 12], ["part", 1, "part", 15], ["n", 3, g.BYTE, 16]]);
@@ -107,12 +135,17 @@ function scene(canvas) {
       g.uniform1f(g.getUniformLocation(prog, "s"), size);
     };
     const put = (what, kind) => { if (what.count) { g.bindVertexArray(what.array); g.drawArrays(kind, 0, what.count); } };
-    use(points, h * f * 0.0023);
+    use(points, diameter(w, h));
     const dots = g.getUniformLocation(points, "dots");
     g.uniform1i(dots, 0);
     if (mode === "scan") put(grid, g.LINES);
     g.uniform1i(dots, 1);
     if (mode === "scan") put(map, g.POINTS);
+    if (mode === "parts" && split.count) {
+      matrix = m;
+      g.bindVertexArray(split.array);
+      for (const part of shown) g.drawArrays(g.POINTS, part.start, part.count);
+    }
     const overlay = mode === "live" && (live.count || growing.count);
     if (overlay) { put(live, g.POINTS); put(growing, g.POINTS); }
     use(face, 0);
@@ -121,9 +154,9 @@ function scene(canvas) {
     if (overlay) {                                  // 면 뒤에 찍힌 점도 비쳐 보인다
       g.enable(g.BLEND); g.blendColor(0, 0, 0, .55); g.blendFunc(g.CONSTANT_ALPHA, g.ONE_MINUS_CONSTANT_ALPHA);
     }
-    if (mode !== "scan") put(clean, g.TRIANGLES);
+    if (mode !== "scan" && mode !== "parts") put(clean, g.TRIANGLES);
     g.disable(g.BLEND);
-    put(hooks, g.TRIANGLES);
+    if (mode !== "parts") put(hooks, g.TRIANGLES);
     use(round, h * f);
     g.uniform2f(g.getUniformLocation(round, "z"), -k, q);
     const real = bones && shell.count;
@@ -145,7 +178,7 @@ function scene(canvas) {
     const placed = [], width = canvas.clientWidth, height = canvas.clientHeight;
     for (const [tag, p] of tags) {
       const [x, y, , e] = [0, 1, 2, 3].map((i) => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
-      tag.hidden = e < NEAR || Math.abs(x) > e || Math.abs(y) > e;
+      tag.hidden = mode === "parts" || e < NEAR || Math.abs(x) > e || Math.abs(y) > e;
       if (tag.hidden) continue;
       const w = tag.offsetWidth, h = tag.offsetHeight, at = (1 - y / e) * height / 2;
       const cx = (x / e + 1) * width / 2;
@@ -196,11 +229,25 @@ function scene(canvas) {
   const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
   const zoom = (by) => { look.far = Math.max(0.2, Math.min(6, look.far * by)); ask(); };
   const slide = (x, y) => { for (let i = 0; i < 3; i++) look.at[i] += (-X[i] * x + Y[i] * y) * look.far * 1.25 / canvas.clientHeight; };
-  canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); };
-  canvas.onpointerup = canvas.onpointercancel = (e) => fingers.delete(e.pointerId);
+  let tap;
+  canvas.onpointerdown = (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    tap = fingers.size === 1 && e.button === 0 ? e : null;
+  };
+  canvas.onpointercancel = (e) => { fingers.delete(e.pointerId); tap = null; };
+  canvas.onpointerup = (e) => {
+    fingers.delete(e.pointerId);
+    if (!tap || mode !== "parts" || !split.count || !matrix) return;
+    const rect = canvas.getBoundingClientRect();
+    const part = pick(shown, data, matrix, rect.width, rect.height, e.clientX - rect.left, e.clientY - rect.top, canvas.width / rect.width);
+    $("detail").textContent = part ? [part.name || part.title, part.size.join(" × ") + " mm", part.why,
+      part.sure ? "" : "확실하지 않음"].filter(Boolean).join(" · ") : HINT;
+  };
   canvas.onpointermove = (e) => {
     const old = fingers.get(e.pointerId);
     if (!old) return;
+    if (tap && Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY) > 5) tap = null;
     const x = e.clientX - old[0], y = e.clientY - old[1], before = fingers.size === 2 ? spread() : 0;
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
     if (fingers.size === 2) { slide(x / 2, y / 2); zoom(before / Math.max(spread(), 1)); }
@@ -219,30 +266,69 @@ function scene(canvas) {
   new ResizeObserver(ask).observe(canvas);
   const pose = { fill(data) { bones = data.byteLength === 13 * 64 ? new Float32Array(data.slice().buffer) : null; ask(); } };
   return {
-    parts: [map, live, robot, hooks, pose, clean, growing], shell, floor, label,
+    parts: [map, live, robot, hooks, pose, clean, growing, {
+      fill(bytes) { data = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4); split.fill(bytes); },
+    }], shell, floor, label,
+    filter(groups) { shown = visible(groups); $("detail").textContent = HINT; ask(); },
     show(name) { mode = name; ask(); },
     balls(want) { bubbles = want; ask(); },
     turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); },
   };
 }
 
-const KEPT = "gt-balls";
+const KEPT = "gt-balls", HINT = "점을 누르면 이름과 크기, 구분한 까닭이 나옵니다";
 export function three() {
   const box = $("view");
   let on = false, made, socket, level, now, timer;
   const maps = [...box.querySelectorAll("[data-map]")];
+  const button = maps.find((b) => b.dataset.map === "parts"), kinds = $("kinds");
+  let split, requested = false;
+  function list(groups) {
+    kinds.replaceChildren();
+    for (const group of Object.values(groups)) {
+      const b = document.createElement("button");
+      for (const part of group.parts) part.title = group.title;
+      b.textContent = group.title + " " + group.parts.length;
+      b.style.setProperty("--dot", group.color);
+      const missing = group.parts.filter((p) => !p.count).length;
+      if (missing) b.textContent += ` (점 없음 ${missing})`;
+      b.disabled = missing === group.parts.length;
+      b.setAttribute("aria-pressed", !b.disabled);
+      b.onclick = () => {
+        group.off = !group.off;
+        b.setAttribute("aria-pressed", !group.off);
+        made.filter(groups);
+      };
+      kinds.append(b);
+    }
+    made.filter(groups);
+  }
   let mode = "clean";
   try {
     const saved = localStorage.getItem("gt-map");
     if (maps.some((b) => b.dataset.map === saved)) mode = saved;
   } catch { /* 이번만 */ }
   function show() {
+    button.disabled = !now?.classified;
+    if (now && mode === "parts" && (button.disabled || split?.error)) mode = "clean";
+    const divided = mode === "parts";
+    if (divided && now && !split && !requested) { socket.send("parts"); requested = true; }
+    kinds.hidden = $("detail").hidden = !divided || !split?.groups;
     for (const b of maps) b.setAttribute("aria-pressed", b.dataset.map === mode);
     made?.show(mode);
-    if (now) $("source").textContent = [now.map[mode], now.robot ? "" : "로봇 자세를 모름", now.hooks, now.practice].filter(Boolean).join(", ");
+    if (!now) return;
+    const source = split?.at ? `스캔 ${split.at} · 작업장 밖 점은 뺐습니다 · 지금 모습과 다를 수 있습니다` : "구분한 점을 읽는 중";
+    const help = button.disabled || split?.error ? (split?.error || "구분한 스캔이 없음") +
+      ` · python3 -m gt_control.scene_parts "${now.folder}/scene_날짜_시각"` : "";
+    $("source").textContent = [divided ? source : now.map[mode], now.robot ? "" : "로봇 자세를 모름",
+      divided ? "" : now.hooks, divided ? "" : now.practice, help].filter(Boolean).join(", ");
   }
   for (const b of maps) b.onclick = () => {
     mode = b.dataset.map;
+    if (mode === "parts") {
+      split = null;
+      made?.parts[7].fill(new Uint8Array());
+    }
     try { localStorage.setItem("gt-map", mode); } catch { /* 이번만 */ }
     show();
   };
@@ -268,7 +354,15 @@ export function three() {
     mine.onmessage = ({ data }) => {
       if (socket !== mine) return;
       if (typeof data === "string") {
-        now = JSON.parse(data);
+        const message = JSON.parse(data);
+        if (message.split) {
+          requested = false;
+          split = message.split;
+          if (split.groups) list(split.groups);
+          show();
+          return;
+        }
+        now = message;
         clearTimeout(timer);
         if (now.live) timer = setTimeout(mine.onclose, 4000);
         if (now.floor !== level) { level = now.floor; made.floor(level); }
@@ -281,6 +375,9 @@ export function three() {
     clearTimeout(timer);
     const old = socket; socket = null; old?.close();
     now = null;
+    split = null; requested = false; button.disabled = true;
+    kinds.hidden = $("detail").hidden = true;
+    kinds.replaceChildren();
     made?.label([]);
     for (const part of made?.parts || []) part.fill(new Uint8Array());
   }

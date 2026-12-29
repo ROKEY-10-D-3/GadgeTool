@@ -2,20 +2,18 @@
 
 마이크를 못 써도 글은 받는다. 그때는 같은 해석 함수(parse)를 여기서 부른다."""
 import queue
-import re
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 
-from gt_voice.command import parse
+from gt_voice.advice import Advisor
+from gt_voice.command import parse, stop_action
 from gt_voice.tool_db import ToolDB, ToolDBError
 from rclpy.logging import get_logger
 
 TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
          "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
-# ListenNode가 아직 모르는 말. 문장 전체가 이 말일 때만 받는다
-STOP = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
-CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
 READY = ("waiting", "listening", "transcribing", "typed")
 log = get_logger("ui_voice")
 
@@ -33,14 +31,20 @@ class Keys:
     """화면의 글과 말하기 버튼을 ListenNode에 전한다."""
 
     def __init__(self):
+        self.generation, self.publishing = object(), threading.RLock()
         self.inputs, self.muted = queue.Queue(), False
 
-    def press(self, text=""):
-        self.inputs.put(text)
+    @staticmethod
+    def is_stop(text):
+        return stop_action(text) == "stop"
+
+    def press(self, text="", request=None):
+        self.inputs.put((request or self.generation, text))
 
     def read(self):
         try:
-            return self.inputs.get_nowait()
+            self.typed_request, text = self.inputs.get_nowait()
+            return text
         except queue.Empty:
             return None
 
@@ -51,10 +55,15 @@ SILENT = "마이크에서 소리가 전혀 들어오지 않습니다. 노트북�
 class Voice:
     def __init__(self, desk):
         self.desk, self.keys = desk, Keys()
+        self.request = ContextVar("request")
+        self.keys.receipts = None
+        self.keys.stop = lambda text: self.special("말", text)
         self.state, self.phrase, self.mic, self.note = "off", None, False, ""
         self.level, self.threshold, self.scores = 0.0, 1.0, deque(maxlen=38)       # 점수는 최근 3초
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
+        self.node = None
+        self.advisor = Advisor(ToolDB())                     # 음성 노드가 없을 때 "볼트 조이려면 뭐 써?"에 답한다
 
     @property
     def alive(self):
@@ -72,6 +81,8 @@ class Voice:
             if make is None:
                 from gt_voice.listen_node import ListenNode as make
             node = make(button=self.keys, on_event=self.event)
+            node.check_front = self.desk.shelf.places is not None
+            self.node = node
             self.mic = True
             node.run()
         except Exception as error:                           # 마이크 없이도 화면은 써야 한다
@@ -80,6 +91,7 @@ class Voice:
                 self.note = "마이크를 켜지 못했습니다. 글로 써 주세요."
         finally:
             self.state, self.mic, self.level = "off", False, 0.0
+            self.node = None
             if node:
                 node.destroy_node()
 
@@ -110,14 +122,23 @@ class Voice:
             self.scores.append(value[0])
             self.need = value[1]
         elif kind == "text":
-            how = "글" if value in self.typed else "말"
+            advisor = self.advisor
+            typed = self.typed
+            how = "글" if value in typed else "말"
             if how == "글":
-                self.typed.remove(value)
+                typed.remove(value)
             self.said, self.how = value, how
             if not value:
                 self.desk.turn(how, "", "miss", "말을 글로 바꾸지 못했어요. 조금 더 크게 말해 주세요.")
             else:
-                return self.special(how, value)
+                request = self.keys.generation
+                if getattr(self.node, "_button", None) is self.keys:
+                    request = getattr(self.node, "_request", request)
+                taken = self.special(how, value, request)
+                self.stops = self.desk.shelf.stops
+                return taken or advisor is not self.advisor
+        elif kind == "deliver":
+            return self.deliver(self.how, self.said, self.stops, value)
         elif kind == "command":
             self.desk.accepted(self.how, self.said, *value)
         elif kind in ("ask", "error"):
@@ -127,27 +148,91 @@ class Voice:
         return False
 
     # 화면에서 온 것 -------------------------------------------------------------
-    def special(self, how, text):
-        whole = re.sub(r"[\W_]", "", text)
-        action = "stop" if STOP.fullmatch(whole) else "cancel" if CANCEL.fullmatch(whole) else ""
-        if action:
-            self.desk.shelf.forget()                     # 취소한 뒤의 "응"으로 움직이지 않는다
-            self.desk.say_command(how, text, action, "")
-        return bool(action) or self.desk.shelf.hear(how, text, self.names)
+    def invalidate(self):
+        # 잠금이나 DB를 기다리기 전에 이전 말과 글부터 무효로 한다.
+        self.keys.generation = object()
+        if self.keys.receipts is not None:
+            self.keys.receipts.reply = object()
 
-    def write(self, text):
+    def forget(self):
+        """조회 중이던 Advisor가 나중에 답해도 그 대화는 이어 가지 않는다."""
+        self.invalidate()
+        self.advisor = Advisor(self.advisor.db)
+        self.keys.inputs = queue.Queue()
+        self.typed = []
+        node = self.node
+        try:
+            if node is not None:
+                node.forget()
+        finally:
+            self.desk.shelf.forget()
+
+    def deliver(self, how, text, stops, tool):
+        shelf = self.desk.shelf
+        if shelf.places is None:
+            return False
+        return shelf.deliver(how, text, stops, "deliver", tool) is True
+
+    def special(self, how, text, request=None):
+        action = stop_action(text)
+        if action:
+            if action == "cancel":
+                self.invalidate()
+                self.desk.shelf.forget()
+            try:
+                self.desk.say_command(how, text, action, "")
+            finally:
+                if action == "cancel":
+                    self.forget()
+            return True
+        request = request or self.keys.generation
+        if request is not self.keys.generation:
+            return True
+        token = self.request.set(request)
+        try:
+            if not self.desk.shelf.hear(how, text, self.names):
+                return request is not self.keys.generation
+        finally:
+            self.request.reset(token)
+        if request is not self.keys.generation:
+            return True
+        self.advisor = Advisor(self.advisor.db)
+        node = self.node
+        if node is not None:
+            node.forget()
+        return True
+
+    def write(self, text, request=None):
+        request = request or self.keys.generation
         text = str(text or "").strip()[:200]
-        if not text or self.special("글", text):
+        if not text:
+            return
+        advisor = self.advisor
+        if self.special("글", text, request) or advisor is not self.advisor:
             return
         if self.alive:
             self.typed.append(text)
-            self.keys.press(text)
+            self.keys.press(text, request)
             return
+        stops = self.desk.shelf.stops
         result = parse(text, self.names())
+        if result.action:
+            advisor.wait = None
+        else:
+            advisor.check_front = self.desk.shelf.places is not None
+            result = advisor.hear(text) or result
+            if result.action == "deliver" and self.deliver("글", text, stops, result.tool):
+                return
+        if advisor is not self.advisor:
+            return
         if result.ask:
             self.desk.turn("글", text, "ask", result.ask)
         else:
-            self.desk.say_command("글", text, result.action, result.tool)
+            token = self.request.set(request)
+            try:
+                self.desk.say_command("글", text, result.action, result.tool)
+            finally:
+                self.request.reset(token)
 
     def names(self):
         """{별명: 공구}. DB에서 별명을 얻지 못하면 화면의 기본 이름을 쓴다."""

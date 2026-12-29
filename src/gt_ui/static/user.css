@@ -128,7 +128,13 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 #hook-note:empty { display: none; }
 #hook-note { font-weight: 700; }
 #front.editing { touch-action: manipulation; scroll-margin-top: min(35vh, 220px); }
-.editing .pin { stroke: transparent; stroke-width: 17; cursor: pointer; }
+.acts .arrows { display: none; }
+@media (pointer: coarse), (max-width: 860px) {
+  .acts .arrows { display: flex; gap: 6px; }
+  .arrows button { flex: 1; padding: 4px; }
+}
+#gaps { fill: transparent; cursor: pointer; }
+#aim, .editing .hook:focus-visible rect { stroke: var(--ink); stroke-width: 3; stroke-dasharray: 5 3; }
 .editing .hook rect { fill: var(--ink); }
 .editing .hook.straight rect { fill: var(--shadow); }
 .editing .hook.on rect { fill: var(--signal); stroke: var(--ink); stroke-width: 2; }
@@ -145,7 +151,10 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .three .stage { display: block; position: relative; flex: 1; min-height: 190px; overflow: hidden; }
 .three .look { position: static; justify-content: center; padding: 6px; gap: 6px; }
 .three .look button { font-size: 14px; padding: 0 7px; min-height: 38px; }
-.three .look div { display: flex; gap: 6px; }
+.three .look div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.three #kinds, .three #detail { width: 100%; margin: 0; text-align: center; overflow-wrap: anywhere; }
+#kinds button::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: 5px; border-radius: 50%; background: var(--dot); }
+#kinds button[aria-pressed="false"] { opacity: .65; text-decoration: line-through; }
 .three #source { width: 100%; font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 .three .tag { font-size: 12px; padding: 1px 5px; }
 .three .tag::before {

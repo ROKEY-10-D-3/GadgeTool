@@ -37,7 +37,7 @@ from gt_ui.pendant import Pendant
 from gt_ui.points import Points
 from gt_ui.robots import RECOVER, FakeGripper, FakeRobot, RealGripper, RosRobot
 from gt_ui.shelf import Shelf
-from gt_ui.space3d import Space3D
+from gt_ui.space3d import Space3D, latest_parts, read_parts
 from gt_ui.voice import TOOLS, Voice, understood
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
@@ -46,6 +46,20 @@ LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
 EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 화면에 그대로 보여 줄 실패
 log = get_logger("ui")
+
+
+class ShelfDesk:
+    """걸기만 Shelf가 link.send를 바로 부른다. 전달과 같은 발행 검사를 거친다."""
+
+    def __init__(self, desk):
+        self.desk, self.link = desk, self
+
+    def __getattr__(self, name):
+        return getattr(self.desk, name)
+
+    def send(self, action, tool):
+        if self.desk.voice.request.get(None) is None or self.desk.send(action, tool) is None:
+            raise PlaceError("취소해서 보내지 않았어요.")
 
 
 class Desk:
@@ -59,10 +73,12 @@ class Desk:
         self.now, self.slow, self.width, self.fails = None, {}, None, 0
         self.admins, self.gripping, self.closing = 0, False, threading.Event()
         self.turns, self.voice = deque(maxlen=60), Voice(self)
-        self.shelf = Shelf(self, places)
+        self.shelf = Shelf(ShelfDesk(self), places)
         hooks.FOLDER = Path(SCENE)
         self.space = Space3D(self)
         link.other = self.others
+        if isinstance(link, RosLink):
+            self.voice.keys.receipts = link
 
     def say(self, level, text):
         self.number += 1
@@ -79,6 +95,8 @@ class Desk:
         works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_width, 2.0), (self.shelf.look, 1.0)]
         if isinstance(self.link, FakeLink):
             works.append((self.link.practice, 0.2))
+        if isinstance(self.link, RosLink):
+            works.append((self.check_reply, 0.2))
         for work, every in works:
             threading.Thread(target=self.repeat, args=(work, every), daemon=True).start()
 
@@ -117,9 +135,28 @@ class Desk:
             except Refused as why:
                 self.turn(how, heard, "error", str(why), action)
         else:
-            self.answer(how, heard, action, tool, self.link.send(action, tool))
+            count = self.send(action, tool)
+            if count is not None:
+                self.answer(how, heard, action, tool, count)
+
+    def send(self, action, tool):
+        # DB 조회는 밖에서 한다. 마지막 확인과 발행 사이에는 stop이 나갈 수 없다.
+        with self.voice.keys.publishing:
+            current = self.voice.keys.generation
+            if action != "cancel" and self.voice.request.get(current) is not current:
+                return None
+            return self.link.send(action, tool)
+
+    def check_reply(self):
+        pending = self.link.pending
+        while pending and time.monotonic() - pending[0][0] >= 3:
+            _, before, action, tool = pending.popleft()
+            if before is self.link.reply:
+                self.turn("작업", "", "error", "작업 노드가 받지 않았어요. 담당자를 불러 주세요.", action, tool)
 
     def others(self, action, tool):
+        if action in ("stop", "cancel"):
+            self.voice.forget()
         if not self.voice.alive:                             # 이 서버의 음성 노드가 보낸 것은 accepted가 보여 준다
             self.turn("다른 화면", "", "command", understood(action, tool), action, tool)
 
@@ -177,29 +214,77 @@ class Desk:
                 "floor": self.table is not None, "events": [e for e in list(self.events) if e["id"] > after]}
 
     # 화면에서 온 명령 ----------------------------------------------------------
-    def command(self, action, tool, who):
+    def command(self, action, tool, who, request=None):
+        if action == "stop":
+            return self.stop(who)
         if action not in ACTIONS or (action == "deliver") != (tool in TOOLS):
             raise Refused("모르는 명령입니다.")
+        if action == "cancel":
+            self.voice.forget()
+        elif request is None:
+            request = self.voice.keys.generation
+        elif request is not self.voice.keys.generation:
+            return
         self.shelf.forget()
-        count = self.link.send(action, tool or "")
+        with self.voice.keys.publishing:
+            if action != "cancel" and request is not self.voice.keys.generation:
+                return
+            count = self.link.send(action, tool or "")
         text = f"{who}: {TOOLS[tool] + ' ' if tool else ''}{ACTIONS[action]}"
-        if not count and action != "stop":
+        if not count:
             self.say("warn", f"{text} (받을 작업 노드가 없음)")
             raise Refused("명령을 받을 작업 노드가 꺼져 있습니다. 관리자에게 알려 주세요.")
         self.say("info", text)
 
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
-        done = self.robot is None or self.pendant.halt()     # 다른 일보다 먼저 보낸다
-        self.shelf.forget()
-        count = self.link.send("stop", "")
+        self.voice.invalidate()
+        count = None
+
+        def publish():
+            nonlocal count
+            try:
+                with self.voice.keys.publishing:
+                    count = self.link.send("stop", "")
+            except Exception as error:
+                log.error(f"작업 노드 멈춤 실패: {error!r}")
+
+        def clear():
+            try:
+                self.voice.forget()
+            except Exception as error:
+                log.error(f"멈춘 뒤 대화를 지우지 못했습니다: {error!r}")
+
+        def stop_task():
+            publish()
+            clear()
+
+        try:
+            worker = threading.Thread(target=stop_task, daemon=True)
+            worker.start()
+        except RuntimeError:
+            worker = None
+            publish()
+        try:
+            done = self.robot is None or self.pendant.halt()
+        except Exception as error:
+            log.error(f"직접 정지 실패: {error!r}")
+            done = False
+        if worker:
+            worker.join(timeout=2.0)
+            if worker.is_alive():
+                raise Refused("작업 노드에 멈춤이 전달됐는지 확인할 수 없습니다. 비상정지 버튼을 누르세요.")
+        else:
+            clear()
+        if count is None:
+            raise Refused("작업 노드에 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")
         self.say("warn", f"{who}: 멈춤")
         if self.robot is None and not count:
             raise Refused("로봇 노트북과 연결되지 않아 멈춤을 보내지 못했습니다. 비상정지 버튼을 누르세요.")
         if not done:
             raise Refused("정지 명령이 로봇에 전달되지 않았습니다. 비상정지 버튼을 누르세요.")
 
-    def grip(self, width, force):
+    def grip(self, width, force, request):
         width, force = float(width), float(force)
         if not 0 <= width <= grip.MAX_WIDTH or not grip.MIN_FORCE <= force <= grip.MAX_FORCE:
             raise Refused(f"폭은 0~{grip.MAX_WIDTH}mm, 힘은 {grip.MIN_FORCE}~{grip.MAX_FORCE}N입니다.")
@@ -211,6 +296,8 @@ class Desk:
         self.gripping = True
         try:
             self.say("info", f"그리퍼: {width:g}mm, {force:g}N")
+            if request is not self.voice.keys.generation:
+                return
             self.robot.gripper.move(width, force)
             self.width = self.robot.gripper.width()
         finally:
@@ -358,9 +445,13 @@ def make_app(desk):
         pushing, jobs = asyncio.create_task(push()), set()
         try:
             while True:
-                message = json.loads(await socket.receive_text())
+                raw = await socket.receive_text()
+                request = desk.voice.keys.generation
+                message = json.loads(raw)
                 if not isinstance(message, dict):
                     message = {}
+                if message.get("type") in ("write", "command", "grip", "move", "recover"):
+                    message["request"] = request
                 if message.get("type") == "beat":
                     desk.pendant.beat(id(socket))
                 elif message.get("type") in ("stop", "grip", "command", "write", *EDITS):      # 앞의 명령을 기다리지 않는다
@@ -393,7 +484,7 @@ def make_app(desk):
             if kind == "stop":
                 desk.stop("사용자")
             elif kind == "write":
-                desk.voice.write(message["text"])
+                desk.voice.write(message["text"], message["request"])
             elif kind == "talk":
                 desk.voice.talk()
             elif kind in ("hooks", "retry_hooks"):
@@ -427,14 +518,16 @@ def make_app(desk):
             kind = message["type"]
             if kind == "stop":
                 desk.stop("관리자")
+            elif kind in ("move", "grip", "recover") and message["request"] is not desk.voice.keys.generation:
+                return
             elif kind == "move":
                 desk.pendant.start(me, message)
             elif kind == "release":
                 desk.pendant.release(me)
             elif kind == "command":
-                desk.command(message.get("action"), message.get("tool"), "관리자")
+                desk.command(message.get("action"), message.get("tool"), "관리자", message["request"])
             elif kind == "grip":
-                desk.grip(message["width"], message["force"])
+                desk.grip(message["width"], message["force"], message["request"])
             elif kind == "save":
                 desk.save(message["name"], bool(message.get("replace")))
             elif kind == "delete":
@@ -457,7 +550,7 @@ def make_app(desk):
 
     @app.websocket("/ws/space")
     async def space_socket(socket: WebSocket):
-        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=저장한 맵 1=지금 보이는 점 2=로봇 공 3=후크 면 4=겉모양의 자리 5=작업장 면 6=쌓이는 지도"""
+        """3D 자료. 바뀐 것만 보낸다. 앞 4바이트는 0=저장한 맵 1=지금 보이는 점 2=로봇 공 3=후크 면 4=겉모양의 자리 5=작업장 면 6=쌓이는 지도 7=구분한 점"""
         if not same_site(socket.headers):
             return await socket.close(1008)
         await socket.accept()
@@ -466,8 +559,13 @@ def make_app(desk):
 
         async def push():
             sent, told = [b""] * 7, None
+            check = 0
             while True:
+                if time.monotonic() >= check:
+                    file = await asyncio.to_thread(latest_parts)
+                    check = time.monotonic() + 2
                 parts, about = desk.space.parts()
+                about = dict(about, classified=file is not None, folder=str(settings.DATA_DIR))
                 if about != told or about["live"]:
                     told = about
                     await socket.send_text(json.dumps({**about, "floor": (desk.table or 0.0) / 1000}, ensure_ascii=False))
@@ -481,7 +579,15 @@ def make_app(desk):
         pushing = asyncio.create_task(push())
         try:
             while True:
-                await socket.receive_text()
+                if await socket.receive_text() == "parts":
+                    file = await asyncio.to_thread(latest_parts)
+                    if not file:
+                        await socket.send_text(json.dumps({"split": {"error": "구분한 스캔이 없음"}}))
+                        continue
+                    info, points = await asyncio.to_thread(read_parts, file)
+                    await socket.send_text(json.dumps({"split": info}))
+                    if points:
+                        await socket.send_bytes((7).to_bytes(4, "little") + points)
         except (WebSocketDisconnect, RuntimeError, KeyError):
             pass
         finally:

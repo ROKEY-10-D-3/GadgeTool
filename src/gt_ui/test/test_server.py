@@ -237,6 +237,23 @@ def test_microphone_failure_leaves_typing(site, no_db):
     assert desk.turns[-1]["tool"] == "hammer"
 
 
+def test_typing_without_mic_recommends_hung_tool(site, no_db, monkeypatch):
+    """마이크가 없어도 작업을 물으면 걸린 공구를 권하고, 좋다고 한 뒤에만 보낸다."""
+    _, desk, _ = site
+    rows = [dict(tool=t, present=None, absent=None, hooks=hooks, place=None) for t, hooks in (("monkey_wrench", []), ("wrench", [4]))]
+    monkeypatch.setattr("gt_ui.voice.ToolDB.tools_for", lambda self, action, material: rows)
+    sent = []
+    monkeypatch.setattr(desk.link, "send", lambda *command: sent.append(command) or 1)
+    desk.voice.write("볼트 조이려면 뭐 써?")
+    assert desk.turns[-1]["kind"] == "ask" and "4번 렌치" in desk.turns[-1]["answer"] and not sent
+    desk.voice.write("네")
+    assert sent == [("deliver", "wrench")]
+    desk.voice.write("볼트 조이려면 뭐 써?")
+    desk.voice.write("취소")
+    desk.voice.write("네")
+    assert sent == [("deliver", "wrench"), ("cancel", "")]
+
+
 def test_remote_has_no_admin(site):
     _, desk, port = site
     desk.robot = None
@@ -316,6 +333,7 @@ def test_space(tmp_path, monkeypatch):
     save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
     monkeypatch.setattr("gt_ui.hooks.FOLDER", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
     monkeypatch.setattr("gt_ui.space3d.MAP", tmp_path / "cloud.ply")
+    monkeypatch.setattr("gt_ui.server.settings.DATA_DIR", str(tmp_path))
     endpoint = next(r.endpoint for r in make_app(desk).routes if r.path == "/ws/space")
     scans = desk.link.scans
     scans["robot"] = time.monotonic(), bytes(20)
@@ -337,6 +355,7 @@ def test_space(tmp_path, monkeypatch):
 
         async def receive():
             about = await until("text")
+            assert not about["classified"]
             assert "저장해 둔" in about["map"]["scan"] and "cloud_share" in about["map"]["live"]
             data = await until(0)
             assert np.allclose(np.frombuffer(data[:12], "<f4"), [.1, .2, .3]) and data[12:15] == bytes([1, 2, 3])
@@ -432,3 +451,34 @@ def test_board_messages(graph, monkeypatch):
         call.edit_hooks("v", []), call.hung("hammer", ["a", "b"], front=False), call.hung("hammer", ["a", "b"], front=True),
         call.home("hammer", ["a", "b"]), call.number("a", 2), call.lies("hammer"), call.gone("hammer"),
         call.empty("a")]
+
+
+def test_space_parts(monkeypatch):
+    async def directly(work, *args):
+        return work(*args)
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+    desk = Mock(table=0)
+    desk.link.lookers = 0
+    desk.space.parts.return_value = ([b""] * 7, {"live": False})
+    monkeypatch.setattr(shell, "skin", Mock())
+    monkeypatch.setattr("gt_ui.server.latest_parts", lambda: Path("parts.npz"))
+    read = Mock(return_value=({"at": "12:34"}, bytes(16)))
+    monkeypatch.setattr("gt_ui.server.read_parts", read)
+    endpoint = next(r.endpoint for r in make_app(desk).routes if r.path == "/ws/space")
+
+    async def work():
+        messages = asyncio.Queue()
+
+        async def receive():
+            if not read.called:
+                assert json.loads(await asyncio.wait_for(messages.get(), 2))["classified"]
+                return "parts"
+            assert json.loads(await messages.get())["split"]["at"] == "12:34"
+            assert await messages.get() == (7).to_bytes(4, "little") + bytes(16)
+            raise WebSocketDisconnect()
+
+        await endpoint(SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                       send_text=messages.put, send_bytes=messages.put))
+    asyncio.run(work())
+    read.assert_called_once_with(Path("parts.npz"))

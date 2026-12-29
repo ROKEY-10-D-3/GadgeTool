@@ -36,10 +36,10 @@ DROP = 5.0                    # 공구 밑면이 책상에서 이만큼 떠 있�
 ARM_POST = balls(ARM + [(0, (0, 0, -130), (0, 0, 0), 110)])
 
 
-def pose(F):
-    """홈포즈와 같은 어깨, 팔꿈치, 손목 조합만 쓴다."""
+def pose(F, wrist=1):
+    """홈포즈와 같은 어깨, 팔꿈치 조합만 쓴다. wrist: 손목도 홈포즈와 같으면 1, 뒤집으면 -1"""
     for name, q in posture.solutions(F):
-        if name == "어깨 앞, 팔꿈치 위, 손목 그대로":
+        if name == f"어깨 앞, 팔꿈치 위, 손목 {'그대로' if wrist > 0 else '뒤집음'}":
             return q
     raise Stop("홈포즈와 같은 팔 자세로 닿지 않습니다.")
 
@@ -74,18 +74,18 @@ def lying(tool, spot, table):
     return P @ [[s, -c, 0], [c, s, 0], [0, 0, 1]] + [x, y, table + r], r
 
 
-def blocking(cfg, name, hooks, scene, hung):
+def blocking(cfg, name, hooks, scene, hung, spot=SPOT, placed=()):
     """한 공구만 빼고 다시 계산해 길이 나는지 본다. 같은 후크 등 자리 오류는 그대로 알린다."""
     move = Take(cfg)
     hung = list(hung)
-    move.setup(name, hooks, scene, hung)
+    move.setup(name, hooks, scene, hung, spot, placed)
     try:
         move.check()
         return []
     except Stop:
         front = []
         for i, (other, _) in enumerate(hung):
-            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:])
+            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:], spot, placed)
             try:
                 move.check()
             except Stop:
@@ -99,6 +99,8 @@ def blocking(cfg, name, hooks, scene, hung):
 class Take(Return):
     def __init__(self, cfg):
         self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
+
+    wrist = 1
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
@@ -121,16 +123,17 @@ class Take(Return):
             raise Stop("놓을 자리는 x, y, 머리 방향 세 수로 적으세요.")
         log.info(f"{name}: 후크 여유 ±{margin:.1f}mm, 잡을 폭 {self.expected:.1f}mm")
 
-    def clear_path(self, path, widths, others, carrying=False, near=False, low=False):
-        """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다."""
+    def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=1):
+        """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다.
+        wrist: 1이면 홈포즈와 같은 손목, -1이면 뒤집은 손목, 0이면 관절로 가면서 손목을 뒤집는 중(J5가 0을 지나도 된다)"""
         side_min = hang.BESIDE if near else hang.TOOL_CLOSE
         floor_min = CLEAR if low else hang.TOOL_CLOSE
         for q in path:
             reach = posture.UPPER * np.sin(np.radians(q[1])) + posture.FORE * np.sin(np.radians(q[1] + q[2]))
-            if (np.abs(q) > hang.RANGE - hang.ROOM).any() or not (reach > 0 and q[2] > 0 and q[4] > 0):
+            if (np.abs(q) > hang.RANGE - hang.ROOM).any() or not (reach > 0 and q[2] > 0 and q[4] * wrist >= 0):
                 raise Stop("관절 범위를 벗어나거나 팔 자세가 바뀝니다.")
             why = posture.problem(hang.wrap(q), self.table)
-            if why:
+            if why and not (wrist == 0 and why.startswith("손목이 일직선")):     # 뒤에 볼 받침과의 거리는 아래 cramped가 본다
                 raise Stop(why)
             c, r = body(q, ARM_POST)
             for P, radius in others:
@@ -194,7 +197,7 @@ class Take(Return):
         grip_at, *pull = [hang.hand(p, self.tool, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
         away = self.rack.n * hang.AWAY
         front, _ = hang.hand(points[-1][1] + away, self.tool, self.rack, 0, self.camera_up)
-        q = pose(front)
+        q = pose(front, self.wrist)
         q[5] = middle[5] + posture.turn(middle, q)[5]
         enter = line(q, [grip_at])
         lift = line(enter[-1], pull[:1])
@@ -203,11 +206,14 @@ class Take(Return):
         go, carry, home = between(HOME, q), between(back[-1], middle), between(middle, HOME)
         close = max(0.0, self.expected - SQUEEZE)
         both = (self.expected, self.wide)
-        self.clear_path(go, [self.wide], self.hung)
-        self.clear_path(enter, both, self.others, near=True)
-        self.clear_path(enter[-1:], [close], self.others, near=True)
-        self.clear_path(np.vstack([lift, out]), both, self.others, True, near=True)
-        self.clear_path(np.vstack([back, carry, toward]), [self.expected], self.others, True)
+        turning = 1 if self.wrist > 0 else 0
+        self.clear_path(go, [self.wide], self.hung, wrist=turning)
+        self.clear_path(enter, both, self.others, near=True, wrist=self.wrist)
+        self.clear_path(enter[-1:], [close], self.others, near=True, wrist=self.wrist)
+        self.clear_path(np.vstack([lift, out]), both, self.others, True, near=True, wrist=self.wrist)
+        self.clear_path(back, [self.expected], self.others, True, wrist=self.wrist)
+        self.clear_path(carry, [self.expected], self.others, True, wrist=turning)
+        self.clear_path(toward, [self.expected], self.others, True)
         self.clear_path(down, both, self.others, True, low=True)
         self.clear_path(down[-1:], [close], self.others, low=True)
         P, radius = hang.solid(self.tool)
@@ -233,14 +239,15 @@ class Take(Return):
     def check(self):
         self.moves = None
         for spot in self.spots:
-            for self.camera_up in (True, False):
+            # 낮은 후크는 홈포즈와 같은 손목이면 팔뚝이 책상에 닿는다. 그때만 후크 쪽에서 손목을 뒤집는다
+            for self.wrist, self.camera_up in ((1, True), (1, False), (-1, True), (-1, False)):
                 try:
                     self.moves = self.plan(spot)
                 except Stop as e:
                     why = e
                     continue
                 self.spot = tuple(spot)
-                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}")
+                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}{'' if self.wrist > 0 else ', 후크에서 손목 뒤집음'}")
                 return self.moves
         raise Stop(f"빼서 놓을 길이 없습니다. {why}")
 

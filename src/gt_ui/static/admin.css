@@ -85,7 +85,10 @@ dialog div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22
 .three .stage { display: block; position: relative; flex: 1; min-height: 190px; overflow: hidden; }
 .three .look { position: static; justify-content: center; padding: 6px; gap: 6px; }
 .three .look button { font-size: 14px; padding: 0 7px; min-height: 38px; }
-.three .look div { display: flex; gap: 6px; }
+.three .look div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.three #kinds, .three #detail { width: 100%; margin: 0; text-align: center; overflow-wrap: anywhere; }
+#kinds button::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: 5px; border-radius: 50%; background: var(--dot); }
+#kinds button[aria-pressed="false"] { opacity: .65; text-decoration: line-through; }
 .three #source { width: 100%; font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 .three .tag { font-size: 12px; padding: 1px 5px; }
 .three .tag::before {
