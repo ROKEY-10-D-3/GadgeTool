@@ -230,7 +230,8 @@ def solid(tool):
     if tool["way"] == "hole":
         ring = tool["hole"] / 2 + 4
         P = [(ring * np.cos(a), ring * np.sin(a), 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
-        P += [(x, -y, 0) for x in (-tool["width"] / 2, tool["width"] / 2) for y in np.arange(ring, down, 8)]
+        wide = tool.get("body", tool["width"]) / 2           # 가는 곳을 잡아도 자루 전체는 등록한 폭으로 본다
+        P += [(x, -y, 0) for x in (-wide, wide) for y in np.arange(ring, down, 8)]
         P += [(ring * np.cos(a), ring * np.sin(a) - down + ring, 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
         if "foot" in tool:
             wide = tool["foot"] / 2 - r

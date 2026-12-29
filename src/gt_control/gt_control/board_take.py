@@ -110,6 +110,8 @@ class Take(Return):
         self.shift, self.hard = shift, hard
 
     wrist = 1
+    aside, tilted, board_room = 0.0, np.eye(3), np.inf     # 똑바로, 판에서 떨어져 든 공구. setup이 걸린 모양대로 바꾼다
+    grab = None               # board_look이 재서 고른 잡을 곳(hung_grip.Grab). 없으면 등록한 치수대로 잡는다
     remote = False            # 영상 창을 띄울 수 없으면 브라우저로 본다. 명령으로 켤 때 정한다
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
@@ -118,7 +120,10 @@ class Take(Return):
             raise Stop(f"{name}: 기울여서 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
         if tool["way"] == "fork":
             raise Stop(f"{name}: 손잡이 사이로 건 공구를 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
-        self.tool = {**tool, "deep": min(PAD, tool["thick"] / 2)}
+        if self.grab:
+            tool = {**tool, "grip": self.grab.grip, "width": self.grab.width,
+                    "body": max(tool["width"], self.grab.width)}
+        self.tool = {**tool, "deep": min(PAD, tool.get("handle", tool["thick"]) / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)
         self.rest = hang.rods(self.rack, [h[0] for h in self.hooks])
@@ -140,7 +145,18 @@ class Take(Return):
         if tool["way"] == "head" and shift[1] < 0:     # 망치 머리가 후크를 넘는 높이는 낮추지 않는다
             self.rise = self.offset - shift[1] * self.rack.u
         P, r = hang.hung(tool, self.hooks, self.rack)
-        self.hung = [*self.others, (P + self.offset, r)]
+        end = (hang.points(tool, self.hooks, self.rack)[-1][1] - self.hooks[0][1]) @ self.rack.n
+        # 후크 판보다 안쪽에는 걸릴 수 없다. 사진이 그렇게 재면 판에 닿은 것으로 본다
+        depth = max(self.grab.depth if self.grab else tool.get("seat", end), hang.PLATE + tool["thick"] / 2)
+        self.sunk = self.rack.n * (depth - end)              # 거는 길의 끝보다 실제로 얼마나 바깥(+), 안쪽(-)에 걸려 있는지
+        self.depth = depth
+        self.board_room = depth - tool["thick"] / 2            # 걸려 있는 공구와 판 사이
+        self.aside = self.grab.side - shift[0] if self.grab else 0.0      # 거는 점에서 본 잡을 곳의 오른쪽 거리
+        a = np.radians(self.grab.roll) if self.grab else 0.0
+        self.tilted = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        top, axes = hang.points(tool, self.hooks, self.rack)[-1][1], np.stack([self.rack.r, self.rack.u, self.rack.n])
+        P = ((P - top) @ axes.T) @ self.tilted.T @ axes + top
+        self.hung = [*self.others, (P + self.offset + self.sunk, r)]
         try:
             self.spots = np.atleast_2d(np.asarray(spot, float))
         except (TypeError, ValueError) as e:
@@ -148,6 +164,13 @@ class Take(Return):
         if not self.spots.size or self.spots.shape[1:] != (3,) or not np.isfinite(self.spots).all():
             raise Stop("놓을 자리는 x, y, 머리 방향 세 수로 적으세요.")
         log.info(f"{name}: 후크 여유 ±{margin:.1f}mm, 잡을 폭 {self.expected:.1f}mm")
+
+    def carried(self, q):
+        """손에 든 공구의 자세(4x4). 기운 채로 잡으면 거는 점이 손의 가운데에서 벗어나 있다."""
+        T = hang.held(q, self.tool, self.camera_up)
+        T[:3, 3] -= T[:3, 0] * self.aside
+        T[:3, :3] = T[:3, :3] @ self.tilted
+        return T
 
     def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=1):
         """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다.
@@ -185,14 +208,15 @@ class Take(Return):
                 if board < (0 if near else hang.TOOL_CLOSE) or side < side_min or floor < floor_min:
                     raise Stop(f"손가락 여유 부족(판 {board:.1f}, 옆 {side:.1f}, 책상 {floor:.1f}mm).")
             if carrying:
-                T = hang.held(q, self.tool, self.camera_up)
+                T = self.carried(q)
                 board, side = hang.tool_gap(T, self.tool, self.rack, self.rest if near else self.sticks, others)
                 P, radius = hang.solid(self.tool)
                 P = P @ T[:3, :3].T + T[:3, 3]
                 if P[:, 1].max() + radius > FRONT:
                     raise Stop(f"든 공구가 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
                 floor = P[:, 2].min() - radius - self.table
-                if board < (hang.SPARE if near else hang.TOOL_CLOSE) or side < side_min or floor < floor_min:
+                # 처음부터 판에 더 붙어 걸린 공구는 그 거리보다 가까워지지만 않으면 된다
+                if board < (min(hang.SPARE, self.board_room - 0.5) if near else hang.TOOL_CLOSE) or side < side_min or floor < floor_min:
                     raise Stop(f"공구 여유 부족(판 {board:.1f}, 옆 {side:.1f}, 책상 {floor:.1f}mm).")
                 if min((cdist(P, c) - r).min(), (cdist(P, hand) - radii).min()) - radius < posture.SELF:
                     raise Stop("든 공구가 팔이나 그리퍼 몸통에 너무 가깝습니다.")
@@ -221,6 +245,8 @@ class Take(Return):
         # 이미 걸린 공구를 비틀 수 없으므로 정면으로만 들어간다.
         points = [(name, p + self.rise) for name, p in hang.points(self.tool, self.hooks, self.rack)]
         points[-1] = points[-1][0], points[-1][1] + self.offset - self.rise
+        points[-2:] = [(name, p + self.sunk) for name, p in points[-2:]]      # 걸린 깊이에서 똑바로 든 다음 막대를 따라 나온다
+        points = [(name, p + self.aside * self.rack.r) for name, p in points]                  # 기울어 걸리면 거는 점과 잡을 곳이 벗어난 거리가 다르다
         grip_at, *pull = [hang.hand(p, self.tool, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
         self.pull = np.array([grip_at, *pull]) - TCP_LENGTH * self.rack.n
         away = self.rack.n * hang.AWAY
@@ -245,7 +271,7 @@ class Take(Return):
         self.clear_path(down, both, self.others, True, low=True)
         self.clear_path(down[-1:], [close], self.others, low=True)
         P, radius = hang.solid(self.tool)
-        T = hang.held(down[-1], self.tool, self.camera_up)
+        T = self.carried(down[-1])
         placed = P @ T[:3, :3].T + T[:3, 3] - [0, 0, DROP]
         if placed[:, 1].max() + radius > DESK_END:
             raise Stop(f"놓은 공구가 책상 끝(y {DESK_END})을 넘습니다.")

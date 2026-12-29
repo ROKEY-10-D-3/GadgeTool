@@ -45,7 +45,8 @@ def test_두_자리와_빼는_길(name, hooks):
 
 
 def result(**changes):
-    return SimpleNamespace(**(dict(ok=True, why="", side=1., up=-1., roll=2., width=17., front=-3., seen=dict(measured=2)) | changes))
+    return SimpleNamespace(**(dict(ok=True, why="", side=1., up=-1., roll=2., width=17., front=-3., middle=float("nan"),
+                                  spots=((51., 1.5, 13.), (71., .5, 17.)), seen=dict(measured=2)) | changes))
 
 
 def test_보정_한계():
@@ -97,7 +98,9 @@ def test_찍고_홈에서_재고_보정한_자리로_빼기(camera, tmp_path):
     assert p.expected == 16 and np.allclose(p.q, bl.HOME)
     top = hang.points(p.tool, p.hooks, p.rack)[-1][1]
     at = hang.held(p.moves[1].path[-1], p.tool, p.camera_up)[:3, 3]
-    assert np.allclose(at, top + p.rack.r - p.rack.u)
+    # 옆은 거는 점(1)이 아니라 잡을 곳에서 잰 값(0.5), 깊이는 후크 판에 닿은 16.5. 거는 길의 끝은 21.5다
+    assert np.allclose(at, top + 0.5 * p.rack.r - p.rack.u + (4 + 12.5 - 21.5) * p.rack.n, atol=0.05)
+    assert p.grab.grip == 70 and p.tool["deep"] == 7.5
     folder, = tmp_path.glob("look_*")
     assert len(json.loads((folder / "views.json").read_text())["views"]) == 2
     values = json.loads((folder / "hung.json").read_text())
@@ -113,6 +116,52 @@ def test_재기_실패나_초과면_빼지_않음(camera, tmp_path, m, why):
         camera.run()
     assert not camera.widths and np.allclose(camera.q, bl.HOME)
     assert next(tmp_path.glob("look_*/hung.json")).is_file()
+
+
+def test_면적의_중심에_가까운_곳을_잡고_막히면_다음_자리로(camera, monkeypatch):
+    p = camera
+    p.shift, p.go = (1, -1), True
+    p.choose(result(middle=52.))
+    assert p.grab.grip == 50 and p.expected == 13 and p.wide == 13 + hang.OPEN
+    check = bl.Look.check
+
+    def blocked(self):
+        if self.grab.grip < 60:
+            raise Stop("막힘")
+        return check(self)
+    monkeypatch.setattr(bl.Look, "check", blocked)
+    p.setup(*p.args)
+    assert p.grab is None
+    p.choose(result(middle=52.))
+    assert p.grab.grip == 70 and p.expected == 16
+    with pytest.raises(Stop, match="잡을 곳"):
+        p.choose(result(spots=()))
+
+
+def test_후크_판보다_안쪽으로_재지면_판에_닿은_것으로_봄(camera):
+    camera.shift = (1, -1)
+    camera.choose(result(front=-3.9))
+    assert camera.board_room == hang.PLATE
+
+
+def test_든_공구는_기울기와_옆_차이까지_넣어_여유를_봄(camera):
+    p = camera
+    p.shift = (1, -1)
+    p.choose(result())
+    q = p.moves[1].path[-1]                                    # 막 잡은 순간의 든 공구는 걸려 있던 공구와 같은 자리다
+    P, _ = hang.solid(p.tool)
+    T = p.carried(q)
+    assert np.allclose(P @ T[:3, :3].T + T[:3, 3], p.hung[-1][0], atol=0.05)
+    tail = T[:3, :3] @ [0, -1, 0]
+    assert np.isclose(np.degrees(np.arcsin(tail @ p.rack.r)), 2)  # 자루 끝이 오른쪽으로 2도
+
+
+def test_가는_자리를_잡아도_렌치_자루_폭은_등록한_폭():
+    p = bl.Look(CFG)
+    p.setup("wrench", [3], SCENE)
+    before = hang.solid(p.tool)[0]
+    p.choose(result(side=0., up=0., roll=0., front=0., spots=((70., 0., 10.),)))
+    assert p.expected == 10 and np.allclose(hang.solid(p.tool)[0], before)
 
 
 def test_찍으러_가는_도중_멈춤(camera):

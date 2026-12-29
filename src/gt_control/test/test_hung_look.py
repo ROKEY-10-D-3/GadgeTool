@@ -79,3 +79,27 @@ def test_빈_후크와_가림과_사진_불일치():
     for shots in ([shot(None)], [shot(0, cover=True)], [front], [shot(-5), shot(5)], [shot(0), shot(None)]):
         result = measure(shots, R, HOOKS, HAMMER)
         assert not result.ok and result.why
+
+
+def test_자루가_머리보다_얇고_판에_붙어_걸린_망치():
+    tool = dict(HAMMER, handle=15, seat=17.5)
+    image, depth, K, T = shot(5, front=-4)                       # 두께 가운데가 판에서 17.5
+    depth[depth == 370] = 375                                     # 자루 앞면은 25
+    assert (depth == 375).any()
+    thick = measure([(image, depth, K, T)], R, HOOKS, HAMMER)
+    assert not thick.ok and thick.front == -9
+    m = measure([(image, depth, K, T)], R, HOOKS, tool)
+    assert m.ok and m.front == 0, m
+
+
+def test_잡을_곳은_기운_자루를_따라감():
+    m = measure([shot(5, roll=4)], R, HOOKS, HAMMER)
+    assert m.ok and len(m.spots) >= 5
+    for down, side, width in m.spots:
+        assert abs(side - (5 + (down + m.up) * np.tan(np.radians(4)))) < 1 and abs(width - 16) < 1
+    # 머리 70x25와 자루 16x125의 중심은 거는 점에서 약 28 아래
+    whole = measure([shot(0, roll=0)], R, HOOKS, dict(HAMMER, down=130))
+    assert whole.spots[-1][0] >= 105                               # 등록한 grip(70)보다 훨씬 아래까지 찾는다
+    assert abs(whole.middle + whole.up - (125 * 16 * 62.5 - 70 * 25 * 12.5) / (125 * 16 + 70 * 25)) < 2
+    cut = measure([shot(0, roll=0)], R, HOOKS, dict(HAMMER, down=80))
+    assert cut.ok and np.isnan(cut.middle)

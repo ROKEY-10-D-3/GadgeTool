@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import grip, hang, posture, settings
+from gt_control import grip, hang, hung_grip, posture, settings
 from gt_control.board_return import step_option
 from gt_control.board_take import SPOT, Take, no_window, pose
 from gt_control.hang_run import hung_option, read_hung, scene_dir
@@ -36,6 +36,7 @@ class Look(Take):
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         self.args = name, hooks, scene, hung, spot, placed
+        self.grab = None                 # 앞서 고른 자리를 다른 공구나 다시 재기에 쓰지 않는다
         super().setup(*self.args)
 
     def window(self, T):
@@ -140,8 +141,28 @@ class Look(Take):
         if m.ok and m.seen.get("measured", 0) < len(shots):
             raise Stop(f"사진 {len(shots)}장 가운데 {m.seen.get('measured', 0)}장만 쟀습니다. 두 장이 모두 맞아야 뺍니다.")
         self.shift = correction(m, self.expected)
-        log.info(f"보정: 오른쪽 {m.side:.1f}mm, 위 {m.up:.1f}mm. 잡을 폭은 등록한 {self.expected:.1f}mm")
+        log.info(f"보정: 거는 점 오른쪽 {m.side:.1f}mm, 위 {m.up:.1f}mm")
+        self.choose(m)
         return True
+
+    def choose(self, m):
+        """무게중심에 가까운 자리부터 길을 계산해 보고, 손이 들어가는 첫 자리로 정한다."""
+        tool, why = self.tool, "손끝이 고르게 닿을 곳이 없습니다."
+        end = (hang.points(tool, self.hooks, self.rack)[-1][1] - self.hooks[0][1]) @ self.rack.n
+        goal, by = hung_grip.center(m, tool)
+        for grab in hung_grip.choices(m, tool, tool.get("seat", end) + m.front):
+            self.grab = grab
+            try:
+                super().setup(*self.args)
+                self.check()
+            except Stop as e:
+                why = e
+                log.info(f"거는 점에서 {grab.grip:.0f}mm는 건너뜁니다. {e}")
+                continue
+            log.info(f"잡을 곳: 거는 점에서 {grab.grip:.0f}mm({by} {goal:.0f}mm), 오른쪽 {grab.side:.1f}mm, "
+                     f"폭 {grab.width:.1f}mm, 판에서 {self.depth:.1f}mm(잰 값 {grab.depth:.1f}), 돌아가려는 힘 {grab.twist:.2f}Nm")
+            return
+        raise Stop(f"잡을 곳을 정하지 못했습니다. {why}")
 
     def run(self):
         try:
@@ -153,7 +174,6 @@ class Look(Take):
         try:
             if not self.inspect(measure):
                 return False
-            super().setup(*self.args)
             if not pull:
                 return True
             return super().run()   # 보정한 자리로 길을 다시 검사한 뒤에만 움직인다

@@ -12,6 +12,8 @@ import numpy as np
 
 S = 4                         # 판을 정면으로 편 사진의 1mm당 화소 수
 X, Y = 60, 50                 # 거는 점 왼쪽, 위쪽 여백
+PADS = 10.0                   # 손끝 면의 절반 폭. 잡을 곳에서 위아래로 이만큼 닿는다
+EVEN = 1.5                    # 손끝이 닿는 동안 옆면이 이보다 들쭉날쭉하면 잡을 곳으로 쓰지 않는다
 
 
 class Hung(NamedTuple):
@@ -23,6 +25,13 @@ class Hung(NamedTuple):
     width: float
     seen: dict
     front: float             # 예상한 자리에서 판 바깥으로 벗어난 거리(mm)
+    spots: tuple = ()        # 잡을 만한 곳들 (예상한 거는 점에서 아래로, 오른쪽으로 벗어난 거리, 폭)
+    middle: float = float("nan")    # 예상한 거는 점에서 보이는 면적의 중심까지 아래로. 다 보이지 않으면 nan
+
+
+def seat(tool, out):
+    """걸렸을 때 판에서 공구 두께의 가운데까지. 재어 둔 값(seat)이 없으면 거는 길의 끝 out으로 본다."""
+    return tool.get("seat", out)
 
 
 def surface(gray, depth, H, distance, out, thick):
@@ -74,7 +83,8 @@ def anchor(mask, tool):
     return 0, y
 
 
-def outline(gray, tool, seen):
+def silhouette(gray, tool):
+    """판을 편 사진에서 공구만 1인 그림"""
     black, white = np.percentile(gray, [3, 50])
     if white < 90 or black > white*0.5:
         raise ValueError("어두운 공구가 보이지 않음")
@@ -85,7 +95,28 @@ def outline(gray, tool, seen):
     ids = [i for i in ids if (labels[Y*S:, (X-18)*S:(X+18)*S] == i).sum() > 300*S*S]
     if len(ids) != 1:
         raise ValueError("공구가 없거나 자루가 가려짐")
-    mask = (labels == ids[0]).astype(np.uint8)
+    return (labels == ids[0]).astype(np.uint8)
+
+
+def whole(gray, tool, angle, places):
+    """공구 끝까지 편 사진에서 (면적의 중심까지 아래로, 잡을 만한 곳들). 다 보이지 않으면 (nan, 받은 places)
+    면적의 중심은 두께와 재질이 고르다고 보고 무게중심 대신 쓴다."""
+    nothing = float("nan"), places
+    try:
+        mask = silhouette(gray, tool)
+    except ValueError:
+        return nothing
+    if mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any():
+        return nothing
+    at = np.nonzero(mask)[0]
+    y = np.arange(23, at.max()/S-Y, 0.5)
+    rows = mask[((Y+y)*S).astype(int)]
+    left, right = rows.argmax(1)/S-X, X-rows[:, ::-1].argmax(1)/S
+    return float(at.mean()/S-Y), grips(y, left, right, np.tan(np.radians(angle)), tool)
+
+
+def outline(gray, tool, seen):
+    mask = silhouette(gray, tool)
     y = np.arange(23, tool["grip"]+23, 0.5)
     rows = mask[((Y+y)*S).astype(int)]
     left = rows.argmax(1)/S-X
@@ -115,7 +146,32 @@ def outline(gray, tool, seen):
     if (abs(width-tool["width"]) > 4 or (band.sum(1) == 0).any()
             or (abs(a+width/2) > 1.5).mean() > 0.2 or (abs(b-width/2) > 1.5).mean() > 0.2):
         raise ValueError("잡을 곳의 양쪽 윤곽이 불분명함")
-    return side, up, np.degrees(angle), width
+    return (side, up, np.degrees(angle), width), grips(y, left, right, slope, tool)
+
+
+def grips(y, left, right, slope, tool):
+    """{아래로 내려온 거리: (오른쪽, 폭)}. 손끝이 닿는 길이만큼 양쪽 옆면이 곧은 곳만"""
+    out = {}
+    for down in np.arange(np.ceil((y[0]+PADS)/5)*5, y[-1]-PADS+0.1, 5):
+        near = abs(y-down) <= PADS
+        a, b = (edge[near]-slope*(y[near]-down) for edge in (left, right))
+        if max(np.ptp(np.percentile(e, [5, 95])) for e in (a, b)) > EVEN:
+            continue
+        low, high = np.percentile(a, 5), np.percentile(b, 95)       # 평평한 손끝은 튀어나온 곳에 먼저 닿는다
+        if abs(high-low-tool["width"]) > 5:                          # 자루가 아니라 머리나 반대쪽 끝이다
+            continue
+        out[float(down)] = (low+high)/2, high-low
+    return out
+
+
+def common(found):
+    """모든 사진에서 같은 자리로 잰 곳만 가운데값으로 남긴다."""
+    out = []
+    for down in sorted(set.intersection(*(set(f) for f in found))):
+        v = np.array([f[down] for f in found])
+        if (np.ptp(v, axis=0) <= [2, 1.5]).all():
+            out.append((down, *np.median(v, axis=0).tolist()))
+    return tuple(out)
 
 
 def measure(shots, rack, hooks, tool):
@@ -133,9 +189,13 @@ def measure(shots, rack, hooks, tool):
     if len(hooks) != (1 if tool["way"] == "hole" else 2):
         return fail("후크 수가 맞지 않음")
     spot = hang.points(tool, hooks, rack)[-1][1]
-    out = (spot-hooks[0][1]) @ rack.n
+    path_end = (spot-hooks[0][1]) @ rack.n
+    out = seat(tool, path_end)
+    spot = spot + rack.n*(out-path_end)
+    handle = tool.get("handle", tool["thick"])               # 깊이는 자루에서 잰다. 망치는 머리보다 얇다
     size = (2*X*S, round((Y+tool["grip"]+35)*S))
-    values, shifts = [], []
+    values, shifts, found, middles = [], [], [], []
+    full = (size[0], round((Y+tool.get("down", 160)+25)*S))     # 면적의 중심은 공구 끝까지 봐야 안다
     why = ""
     for image, depth, K, T in shots:
         if image is None or (depth is not None and depth.shape != image.shape[:2]):
@@ -154,13 +214,20 @@ def measure(shots, rack, hooks, tool):
         patch = cv2.warpPerspective(gray, H, size, flags=flags)
         distance = (T[:3, 3]-spot) @ rack.n
         try:
-            shift = surface(patch, depth, H, distance, out, tool["thick"])
+            shift = surface(patch, depth, H, distance, out, handle)
             if shift is not None:
                 seen["depth"] += 1
                 shifts.append(shift)
                 H[:, 2] += A @ rack.n * shift
                 patch = cv2.warpPerspective(gray, H, size, flags=flags, borderValue=255)
-            values.append(outline(patch, tool, seen))
+            value, places = outline(patch, tool, seen)
+            values.append(value)
+            q = H @ np.array([[0, full[0], 0, full[0]], [0, 0, full[1], full[1]], [1]*4])
+            uv, center = q[:2].T / q[2, :, None], float("nan")
+            if (uv >= 0).all() and (uv < image.shape[1::-1]).all():
+                center, places = whole(cv2.warpPerspective(gray, H, full, flags=flags, borderValue=255), tool, value[2], places)
+            found.append(places)
+            middles.append(center)
             seen["measured"] += 1
         except ValueError as e:
             why = str(e)
@@ -178,7 +245,8 @@ def measure(shots, rack, hooks, tool):
     seen.update(zip(("side_range", "up_range", "roll_range", "width_range"), spread.round(2).tolist()))
     if (spread > [2, 2, 2, 1.5]).any() or np.ptp(shifts) > 6:
         return fail("사진마다 공구 위치나 폭이 다름")
-    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front)
+    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front, common(found),
+                float(np.median(middles)) if np.ptp(middles) <= 6 else float("nan"))
 
 
 def scan(folder):
