@@ -19,7 +19,9 @@ SCENE = os.path.join(os.path.dirname(__file__), "scene")
 
 
 class SimReturn(br.Return, Sim):
-    drop = False
+    ask = Sim.ask
+    drop = got = False
+    clients = {}
 
     def __init__(self, *a, hung=(), **kw):
         Sim.__init__(self, *a, **kw)
@@ -76,6 +78,7 @@ def test_컬러에서_막히면_같은_사진으로_다시_찾지_않음(monkeyp
 
 def test_다시_찾으면_찍기_전에_기본_상자를_그림():
     p = object.__new__(br.Return)
+    p.go = False
     p.path, p.aim, p.ask = [], Mock(), Mock(side_effect=["r", "q"])
     p.show_roi(tp.WHOLE)
 
@@ -95,8 +98,8 @@ def world(deg=-90.0):
 
 @pytest.mark.parametrize("deg", [-90.0, 90.0])
 def test_찾아서_집고_걸고_홈으로_옴(deg):
-    f = SimReturn(world(deg), answers=[""] * 5, thing=18.0)
-    assert f.run() is True
+    f = SimReturn(world(deg), answers=[""], thing=18.0)
+    assert f.run() is True and not f.seen                 # 한 번만 물었으면 걸린 것을 본 사람이 없다
     assert np.abs(f.q - HOME).max() < 0.1 and not f.answers
     a = np.radians(deg)
     end = np.array([400.0, 40.0]) + 95 * np.array([np.cos(a), np.sin(a)])        # 진짜 머리 끝
@@ -107,6 +110,23 @@ def test_찾아서_집고_걸고_홈으로_옴(deg):
     off = spot - np.mean([h[1] for h in f.hooks], 0)
     assert abs(off @ f.rack.r) < 3 and 0 < off @ f.rack.u - hang.ROD / 2 < 14
     assert forward(f.opened)[-1][:3, 2] @ f.rack.n < -0.98
+
+
+def test_반납도_단계마다_확인():
+    f = SimReturn(world(), thing=18.0)
+    f.go, f.ask = False, Mock(return_value="")
+    assert f.run() and f.seen
+    assert [c.args[1] for c in f.ask.call_args_list] == [
+        "둘레를 비우고 홈포즈로", "볼 자리로", "잡을 곳을 보세요", "공구 위로", "손가락 벌리기", "내려가기",
+        "잡기", "들어 올리기", "후크 앞으로", "걸기", "내려 걸기", "손가락 벌리기", "뒤로 빠지기", "홈포즈로"]
+
+
+def test_반납_전에_쥐고_있으면_움직이지_않음():
+    f = SimReturn(world())
+    f.got = True
+    with pytest.raises(Stop, match="비어"):
+        f.run()
+    assert not f.moves and not f.log and f.got
 
 
 def test_든_채_떨어뜨리면_멈춤():
@@ -124,11 +144,19 @@ def test_못_잡으면_걸러_가지_않음():
     assert not f.track
 
 
-@pytest.mark.parametrize("answers", [["q"], ["", "q"]])
-def test_그만두면_집지_않고_홈으로(answers):
+def test_폭이_다른_공구를_잡으면_놓고_올라옴():
+    f = SimReturn(world(), answers=[""], thing=28.0)
+    with pytest.raises(Stop, match="아닙니다"):
+        f.run()
+    assert not f.track and f.held is None and f.opening == f.found.grasp.open_to and f.log[-1] > 0
+
+
+@pytest.mark.parametrize("answers", [["q"], ["", "q"], ["", "", "q"]])
+def test_그만두면_집지_않고_멈춤(answers):
     f = SimReturn(world(), answers=answers, thing=18.0)
+    f.go = False
     assert f.run() is False
-    assert not f.log and np.abs(f.q - HOME).max() < 0.1
+    assert not f.log and np.allclose(f.q, br.look_pose() if len(answers) == 3 else HOME) and not f.answers
 
 
 def test_머리에_바짝_잡으면_걸_수_없음(monkeypatch):
@@ -328,9 +356,26 @@ def test_YOLO가_렌치라고_본_것에서만_구멍을_찾는다():
 
 def test_YOLO가_렌치를_못_찾으면_집지_않는다():
     parts = two_rings(np.array([400.0, 120.0]), 0.0)
-    f = ColorWrench([BENCH, *parts], answers=["q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f = ColorWrench([BENCH, *parts], answers=[""], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
     f.parts, f.eyes = parts, FakeEyes(f, ("monkey_wrench", parts))
-    assert f.run() is False and not f.log
+    with pytest.raises(Stop):
+        f.run()
+    assert f.eyes.asked and not f.log
+
+
+def test_다시_찍을_때_YOLO가_꺼지면_집지_않는다():
+    class Once(FakeEyes):
+        def see(self, bgr):
+            if self.asked:
+                raise br.NoEyes("꺼짐")
+            return super().see(bgr)
+
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear, f.eyes = parts, 1.0, Once(f, ("wrench", parts))
+    with pytest.raises(Stop, match="YOLO"):
+        f.run()
+    assert not f.log
 
 
 def test_YOLO가_꺼지면_구멍_크기로_고른다():
@@ -342,3 +387,14 @@ def test_YOLO가_꺼지면_구멍_크기로_고른다():
     f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
     f.parts, f.clear, f.eyes = parts, 1.0, Dead(f)
     assert f.run() is True and f.eyes is None
+
+
+def test_다시_찍어_공구가_움직였으면_집지_않음(monkeypatch):
+    p = object.__new__(br.Return)
+    p.found, p.aim, p.ask = object(), Mock(), Mock()
+    p.look = Mock(return_value=(None, "새 사진", "새 자세"))
+    monkeypatch.setattr(br, "same_tool", Mock(return_value=False))
+    with pytest.raises(Stop, match="움직였습니다"):
+        p.search("사진", "자세")
+    assert p.aim.call_args_list == [(("사진", "자세"),), (("새 사진", "새 자세"),)]
+    p.ask.assert_not_called()

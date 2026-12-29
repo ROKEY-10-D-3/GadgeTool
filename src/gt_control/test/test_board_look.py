@@ -83,13 +83,14 @@ def camera(monkeypatch, tmp_path):
 def test_기본은_두_장_찍고_홈에서_재기만(camera):
     assert camera.pull is False and camera.run()
     assert len(camera.shots) == 2 and camera.shift == (1, -1)
-    assert camera.asked[-1] == "걸린 공구 재기" and np.allclose(camera.q, bl.HOME)
+    assert camera.asked == ["둘레를 비우고 홈포즈로"] and np.allclose(camera.q, bl.HOME)
     assert not camera.widths and not camera.events
 
 
 def test_찍고_홈에서_재고_보정한_자리로_빼기(camera, tmp_path):
     p = camera
     p.pull = True
+    p.go = False
     assert p.run()
     assert p.asked[:7] == ["둘레를 비우고 홈포즈로", "볼 자리 1로", "1번 찍기", "볼 자리 2로", "2번 찍기",
                            "홈포즈로 복귀", "걸린 공구 재기"]
@@ -122,6 +123,7 @@ def test_찍으러_가는_도중_멈춤(camera):
 
 
 def test_깊이가_비면_재기_전에_멈춤(camera, monkeypatch):
+    camera.go = False
     bgr, depth, _ = camera.look("")
     monkeypatch.setattr(camera, "look", lambda note: (bgr, np.zeros_like(depth), camera.posj()))
     with pytest.raises(Stop, match="깊이가 없습니다"):
@@ -130,6 +132,7 @@ def test_깊이가_비면_재기_전에_멈춤(camera, monkeypatch):
 
 
 def test_두번째_촬영_취소(camera):
+    camera.go = False
     camera.refuse = "2번 찍기"
     assert camera.run() is False
     assert len(camera.shots) == 1 and not camera.widths
