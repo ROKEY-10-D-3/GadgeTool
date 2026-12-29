@@ -3,7 +3,8 @@
   ros2 run gt_control hang                   모든 공구와 후크의 결과를 보여 준다
   ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene. 공구 치수는 tools.json에서 읽는다
 
-거는 방법은 두 가지다. hole은 공구의 구멍을 후크 하나에 끼우고, head는 머리를 후크 두 개에 얹는다.
+거는 방법은 세 가지다. hole은 공구의 구멍을 후크 하나에 끼우고, head는 머리를 후크 두 개에 얹고,
+fork는 벌어진 두 손잡이 사이로 후크 하나를 넣어 갈라진 곳을 얹는다(롱노즈). fork만 손잡이를 옆에서 비스듬히 잡는다.
 공구는 손잡이를 잡았고, 거는 쪽이 위이며, 공구의 넓은 면이 손의 방향과 수직이라고 본다.
 카메라는 손 위쪽에 둔다. 아래쪽에 두면 후크와 공구의 구멍이 화면 밖으로 나간다. 위쪽으로 갈 수 없을 때만 아래를 쓴다.
 구멍 위치는 잡은 점에서 계산하므로 카메라로 다시 보지 않는다. 손안에서 미끄러지면 그만큼 틀린다."""
@@ -34,6 +35,8 @@ LEANS = (30.0, 20.0, 0.0)     # 휜 후크에 구멍을 끼울 때 기울이는 
 STAND = (2.5, -5.5)           # 꺾인 곳에서 막대를 따라 이만큼 바깥부터 이만큼 안쪽까지 공구를 세운다
 ERROR = 4.0                   # 구멍이 한쪽으로 이만큼 빗나가도 들어가야 한다. 실기로 재서 고친다
 BEFORE = (20.0, 60.0, 100.0)  # 후크 끝에서 이만큼 앞까지 한 번에 간다. 공구가 걸릴 것 같으면 더 멀리서 곧게 들어간다
+ENTER = 15.0                  # fork를 넣을 때 갈라진 곳이 후크 끝보다 이만큼 높다. 손잡이 사이는 아래로 갈수록 넓다
+DROP = 3.0                    # fork는 후크보다 이만큼 위에서 놓는다. 갈라진 점을 몇 mm 틀려도 후크를 누르지 않는다
 OVER = 8.0                    # 머리를 얹을 때 후크 끝보다 이만큼 높이 넘어간다
 SPARE = 5.0                   # 공구와 후크 판 사이에 남기는 거리
 AWAY = 120.0                  # 놓은 뒤 뒤로 빠지는 거리
@@ -46,6 +49,8 @@ RANGE = np.array([*LIMIT[:5], 200.0])          # J6만 조금 넓게 쓴다. 180
 ROOM = 2.0                    # 쓰기로 한 관절 범위 끝까지 적어도 이만큼(도) 남긴다. 로봇의 실제 한계는 더 넓다
 TURNS = (0, 10, -10, 20, -20, 30, -30, 40, -40)       # 정면으로 안 닿을 때 손을 좌우로 트는 각도
 TABLE_WIDTH = 1.0             # table_z를 잴 때의 손가락 폭. ruler_hold.yaml의 table_width와 같은 값
+# 벌어진 롱노즈의 뼈대(가로, 갈라진 곳에서 위로). 날 끝에서 손잡이 끝까지. 2026-12-29에 자를 대고 찍은 사진 한 장에서 어림했다
+SHAPE = (13, 68), (11, 40), (9, 8), (20, -20), (33, -42), (39, -60), (40, -74)
 PARTS = balls([p for p in ARM if p[0] >= 2] + [(5, (0, 0, 20), (0, 0, 120), 55), (5, (-30, 78, 15), (95, 78, 15), 50)])
 FINGER = 14.5                 # 손가락을 감싸는 반지름. RG2 모형의 폭 20, 두께 11.4에 손끝 고무를 더해 감싼다
 
@@ -132,7 +137,7 @@ def depths(tool, hooks, before=BEFORE[0]):
 
 
 def fit(tool, hooks):
-    """hooks: hole이면 후크 하나, head면 (왼쪽, 오른쪽) 두 개. 로봇이 볼 때의 왼쪽이다."""
+    """hooks: hole과 fork면 후크 하나, head면 (왼쪽, 오른쪽) 두 개. 로봇이 볼 때의 왼쪽이다."""
     if tool["way"] == "hole":
         tall = max(b - a for a, b in (through(tool, [hooks[0][2]], d) for d in depths(tool, hooks)))
         margin = (tool["hole"] - tall) / 2
@@ -140,6 +145,9 @@ def fit(tool, hooks):
             margin = lean_room(tool, LEANS[0])
             return Fit(margin >= tool["error"], margin, f"구멍 {tool['hole']:.0f}, {LEANS[0]:.0f}도 기울여")
         return Fit(margin >= ERROR, margin, f"구멍 {tool['hole']:.0f}, 지나는 막대 높이 {tall:.0f}")
+    if tool["way"] == "fork":
+        margin = (tool["gap"] - ROD) / 2
+        return Fit(margin >= ERROR, margin, f"손잡이 사이 {tool['gap']:.0f}")
     half = np.linalg.norm(hooks[0][1] - hooks[1][1]) / 2
     between_rods = half - ROD / 2 - tool["neck"] / 2             # 손잡이가 막대에 닿기까지
     on_rods = min(tool["left"], tool["right"]) - half            # 머리가 막대 가운데를 벗어나기까지
@@ -153,9 +161,9 @@ def points(tool, hooks, rack, before=BEFORE[0]):
     out = []
     for d in depths(tool, hooks, before):
         low, high = through(tool, kinds, d)
-        out.append((d, (low + high) / 2 if tool["way"] == "hole" else high + OVER))
+        out.append((d, (low + high) / 2 if tool["way"] == "hole" else high + (ENTER if tool["way"] == "fork" else OVER)))
     keep = corners(out)
-    rest = ROD / 2 - (tool["hole"] / 2 if tool["way"] == "hole" else 0)
+    rest = ROD / 2 + {"hole": -tool.get("hole", 0) / 2, "head": 0, "fork": DROP}[tool["way"]]
     at = lambda d, up: o + rack.n * d + rack.u * up
     return [("밀어 넣기" if k else "후크 앞", at(*p)) for k, p in enumerate(keep)] + [("내려 걸기", at(keep[-1][0], rest))]
 
@@ -227,6 +235,11 @@ def solid(tool):
         if "foot" in tool:
             wide = tool["foot"] / 2 - r
             P += [(x, -y, 0) for x in np.linspace(-wide, wide, 5) for y in np.arange(down - 50, down - r + 1, 10)]
+    elif tool["way"] == "fork":                              # 갈라진 곳 위의 날과 아래로 벌어지는 두 손잡이
+        P = []
+        for a, b in zip(SHAPE, SHAPE[1:]):
+            n = max(2, int(np.hypot(*np.subtract(b, a)) / 7) + 2)
+            P += [(s * x, y, 0) for x, y in np.linspace(a, b, n) for s in (-1, 1)]
     else:
         P = [(x, y, 0) for x in np.linspace(-tool["left"], tool["right"], 9) for y in (r, 30 - r)]
         P += [(0, -y, 0) for y in np.arange(8, down, 8)]
@@ -255,10 +268,14 @@ def reach(tool):
 
 def hand(spot, tool, rack, angle, flip, lean=0.0):
     """거는 점이 spot에 있을 때의 (플랜지 자세, 공구 자세). angle: 위 축으로 튼 각도, flip: 카메라가 위인지,
-    lean: 공구 위쪽을 판으로 기울인 각도"""
+    lean: 공구 위쪽을 판으로 기울인 각도. fork는 집을 때 잰 hold를 써서 손잡이를 비스듬히 잡은 그대로 간다."""
     R = Rotation.from_rotvec(rack.u * np.radians(angle)).as_matrix()
     n, r, a = R @ rack.n, R @ rack.r, np.radians(lean)
     n, u = np.cos(a) * n + np.sin(a) * rack.u, np.cos(a) * rack.u - np.sin(a) * n
+    if tool["way"] == "fork":
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.stack([r, u, n], 1), spot
+        return T @ tool["hold"], T
     x = -r if flip else r                                        # 손가락이 오므라드는 방향
     F, T = np.eye(4), np.eye(4)
     F[:3, :3] = np.stack([x, np.cross(-n, x), -n], 1)
@@ -317,8 +334,31 @@ def carry(q, spot, tool):
     return {**tool, "grip": float(abs(along)), "deep": float(-back)}, bool(along > 0), float(side)
 
 
+def carry_fork(q, seat, mid, tool):
+    """한쪽 손잡이를 집은 순간의 관절각과 갈라진 곳(gt_vision.plier.Seat)으로 (hold를 넣은 공구, 카메라가 위인지).
+    hold는 공구에서 본 플랜지의 자세(4x4)다. mid는 공구 두께 가운데의 높이."""
+    u, n = np.array([*seat.way, 0.0]), np.array([0, 0, 1.0])
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = np.stack([np.cross(u, n), u, n], 1), [*seat.point, mid]
+    hold = np.linalg.inv(T) @ forward(q)[-1]
+    return {**tool, "hold": hold, "gap": seat.gap}, bool(hold[1, 1] > 0)
+
+
+def nominal(tool, side=1, flip=True):
+    """아직 집지 않은 fork 공구를 사진에서 어림한 자리(갈라진 곳에서 옆 29, 아래 34mm, 40도)로 잡았다고 본 공구. 닿는지 미리 볼 때 쓴다."""
+    a = np.radians(40.0) * side
+    along = np.array([-np.sin(a), np.cos(a), 0])              # 손잡이를 따라 날 쪽
+    y = along if flip else -along
+    hold = np.eye(4)
+    hold[:3, :3] = np.stack([np.cross(y, [0, 0, -1.0]), y, [0, 0, -1.0]], 1)
+    hold[:3, 3] = [29.0 * side, -34.0, reach(tool)]
+    return {**tool, "hold": hold}
+
+
 def held(q, tool, flip):
     """관절각 q에서 손에 든 공구의 자세(4x4)"""
+    if tool["way"] == "fork":
+        return forward(q)[-1] @ np.linalg.inv(tool["hold"])
     F, T = forward(q)[-1], np.eye(4)
     r, u = (-F[:3, 0], F[:3, 1]) if flip else (F[:3, 0], -F[:3, 1])
     T[:3, :3] = np.stack([r, u, -F[:3, 2]], 1)
@@ -430,7 +470,7 @@ def low_start(now, tool, flip, table):
 
 def pairs(tool, rack):
     """그 공구를 걸어 볼 후크들. head는 옆으로 이웃한 두 개"""
-    if tool["way"] == "hole":
+    if tool["way"] != "head":
         return [[h] for h in rack.hooks]
     out = []                                                 # 같은 높이(행)끼리 따로 줄 세운다. 다른 행의 후크가 끼어들어도 끊기지 않게
     for h in rack.hooks:
@@ -452,7 +492,11 @@ def main():
             f = fit(tool, hooks)
             text = (f"여유 ±{f.margin:.1f}mm" if f.margin > 0 else f"{-f.margin:.1f}mm 모자람") + f" ({f.why})"
             if f.ok:
-                steps, how = plan(tool, hooks, rack, a.table)
+                ways = [(nominal(tool, s, up), (up,)) for up in (True, False) for s in (1, -1)] if tool["way"] == "fork" else [(tool, (True, False))]
+                for one, flips in ways:
+                    steps, how = plan(one, hooks, rack, a.table, flips=flips)
+                    if steps:
+                        break
                 text += f" | {'팔 됨: ' if steps else '팔 안 됨: '}{how}"
             log.info(f"{name} -> {where}: {'걸 수 있음' if f.ok else '못 걺'}, {text}")
 

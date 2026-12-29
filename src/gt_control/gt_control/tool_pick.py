@@ -5,6 +5,7 @@
   ros2 run gt_control tool_pick check      지금 화면에서 공구를 찾아 잡을 곳과 높이를 보여 준다. 로봇은 움직이지 않는다.
   ros2 run gt_control tool_pick run        3번 집는다. 횟수는 run 5처럼 바꾼다.
   --roi x,y,w,h                            공구를 찾을 상자(1280x720 화면의 픽셀)
+  --pliers                                 롱노즈처럼 손잡이가 벌어진 공구의 한쪽 손잡이를 집는다
   --force 30 --clear 0.5                   더 세게, 바닥 여유를 줄여 더 깊게 문다. 책상 높이(table_z)가 맞아야 한다
 
 화면의 찾는 범위 안에 공구를 하나만 놓는다. 무슨 공구인지는 보지 않고, 상자에서 솟은 것 가운데 가장 큰 것을 집는다.
@@ -19,6 +20,7 @@ from typing import NamedTuple
 
 import cv2
 import numpy as np
+from gt_vision import plier
 from gt_vision.grasp import HEAD, CannotGrasp, _profile, plan, to_plane
 from rclpy.logging import get_logger
 
@@ -38,6 +40,8 @@ ROI = (160, 60, 960, 580)     # 공구를 찾을 상자: x, y, 너비, 높이(�
 WHOLE = (0, 0, 1280, 720)     # 상자 없이 화면 전체에서 찾을 때 roi에 넣는다
 LOWEST, TALLEST = 8.0, 120.0  # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
 RAISED = 0.3                  # 화면에서 찾은 윤곽 안이 이만큼은 솟아 있어야 공구로 본다
+THIN_LOW = 3.0                # 롱노즈는 깊이로 5~8mm로 보인다(2026-12-29 실제 카메라). 그때 빈 책상은 3mm를 넘지 않았다
+CONTRAST = 0.35               # 롱노즈를 색으로 딸 때, 가장 진한 곳과 책상의 차이에서 이 배수를 넘으면 공구로 본다. 그림자는 그보다 옅다
 SMALLEST = 600.0              # 이보다 작은 덩어리(mm2)는 버린다
 HOLE_MISS = 0.35              # 찾은 구멍의 지름이 등록한 지름과 이 비율까지 달라도 받는다. 깊이 가장자리가 번져 작게 보인다
 DARK = 18.0                   # 컬러로 찾을 때 책상보다 이만큼(회색 단계) 어두우면 공구로 본다
@@ -80,6 +84,7 @@ class Found(NamedTuple):
     floor: float              # 잡을 곳의 바닥 높이(로봇 좌표)
     middle: tuple             # 공구 길이의 가운데(로봇 좌표). 공구가 움직였는지 볼 때 쓴다
     hole: tuple = None        # 찾은 구멍 (x, y, 지름 mm). 구멍에 거는 공구만
+    seat: object = None       # 벌어진 손잡이 사이에서 후크가 받칠 곳(gt_vision.plier.Seat). 집게류만
     by_eye: bool = False      # 화면에서 찾은 윤곽을 썼는지. 아니면 깊이로만 찾은 것이다
 
 
@@ -164,12 +169,13 @@ def ground(dep, K, T, table, roi):
 
 
 def find(dep, K, T, table, q, roi=ROI, outlines=(), at=None, exact=False, within=None, from_head=None, hole=None, lowest=LOWEST, bgr=None, regions=None,
-         *, widen=False, refine=False, on_roi=None):
+         *, widen=False, refine=False, on_roi=None, side=None):
     """outlines(화면에서 찾은 공구 윤곽들, 픽셀)가 있으면 그 가운데 하나를, 없으면 상자 안에서 바닥보다 솟은 가장 큰 덩어리를 찾아, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡을 점으로 정한다.
     at=(거리, 방향)을 주면 가운데 대신 그만큼 떨어진 곳을 잡는다. exact면 닿는 넓이를 따지지 않고, within이면 그 사이의 넓게 닿는 곳을 고른다(gt_vision.grasp.plan).
     from_head가 있으면 머리 끝에서 그만큼(mm) 떨어진 손잡이를 잡는다.
     hole(지름 size, 구멍에서 잡을 곳까지 grip, 두께 thick, mm)이 있으면 구멍에서 grip만큼 떨어진 손잡이를 잡는다.
     구멍은 컬러 사진(bgr)이 있으면 컬러로 먼저 찾는다. 얇은 렌치는 깊이로는 고리와 구멍이 뭉개져 보이지 않는다.
+    side(left, right)가 있으면 벌어진 두 손잡이 가운데 그쪽을 잡는다(gt_vision.plier).
     컬러로 못 찾으면 깊이로 다시 찾는다. regions(YOLO가 그 공구라고 본 윤곽들)가 있으면 컬러로는 그 안에서만 찾는다."""
     first = None
     if hole and bgr is not None:
@@ -181,7 +187,7 @@ def find(dep, K, T, table, q, roi=ROI, outlines=(), at=None, exact=False, within
             first = e
     try:
         return find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines, at, exact, within,
-                          widen=widen, refine=refine, bgr=bgr, on_roi=on_roi)
+                          widen=widen, refine=refine, bgr=bgr, on_roi=on_roi, side=side)
     except Blocked:
         raise
     except Stop as e:
@@ -223,6 +229,52 @@ def color_outline(bgr, me, desk, outline):
     if np.hypot(*shift) > 0.05 * max(cv2.boundingRect(outline)[2:]):
         return None
     return c[:, 0]
+
+
+def pliers_outline(bgr, dep, K, T, table):
+    """화면 속 롱노즈의 윤곽(픽셀). 깊이로는 가장자리가 번져 손잡이 사이가 뭉개지므로 색으로 딴다.
+    깊이로 솟은 곳과 이어진 것만 보므로 그림은 빠진다. 다른 공구가 옆에 있어도 손잡이가 벌어진 모양만 고른다."""
+    _, seen, _, height = ground(dep, K, T, table, WHOLE)
+    x, y, w, h = ROI
+    near = np.zeros(seen.shape, np.uint8)                    # 가운데 쪽과 그 둘레. 로봇 받침과 책상 밖은 보지 않는다
+    near[max(y - 60, 0):y + h + 60, max(x - 40, 0):x + w + 40] = 1
+    up = cv2.morphologyEx((seen & (height > THIN_LOW)).astype(np.uint8) & near, cv2.MORPH_OPEN, np.ones((5, 5)))
+    around = cv2.dilate(up, np.ones((41, 41))) & near
+    desk = (near > 0) & (around == 0) & seen & (np.abs(height) < 3)
+    if up.sum() < 500 or desk.sum() < 5000:
+        raise Stop("책상에서 솟은 물건이 보이지 않습니다. 롱노즈를 화면 가운데에 놓아 주세요.")
+    P = cv2.GaussianBlur(bgr, (3, 3), 0).astype(np.float32)
+    v, u = np.nonzero(desk)
+    pick = slice(None, None, max(len(v) // 20000, 1))        # 조명 때문에 책상 밝기가 한쪽으로 변하는 것을 면으로 맞춘다
+    fit = np.linalg.lstsq(np.c_[u, v, np.ones(len(v))][pick], P[v, u][pick], rcond=None)[0]
+    vv, uu = np.mgrid[:seen.shape[0], :seen.shape[1]]
+    diff = np.abs(P - (uu[..., None] * fit[0] + vv[..., None] * fit[1] + fit[2])).max(2)
+    n, spot = cv2.connectedComponents(around)                # 공구마다 색이 달라 문턱도 따로 정한다
+    pale, found = True, []
+    for k in range(1, n):
+        here = spot == k
+        if (here & (up > 0)).sum() < 500:
+            continue
+        deep = np.percentile(diff[here & (up > 0)], 90)
+        if deep < 40:
+            continue
+        pale = False
+        mask = close_gaps(((diff > CONTRAST * deep) & here).astype(np.uint8), 5)
+        for c in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
+            if cv2.contourArea(c) < 500:
+                continue
+            try:
+                plier.fork(to_plane(c[:, 0], K, T, table + THIN_LOW))
+            except CannotGrasp:
+                continue
+            found.append(c[:, 0])
+    if pale:
+        raise Stop("공구와 책상의 색이 비슷해 윤곽을 딸 수 없습니다.")
+    if not found:
+        raise Stop("손잡이가 벌어진 공구가 보이지 않습니다. 롱노즈를 벌어진 채로, 다른 공구와 닿지 않게 놓아 주세요.")
+    if len(found) > 1:
+        raise Several("손잡이가 벌어진 공구가 여러 개입니다. 집을 것만 남겨 주세요.")
+    return found[0]
 
 
 def areas(dep, K, T, table, roi, widen, on_roi):
@@ -285,7 +337,7 @@ def check_desk(me, desk):
 
 
 def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), at=None, exact=False, within=None,
-               *, widen=False, refine=False, on_roi=None, bgr=None):
+               *, widen=False, refine=False, on_roi=None, bgr=None, side=None):
     """깊이로 솟은 덩어리를 찾는다. outlines가 있으면 화면에서 찾은 윤곽을 먼저 쓴다"""
     auto = widen and tuple(roi) == ROI
     for area, P, seen, height, scene in areas(dep, K, T, table, roi, widen, on_roi):
@@ -307,11 +359,15 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
             labels, sizes, stat, _ = parts(depth, size_of)
             hits = np.bincount(labels[seen_by_eye[0]])[1:]
             match = hits.argmax() + 1 if len(hits) else None
-            chosen = most_overlap(overlaps(labels, sizes)) if wide and count == 1 else None
+            chosen = most_overlap(overlaps(labels, sizes)) if wide and count == 1 and not side else None
             if match is None or chosen is not None and chosen != match:
                 seen_by_eye = None
             elif auto and clipped(stat[match, :4], area, widen):
                 continue
+        if side and outlines and not seen_by_eye:            # 깊이로 고르면 옆의 다른 공구를 잡을 수 있다
+            if auto and not wide:
+                continue
+            raise Stop("롱노즈가 책상에서 솟아 보이지 않습니다. 화면 가운데에 놓아 주세요.")
         mask = seen_by_eye[0].astype(np.uint8) if seen_by_eye else depth
         name, size, stat, center = parts(mask, size_of)
         k = candidate(name, size, center, area, wide, f"{where} 안에 솟은 물건이 없습니다. 공구를 {where} 안에 놓아 주세요.")
@@ -342,7 +398,7 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
 
     outline = outline + [x0, y0]
     base = float(np.median(P[me & up][:, 2]))                # 윤곽을 이 높이의 면에 놓고 mm로 바꾼다
-    spot = None
+    spot = rest = None
     try:
         flat_outline = to_plane(outline, K, T, base)
         if hole:
@@ -362,6 +418,8 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
             if abs(spot[2] - hole["size"]) > HOLE_MISS * hole["size"]:
                 raise Stop(f"지름 {hole['size']:.0f}mm쯤인 구멍을 찾지 못했습니다(큰 구멍: {spot[2]:.0f}mm).")
             g = plan(flat_outline, hole=spot[:2], grip=hole["grip"])
+        elif side:
+            g, rest = plier.plan(flat_outline, side), plier.seat(flat_outline)
         elif from_head:
             g = plan(flat_outline)
             if not g.head:
@@ -371,7 +429,8 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
             g = plan(flat_outline, tops=np.c_[P[me & up][:, :2], height[me & up]], at=at, exact=exact, within=within)
     except CannotGrasp as e:
         raise Stop(f"{e}.")
-    return finish(g, flat_outline, outline, me & up, me, *scene, spot, by_eye=bool(seen_by_eye))
+    found = finish(g, flat_outline, outline, me & up, me, *scene, spot, by_eye=bool(seen_by_eye))
+    return found._replace(seat=rest)
 
 
 def circle(pts):
@@ -507,7 +566,7 @@ def finish(g, flat_outline, outline, body, me, P, seen, flat, height, spot, thic
     if (other & finger & (height > LOWEST)).sum() > 30 or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
         raise Blocked("손가락이 내려갈 자리에 다른 물건이 있습니다. 치워 주세요.")
     top = max(float(np.percentile(height[here], 90)), thick)
-    return Found(g, outline, top, float(flat[2] + np.dot(g.point, flat[:2])), middle, spot, by_eye)
+    return Found(g, outline, top, float(flat[2] + np.dot(g.point, flat[:2])), middle, spot, by_eye=by_eye)
 
 
 def end_ratio(outline, deg):
@@ -554,6 +613,9 @@ class Pick(Scan):
     from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
     regions = None            # YOLO가 찾는 공구라고 본 윤곽들. None이면 쓰지 않는다
     hole = None               # 구멍에 거는 공구면 {"size": 지름, "grip": 구멍에서 잡을 곳까지}(mm)
+    pliers = False            # 벌어진 두 손잡이 가운데 하나를 잡는다(롱노즈)
+    chosen = "side", "path", "found", "z", "marks", "space"      # 두 손잡이를 견준 뒤 고른 쪽의 것으로 되돌릴 값들
+    side = None               # 잡기로 한 손잡이. left나 right
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     force = FORCE             # 쥐는 힘(N)
     clear = DEEP              # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
@@ -594,12 +656,38 @@ class Pick(Scan):
         return bgr, dep, q
 
     def find(self, dep, q):
-        return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines,
-                    from_head=self.from_head, hole=self.hole, lowest=self.min_rise, bgr=self.bgr, regions=self.regions,
-                    widen=self.widen, refine=tuple(self.roi) != WHOLE)
+        outlines, lowest = self.outlines, self.min_rise
+        if self.side:
+            outlines, lowest = (pliers_outline(self.bgr, dep, self.K, self.camera(q), self.table),), min(lowest, THIN_LOW)
+        return find(dep, self.K, self.camera(q), self.table, q, self.roi, outlines,
+                    from_head=self.from_head, hole=self.hole, lowest=lowest, bgr=self.bgr, regions=self.regions,
+                    widen=self.widen, refine=tuple(self.roi) != WHOLE and not self.side, side=self.side)
 
     def aim(self, dep, q):
-        """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
+        """공구를 찾고, 잡을 높이와 팔 자세를 정한다. 집게류는 두 손잡이를 다 해 보고 팔이 덜 도는 쪽을 고른다."""
+        if not self.pliers:
+            return self.aim_one(dep, q)
+        best, why = None, []
+        for self.side in plier.SIDES:
+            name = "왼쪽" if self.side == "left" else "오른쪽"
+            log.info(f"{name} 손잡이(날을 위로 두고 볼 때)")
+            self.path = None
+            try:
+                self.aim_one(dep, q)
+            except Stop as e:
+                why.append(f"{name}: {e}")
+                continue
+            turn = float(np.abs(self.path[-1] - q).max())
+            if best is None or turn < best[0]:
+                best = turn, {k: getattr(self, k) for k in self.chosen}
+        if best is None:
+            self.path = None
+            raise Stop(" / ".join(why))
+        for k, v in best[1].items():
+            setattr(self, k, v)
+        log.info(f"{'왼쪽' if self.side == 'left' else '오른쪽'} 손잡이를 잡습니다.")
+
+    def aim_one(self, dep, q):
         T = self.camera(q)
         found = self.find(dep, q)
         g, gap = found.grasp, found.floor - self.table
@@ -734,8 +822,9 @@ class Pick(Scan):
             return
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
-        self.watching = look_pose()
-        self.back_to(self.watching, "이동: 볼 자리로")
+        self.watching = HOME if self.pliers else look_pose()  # 롱노즈는 낮아서, 올라가면 깊이로 책상과 가리기 어렵다
+        if not self.pliers:
+            self.back_to(self.watching, "이동: 볼 자리로")
         good = tried = 0
         folder = os.path.join(settings.DATA_DIR, time.strftime("pick_%m%d_%H%M%S"))
         os.makedirs(folder)
@@ -800,6 +889,7 @@ def main():
     parser.add_argument("what", choices=("check", "run"))
     parser.add_argument("times", nargs="?", type=int, default=3)
     parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=None)
+    parser.add_argument("--pliers", action="store_true", help="롱노즈처럼 손잡이가 벌어진 공구. 한쪽 손잡이를 잡는다")
     grip_options(parser)
     parser.add_argument("--web", action="store_true")
     a = parser.parse_args()
@@ -810,7 +900,7 @@ def main():
         signal.signal(k, signal.default_int_handler)
     p = Pick(settings.load())
     p.roi, p.widen = roi, a.roi is None
-    p.force, p.clear = a.force, a.clear
+    p.force, p.clear, p.pliers = a.force, a.clear, a.pliers
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
             p.web = Web(p.ros.node)

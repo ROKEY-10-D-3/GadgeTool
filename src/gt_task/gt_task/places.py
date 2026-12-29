@@ -130,9 +130,9 @@ class Board:
         ids = sorted(ids, key=self.order.index)
         best = None
         for key in ways:
-            size, need = self.sizes[key], 1 if self.sizes[key]["way"] == "hole" else 2
+            size, need = self.sizes[key], 2 if self.sizes[key]["way"] == "head" else 1
             if len(ids) != need:
-                got = (False, None, key, "구멍에 끼우는 공구라 후크 하나만 씁니다" if need == 1 else "머리를 얹는 공구라 이웃한 후크 두 개가 필요합니다")
+                got = (False, None, key, "후크 하나에 거는 공구입니다" if need == 1 else "머리를 얹는 공구라 이웃한 후크 두 개가 필요합니다")
             else:
                 shapes = [self.hooks[i]["shape"] for i in ids]
                 if need == 2 and abs((shapes[0][1] - shapes[1][1]) @ self.rack.u) > 5:
