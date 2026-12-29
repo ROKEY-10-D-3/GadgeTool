@@ -168,16 +168,11 @@ class PutBack(WatchGrip, Return):
 
 @contextmanager
 def connected(p, remote=False):
-    """Shoot.close는 영상 서버를 닫지 않는다. Take는 begin에서 스스로 연다."""
+    """Take는 begin에서 직접 화면을 연다."""
     with closing(p):
-        try:
-            if remote:
-                p.web = Web()
-            yield p
-        finally:
-            if getattr(p, "web", None):
-                p.web.server.shutdown()
-                p.web.server.server_close()
+        if remote:
+            p.web = Web(p.ros.node)
+        yield p
 
 
 def preview(p, args):

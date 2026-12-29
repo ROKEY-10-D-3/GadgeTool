@@ -7,7 +7,7 @@
   --roi x,y,w,h                            공구를 찾을 상자(1280x720 화면의 픽셀)
   --force 30 --clear 0.5                   더 세게, 바닥 여유를 줄여 더 깊게 문다. 책상 높이(table_z)가 맞아야 한다
 
-화면의 노란 상자 안에 공구를 하나만 놓는다. 무슨 공구인지는 보지 않고, 상자에서 솟은 것 가운데 가장 큰 것을 집는다.
+화면의 찾는 범위 안에 공구를 하나만 놓는다. 무슨 공구인지는 보지 않고, 상자에서 솟은 것 가운데 가장 큰 것을 집는다.
 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 자세한 설명은 docs/tool_pick.md.
 """
 import argparse
@@ -146,7 +146,7 @@ def holes(me, desk, K, T, z, x0=0, y0=0):
 def ground(dep, K, T, table, roi):
     """상자 안의 점(로봇 좌표), 깊이가 믿을 만한 곳, 바닥 면 [기울기 x, 기울기 y, 높이], 바닥에서 잰 높이"""
     x0, y0, w, h = roi
-    where = "화면" if tuple(roi) == WHOLE else "노란 상자"
+    where = "화면" if tuple(roi) == WHOLE else "찾는 범위"
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
     P = np.stack([(u - K[0, 2]) * z / K[0, 0], (v - K[1, 2]) * z / K[1, 1], z], -1) @ T[:3, :3].T + T[:3, 3]
@@ -272,7 +272,7 @@ def clipped(bounds, area, widen):
         return x <= 0 or y <= 0 or x + bw >= w or y + bh >= h
     if x >= 3 and y >= 3 and x + bw <= w - 3 and y + bh <= h - 3:
         return False
-    where = "화면" if tuple(area) == WHOLE else "노란 상자"
+    where = "화면" if tuple(area) == WHOLE else "찾는 범위"
     error = Unclear if widen and tuple(area) == WHOLE else Stop
     raise error(f"물건이 {where} 밖으로 나갔습니다. 공구 전체를 {where} 안에 놓아 주세요.")
 
@@ -290,7 +290,7 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
     for area, P, seen, height, scene in areas(dep, K, T, table, roi, widen, on_roi):
         x0, y0, w, h = area
         wide = tuple(area) != tuple(roi)
-        where = "화면" if tuple(area) == WHOLE else "노란 상자"
+        where = "화면" if tuple(area) == WHOLE else "찾는 범위"
         z = dep[y0:y0 + h, x0:x0 + w].astype(float)
         up = seen & (height > lowest)                        # 얇은 렌치(7mm)는 lowest를 낮춰야 보인다
         up[up] = ~inside(P[up], q, 25)                       # 화면에 보이는 그리퍼는 뺀다
@@ -453,8 +453,8 @@ def find_ring(bgr, dep, K, T, table, q, roi, hole, regions=None, *, widen=False,
         break
     if not big_ones:
         if regions is not None:
-            raise Several("YOLO가 찾은 공구가 상자 안에 없습니다. 공구 전체를 노란 상자 안에 놓아 주세요.")
-        raise (Unclear if wide else Stop)("컬러 사진에서 책상보다 어두운 공구가 보이지 않습니다. 공구를 노란 상자 안에 놓아 주세요.")
+            raise Several("YOLO가 찾은 공구가 상자 안에 없습니다. 공구 전체를 찾는 범위 안에 놓아 주세요.")
+        raise (Unclear if wide else Stop)("컬러 사진에서 책상보다 어두운 공구가 보이지 않습니다. 공구를 찾는 범위 안에 놓아 주세요.")
     good, why = [], []
     for part, box in big_ones:
         try:
@@ -573,9 +573,6 @@ class Pick(Scan):
         self.search_roi = roi
 
     def paint(self, img):
-        if tuple(self.roi) != WHOLE:
-            x, y, w, h = self.search_roi or self.roi
-            cv2.rectangle(img, (x, y), (x + w - 1, y + h - 1), (0, 220, 255), 2)
         if self.found and self.marks:                        # 팔이 움직여도 공구를 따라가게 지금 카메라 자리에서 다시 그린다
             T = self.camera(self.robot.posj())
             if min(((P - T[:3, 3]) @ T[:3, 2]).min() for P in self.marks) < 50:
@@ -681,6 +678,7 @@ class Pick(Scan):
 
     def fingers(self, width):
         """(움직인 뒤의 폭, 무언가를 잡았는지)"""
+        self.check_viewer()
         self.rg.check_ready()
         self.rg.move(width, self.force)
         status = self.rg.wait()
@@ -819,7 +817,7 @@ def main():
     p.force, p.clear = a.force, a.clear
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            p.web = Web()
+            p.web = Web(p.ros.node)
         p.check() if a.what == "check" else p.run(a.times)
     except grip.GripError as e:
         raise Stop(str(e))

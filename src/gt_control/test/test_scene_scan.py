@@ -448,3 +448,23 @@ def test_한두_장만_막히면_계속_가고_잇따라_막히면_멈춤():
         s.ros = Mock(frame=lambda: (t, image, dep), depth=(now, None))
         s.show("이동: 시험")
     assert s.hits == 1
+
+
+def test_모서리에_가려_빈_띠는_물건으로_보지_않음():
+    """2026-12-29 15:03 실기: 걸이판 오른쪽 모서리 옆의 띠 때문에 헛경보로 멈췄다. 343mm 판, 뒤는 700mm."""
+    f, u, v = 909.4, np.arange(2, 1280, 24), np.full(54, 360)
+    width = int(f * ss.EYES * (1 / 343 - 1 / 700))
+    dep = np.full((720, 1280), 343, np.uint16)
+    dep[:, 940:] = 700
+    dep[:, 940:940 + width] = 0
+    empty = dep[v, u] == 0
+    assert empty.sum() >= 2 and ss.shadow(dep, u[empty], v[empty], f).all()
+    assert ss.shadow(dep[:, ::-1], 1279 - u[empty], v[empty], f).all()
+    hand = dep.copy()
+    hand[:, 940:940 + 2 * width] = 0                          # 모서리에 손이 더 들어왔다
+    empty = hand[v, u] == 0
+    assert not ss.shadow(hand, u[empty], v[empty], f).any()
+    hand = np.full((720, 1280), 343, np.uint16)
+    hand[:, 600:680] = 0                                      # 같은 판 앞에 가까운 손가락
+    empty = hand[v, u] == 0
+    assert empty.any() and not ss.shadow(hand, u[empty], v[empty], f).any()

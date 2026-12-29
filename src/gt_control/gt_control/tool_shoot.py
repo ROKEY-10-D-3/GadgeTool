@@ -16,15 +16,14 @@ import os
 import select
 import signal
 import sys
-import threading
 import time
 import warnings
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
 from rclpy.logging import get_logger
 from scipy.spatial.transform import Rotation
+from sensor_msgs.msg import CompressedImage
 
 from gt_control import settings
 from gt_control.auto_calib import follow_line, forward, mat_to_pose
@@ -126,52 +125,32 @@ GREEN, ORANGE, RED, WHITE = (0, 210, 0), (0, 165, 255), (60, 60, 255), (255, 255
 
 
 class Web:
-    """원격(SSH)에서는 영상 창 대신 브라우저로 보여 준다. 이 노트북 안에서만 열리므로 보는 쪽은 포트를 연결해서 본다."""
-    PAGE = """<!doctype html><meta charset=utf-8><title>공구 촬영</title><body style="margin:0;background:#222;color:#fff;font:18px sans-serif">
-<img id=i style="width:100%;max-width:1280px;display:block"><p id=t style="margin:12px">영상을 기다리는 중입니다</p><script>
-const i=document.getElementById('i'),t=document.getElementById('t');const next=()=>{i.src='/frame?'+Date.now()};
-i.onload=()=>{t.textContent='Enter와 정지(Ctrl+C)는 터미널에서 누르세요';setTimeout(next,100)};
-i.onerror=()=>{t.textContent='영상을 기다리는 중입니다. 계속 이러면 터미널을 보세요';setTimeout(next,1000)};next()</script>"""
+    """안내를 그린 영상을 HMI의 카메라 칸으로 보낸다."""
 
-    def __init__(self):
-        web, self.jpg, self.asked, self.made = self, None, 0.0, 0.0
-
-        class Page(BaseHTTPRequestHandler):
-            def do_GET(self):
-                frame = self.path.startswith("/frame")
-                if frame:
-                    web.asked = time.monotonic()
-                body = web.jpg if frame else web.PAGE.encode()
-                self.send_response(200 if body else 503)
-                self.send_header("Content-Type", "image/jpeg" if frame else "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body or b"")))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body or b"")
-
-            def log_message(self, *a):
-                pass
-        for port in range(8090, 8100):
-            try:
-                self.server = ThreadingHTTPServer(("127.0.0.1", port), Page)
-                break
-            except OSError:
-                continue
-        else:
-            raise Stop("8090~8099번 포트가 모두 쓰이고 있습니다. 켜 둔 다른 촬영 프로그램을 끄세요.")
-        self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        log.info(f"브라우저에서 http://localhost:{port} 을 여세요. 열리지 않으면 내 PC의 새 터미널에서 "
-                 f"ssh -L {port}:localhost:{port} 이름@192.168.1.32 를 먼저 실행하세요.")
+    def __init__(self, node):
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.pub = node.create_publisher(CompressedImage, "program_view/compressed", newest)
+        self.clock, self.made, self.seen = node.get_clock(), None, None
+        node.create_timer(0.2, self.lost)   # 터미널 입력을 기다리는 동안에도 마지막 구독 시각을 갱신한다
+        log.info("http://localhost:8100 에서 카메라 화면을 여세요. Enter와 정지(Ctrl+C)는 터미널에서 누르세요.")
 
     def show(self, img):
-        if time.monotonic() - self.made > 0.08:
-            self.made, self.jpg = time.monotonic(), cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        now = time.monotonic()
+        if self.made is None or now - self.made >= 0.08:
+            self.made = now
+            message = CompressedImage(format="jpeg")
+            message.header.stamp = self.clock.now().to_msg()
+            message.data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            self.pub.publish(message)
         time.sleep(0.01)
 
     def lost(self):
-        """보는 사람이 없는지. 탭을 닫거나 접속이 끊기면 영상을 달라는 요청이 오지 않는다."""
-        return time.monotonic() - self.asked > WEB_LOST
+        """처음 화면을 열기 전에도 움직이지 않는다."""
+        now = time.monotonic()
+        if self.pub.get_subscription_count():
+            self.seen = now
+        return self.seen is None or now - self.seen >= WEB_LOST
 
 
 # ---------------------------------------------------------------- 촬영
@@ -336,6 +315,11 @@ class Shoot:
             return True
         return False
 
+    def check_viewer(self):
+        """원격에서는 HMI로 보는 사람이 있을 때만 팔과 그리퍼를 움직인다. Enter를 기다리는 사이 화면을 닫았을 수 있다."""
+        if getattr(self, "web", None) and self.web.lost():
+            raise Stop("HMI에서 카메라 화면을 보는 사람이 없어 움직이지 않았습니다. http://localhost:8100 을 앞에 띄우세요.")
+
     def ask(self, text, note, draw=None):
         """터미널에서 Enter를 기다리는 동안에도 영상 창을 계속 그린다."""
         print(text, end="", flush=True)
@@ -485,6 +469,7 @@ class Shoot:
         try:
             if note.startswith("이동") and type(self).show is Shoot.show:  # Scan은 지나갈 길에 따라 따로 검사한다
                 self.last_depth = wait_depth(self, time.monotonic)
+            self.check_viewer()
             start()
             while True:
                 self.show(note)
@@ -699,7 +684,7 @@ def main():
     s = Shoot(cfg)
     try:
         if cmd == "run" and web:
-            s.web = Web()
+            s.web = Web(s.ros.node)
         elif cmd == "run":
             cv2.namedWindow(WINDOW)
         if cmd == "check":

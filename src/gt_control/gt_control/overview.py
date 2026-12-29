@@ -155,7 +155,7 @@ def main():
     s = Overview(settings.load())
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            s.web = Web()
+            s.web = Web(s.ros.node)
         getattr(s, a.what)(a.area)
     finally:
         s.close()

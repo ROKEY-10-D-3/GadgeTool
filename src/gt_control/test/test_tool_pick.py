@@ -667,7 +667,7 @@ def test_상자가_없으면_화면_가장자리의_공구도_찾음(by_eye):
     dep = f.look("")[1]
     f.outlines = [drawn(f, -95, 95, 14, at, 0)] if by_eye else []
     f.widen = False
-    with pytest.raises(Stop, match="노란 상자 밖"):
+    with pytest.raises(Stop, match="찾는 범위 밖"):
         f.find(dep, f.q)
     f.roi = tp.WHOLE
     got = f.find(dep, f.q)
@@ -699,13 +699,13 @@ def test_화면에_공구의_가운데를_흰_점으로_그림():
     assert len(white) > 40 and np.linalg.norm(white.mean(0) - want) < 2
 
 
-def test_상자가_없으면_노란_선을_그리지_않고_잘린_공구는_멈춤():
+def test_찾는_범위를_그리지_않고_잘린_공구는_멈춤():
     f = Sim([])
     f.q, f.marks, f.roi = tp.look_pose(), (), tp.WHOLE
     img = np.zeros((720, 1280, 3), np.uint8)
     assert not f.paint(img.copy()).any()
     f.roi = tp.ROI
-    assert f.paint(img.copy()).any()
+    assert not f.paint(img.copy()).any()
     f.roi, f.world = tp.WHOLE, [BENCH, *hammer(at_pixel(f, 1270, 360), 0)]
     with pytest.raises(Stop, match="화면 밖"):
         f.find(f.look("")[1], f.q)

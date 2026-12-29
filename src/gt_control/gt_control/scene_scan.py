@@ -40,6 +40,7 @@ SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
 AGAIN = 3                     # 이동 중 새 화면이 이만큼 잇따라 막혔을 때만 멈춘다(약 0.1초). 한 장만 깊이가 비는 헛경보를 거른다
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
+EYES = 50.0                   # D435i에서 깊이를 재는 두 눈 사이의 거리(mm)
 BEHIND = -600.0               # 이보다 뒤(-y)에 있는 넓은 면은 걸이판이 아니라 벽이다
 SPARE = 3.0                   # 관절 한계에서 이만큼 안쪽만 쓴다(도). 한계를 넘으면 로봇이 이동을 거절한다
 GOOD = (300.0, 900.0)         # 지도에 쓰는 깊이의 범위(mm). 멀수록 오차가 커진다
@@ -114,6 +115,22 @@ def upright(T):
     if np.hypot(x, y) < 0.5:
         return 0
     return (3 if x > 0 else 1) if abs(x) > abs(y) else (2 if y > 0 else 0)
+
+
+def shadow(dep, u, v, f):
+    """깊이가 빈 픽셀 (u, v)가 앞 물체의 모서리에 가려 한쪽 눈만 본 자리인지. 걸이판 모서리 옆에 늘 생긴다.
+
+    그 폭은 두 눈 사이 거리와 앞뒤 깊이로 정해진다. 가까운 손은 그보다 넓게 비므로 여기에 들지 않는다."""
+    out = np.zeros(len(u), bool)
+    for i, (x, y) in enumerate(zip(u, v)):
+        seen = np.flatnonzero(dep[y])
+        k = np.searchsorted(seen, x)
+        left, right = seen[max(k - 5, 0):k], seen[k:k + 5]
+        if len(left) < 5 or len(right) < 5:
+            continue
+        near, far = sorted((np.median(dep[y, left]), np.median(dep[y, right])))
+        out[i] = near >= NEAR and right[0] - left[-1] - 1 <= 1.4 * f * EYES * (1 / near - 1 / far) + 8
+    return out
 
 
 def mix(A, B, f):
@@ -361,6 +378,7 @@ class Scan(Shoot):
             return True
         v, u = np.mgrid[2:dep.shape[0]:24, 2:dep.shape[1]:24].reshape(2, -1)
         empty = dep[v, u] == 0
+        empty[empty] = ~shadow(dep, u[empty], v[empty], self.K[0, 0])
         ray = np.stack([(u - self.K[0, 2]) / self.K[0, 0], (v - self.K[1, 2]) / self.K[1, 1], np.ones(len(u))], 1)[empty] @ T[:3, :3].T
         own, cross = np.zeros(len(ray), bool), np.zeros(len(ray), bool)
         for t in np.arange(100.0, NEAR, 30.0):
@@ -568,7 +586,7 @@ def main():
     s.area, s.only, s.before = more.area or "all", more.only, more.before
     try:
         if "--web" in sys.argv or os.getenv("SSH_CONNECTION"):
-            s.web = Web()
+            s.web = Web(s.ros.node)
         getattr(s, what)()
     finally:
         s.close()

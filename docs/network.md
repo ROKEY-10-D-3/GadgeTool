@@ -47,6 +47,7 @@
 | `voice_command` | `gt_interfaces/msg/VoiceCommand` | 다른 노트북 → 로봇 | RELIABLE, KEEP_LAST 10 |
 | `task_state` | `std_msgs/msg/String` | 로봇 → 다른 노트북 | RELIABLE, KEEP_LAST 10 |
 | `tools_seen` | `std_msgs/msg/String` (JSON) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `program_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 노트북 안 | BEST_EFFORT, KEEP_LAST 1 |
 | `camera_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/live` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/map` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | RELIABLE, KEEP_LAST 1 |
@@ -60,7 +61,7 @@
 
 ## 카메라 화면 보기
 
-`camera_share`는 컬러 화면을 JPEG로 압축해 15fps, 합계 30Mbps 이하로 보낸다. 사람이 보는 용도다. 인식과 깊이 계산은 로봇 노트북에서 원본으로 한다.
+`camera_share`는 컬러 화면을 JPEG로 압축해 15fps, 합계 30Mbps 이하로 보낸다. 팀 쪽 `gt_ui`가 카메라 화면을 구독할 때만 `program_view/compressed`를 받아 같은 전송량 상한 안에서 원본 대신 보낸다. 인식과 깊이 계산은 로봇 노트북에서 원본으로 한다.
 
 ```bash
 # 로봇 노트북. realsense를 켠 뒤
@@ -68,8 +69,10 @@ ros2 run gt_bringup camera_share
 ros2 run gt_bringup camera_share --ros-args -p fps:=10.0 -p mbps:=15.0    # 줄일 때
 
 # 다른 노트북. lan.bash를 source한 뒤
-ros2 run rqt_image_view rqt_image_view /camera_view/compressed
+bin/gt-ui --robot remote
 ```
+
+**주의:** 다른 프로그램이 `program_view/compressed`를 직접 구독하면 브라우저를 닫아도 보는 사람이 있는 것으로 판단한다. 음성 노드의 `camera_view/compressed` 구독은 전송량에만 넣는다.
 
 3D 점과 로봇 모양은 `cloud_share`가 `/scan/live`, `/scan/map`, `/scan/robot`으로 보낸다. 쓰는 법은 [scene_scan.md](scene_scan.md)에 있다.
 

@@ -444,7 +444,7 @@ def main():
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
         if a.web or os.getenv("SSH_CONNECTION"):
-            p.web = Web()
+            p.web = Web(p.ros.node)
         if p.hole:
             try:
                 p.eyes = ToolEyes()

@@ -149,6 +149,7 @@ def test_같은_후크나_하나를_치워도_안_되는_길은_거절(monkeypat
 
 
 class Fake(bt.Take):
+    X, length = np.eye(4), 208.4                             # 진짜는 Shoot.__init__이 넣는다
     """실제 watch를 쓴다. 이동 명령을 받으면 관절각만 바꾼다."""
     refuse = cancel = force = slip = ""
     fail = ""
@@ -582,9 +583,9 @@ def test_ssh로_켜면_영상_창_대신_브라우저로_보여_준다(monkeypat
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: self.__dict__.update(web=None, robot=Mock()))
     monkeypatch.setattr(bt.Return, "begin", lambda self: None)
-    monkeypatch.setattr(bt, "Web", lambda: "web")
+    monkeypatch.setattr(bt, "Web", lambda node: "web")
     t = bt.Take(CFG)
-    t.remote, t.rg = bt.no_window(), None
+    t.remote, t.rg, t.ros = bt.no_window(), None, Mock()
     t.begin()
     assert t.web == ("web" if remote else None)
 

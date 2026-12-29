@@ -288,7 +288,7 @@ class Take(Return):
             except Exception as e:
                 raise Stop(f"순응 제어 해제 실패: {e}") from e
             if self.remote:
-                self.web = Web()
+                self.web = Web(self.ros.node)
         if not hasattr(self, "rg"):
             self.connect_gripper()
         return super().begin()

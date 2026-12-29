@@ -76,7 +76,7 @@ def test_컬러에서_막히면_같은_사진으로_다시_찾지_않음(monkeyp
     ring.assert_called_once()
 
 
-def test_다시_찾으면_찍기_전에_기본_상자를_그림():
+def test_다시_찾을_때_상자를_그리지_않음():
     p = object.__new__(br.Return)
     p.go = False
     p.path, p.aim, p.ask = [], Mock(), Mock(side_effect=["r", "q"])
@@ -84,8 +84,7 @@ def test_다시_찾으면_찍기_전에_기본_상자를_그림():
 
     def look(note):
         img = p.paint(np.zeros((720, 1280, 3), np.uint8))
-        x, y = tp.ROI[:2]
-        assert img[y, x].any() and not img[0, 0].any()
+        assert not img.any()
         return None, None, None
 
     p.look = look

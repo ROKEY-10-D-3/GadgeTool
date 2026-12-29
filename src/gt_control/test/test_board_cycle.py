@@ -265,3 +265,12 @@ def test_7mm_렌치_왕복_계산과_반납_준비(stages, monkeypatch):
     b.cycle("wrench")
     assert (p.tool["thick"], p.clear, p.min_rise) == (7, 1, 4)
     p.run.assert_called_once()
+
+
+def test_원격_화면을_쓰다_중단해도_연결을_닫음():
+    rig = Mock()
+    with pytest.raises(KeyboardInterrupt):
+        with b.connected(rig, remote=True):
+            assert rig.web.pub is rig.ros.node.create_publisher.return_value
+            raise KeyboardInterrupt
+    rig.close.assert_called_once_with()
