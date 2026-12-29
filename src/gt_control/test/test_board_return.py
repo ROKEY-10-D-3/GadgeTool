@@ -2,6 +2,7 @@
 import os
 from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import pytest
 from test_scene_scan import BENCH, TABLE, render
@@ -66,6 +67,7 @@ def test_컬러에서_막히면_같은_사진으로_다시_찾지_않음(monkeyp
     blocked = tp.Blocked("손가락이 내려갈 자리에 다른 물건이 있습니다.")
     ring = Mock(side_effect=blocked)
     monkeypatch.setattr(tp, "find_ring", ring)
+    p.tool, p.hooks = {"way": "hole"}, [(8, np.zeros(3), "bent")]
     with pytest.raises(tp.Blocked) as error:
         p.aim(None, None)
     assert error.value is blocked
@@ -220,11 +222,15 @@ def test_받침_없는_렌치는_lowest를_낮추면_찾아서_건다():
 
 
 def ring(center, R, hole, z, thick, side=7.0):
-    """구멍 지름 hole인 네모 고리. 상자 4개"""
+    """구멍 지름 hole인 고리. 상자 8개"""
     out = []
     for x, y, size in ((0, (hole + side) / 2, (hole + 2 * side, side, thick)), (0, -(hole + side) / 2, (hole + 2 * side, side, thick)),
                        ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))):
         out.append((np.array([*(center + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2))
+    c = np.sqrt(0.5)
+    R = R @ np.array([[c, -c, 0], [c, c, 0], [0, 0, 1]])             # 모서리를 막아 구멍을 팔각형으로. 네모는 같은 폭의 원보다 넓게 재진다
+    for x, y in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+        out.append((np.array([*(center + R[:2, :2] @ [x, y] * (hole + side) / 2), z]), R, np.array([side if x else hole * 0.42, hole * 0.42 if x else side, thick]) / 2))
     return out
 
 
@@ -251,7 +257,7 @@ class ColorWrench(SimWrench):
 
 @pytest.mark.parametrize("deg", [0.0, pytest.param(180.0, marks=pytest.mark.xfail(reason="이 자리의 180도 렌치는 안전한 길을 못 찾아 집지 않고 멈춘다"))])
 def test_받침_없는_렌치는_컬러로_큰_고리를_찾아_건다(deg):
-    at = np.array([400.0, 120.0])
+    at = np.array([400.0 if deg == 0 else 300.0, 120.0])                 # 잡을 곳이 상자 가운데 가까이 오게
     parts = two_rings(at, deg)
     f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0)
     f.parts, f.clear = parts, 1.0
@@ -266,3 +272,73 @@ def test_컬러에_공구가_없으면_깊이로_찾음():
     f = ColorWrench([BENCH, *wrench()], answers=[""] * 5, thing=13.0)
     f.parts = []                                                              # 컬러에는 아무것도 안 보인다
     assert f.run() is True                                                    # 받침 위 렌치는 깊이로 찾는다
+
+
+def test_렌치는_높이지_않고_30도_기울여_건다():
+    at = np.array([400.0, 120.0])
+    parts = two_rings(at, 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[("hammer", [5, 6])])
+    f.parts, f.clear = parts, 1.0
+    assert f.run() is True
+    assert f.high == 0 and f.lean == 30
+    lean = [np.degrees(np.arcsin(np.clip(s.tool[:3, 2] @ f.rack.u, -1, 1))) for s in f.steps if s.name in ("밀어 넣기", "내려 걸기")]
+    assert lean[0] == pytest.approx(30, abs=0.5) and lean[-1] == pytest.approx(0, abs=0.5)
+    f.setup("hammer", [5, 6], LAYOUT1)
+    assert f.high == br.UP
+
+
+def test_다른_공구와_섞여_있어도_렌치를_고른다():
+    at = np.array([400.0, 120.0])
+    parts, other = two_rings(at, 0.0), hammer(at=np.array([330.0, -40.0]), deg=0.0, width=18.0, thick=20.0)
+    f = ColorWrench([BENCH, *parts, *other], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear = [*parts, *other], 1.0
+    assert f.run() is True
+    assert np.hypot(f.found.hole[0] - at[0], f.found.hole[1] - at[1]) < 3
+    f = ColorWrench([BENCH, *other, *hammer(at=np.array([400.0, 120.0]), deg=0.0, width=18.0, thick=20.0)], answers=["q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts = other + hammer(at=np.array([400.0, 120.0]), deg=0.0, width=18.0, thick=20.0)
+    assert f.run() is False and not f.log                       # 렌치가 없으면 다른 공구를 집지 않는다
+
+
+class FakeEyes:
+    def __init__(self, f, *names):
+        self.f, self.names, self.asked = f, names, 0
+
+    def see(self, bgr):
+        """그린 공구마다 이름과 윤곽을 준다"""
+        self.asked += 1
+        out = []
+        for name, parts in self.names:
+            m = (render(self.f.camera(self.f.q), parts, step=2) > 0).astype(np.uint8)
+            out.append((name, 0.9, max(cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0].astype(float)))
+        return out
+
+    def close(self):
+        pass
+
+
+def test_YOLO가_렌치라고_본_것에서만_구멍을_찾는다():
+    at = np.array([400.0, 120.0])
+    mine, same = two_rings(at, 0.0), two_rings(np.array([400.0, -10.0]), 0.0)        # 모양이 같은 것이 둘. YOLO만 가릴 수 있다
+    f = ColorWrench([BENCH, *mine, *same], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear = [*mine, *same], 1.0
+    f.eyes = FakeEyes(f, ("wrench", mine), ("monkey_wrench", same))
+    assert f.run() is True and f.eyes.asked >= 2
+    assert np.hypot(f.found.hole[0] - at[0], f.found.hole[1] - at[1]) < 3
+
+
+def test_YOLO가_렌치를_못_찾으면_집지_않는다():
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=["q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.eyes = parts, FakeEyes(f, ("monkey_wrench", parts))
+    assert f.run() is False and not f.log
+
+
+def test_YOLO가_꺼지면_구멍_크기로_고른다():
+    class Dead(FakeEyes):
+        def see(self, bgr):
+            raise br.NoEyes("꺼짐")
+
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear, f.eyes = parts, 1.0, Dead(f)
+    assert f.run() is True and f.eyes is None

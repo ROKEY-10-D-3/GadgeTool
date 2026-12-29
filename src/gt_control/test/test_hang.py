@@ -149,3 +149,26 @@ def test_손끝이_책상에_닿는_길을_알아챔():
     low = min(path, key=lambda p: h.fingers(p, 29)[:, 2].min())
     table = h.fingers(low, 29)[:, 2].min() - h.FINGER + 1                 # 이 길에서 손끝이 1mm 파고드는 책상
     assert h.cramped(low, 29, RACK, table, h.rods(RACK))
+
+
+def test_기울이면_꺾인_끝에서_구멍_여유가_늘어남():
+    tool, hook = {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0}, next(k for k in RACK.hooks if k[2] == "bent")
+    P = h.rod("bent")
+
+    def room(lean):                                          # 구멍이 막대에서 가장 가까워질 때의 거리
+        out = []
+        for _, at, deg in h.lean_points(tool, [hook], RACK, 20.0, lean)[:-1]:
+            _, T = h.hand(at, tool, RACK, 0, True, deg)
+            Q = (hook[1] + np.outer(P[:, 0], RACK.n) + np.outer(P[:, 1], RACK.u) - T[:3, 3]) @ T[:3, :3]
+            away = np.maximum(np.abs(Q[:, 2]) - tool["thick"] / 2, 0)
+            near = away < h.ROD / 2
+            if near.any():
+                out.append(tool["hole"] / 2 - (np.abs(Q[near, 1]) + np.sqrt((h.ROD / 2) ** 2 - away[near] ** 2)).max())
+        return min(out)
+
+    assert 3.5 < room(0.0) < 4.5
+    assert room(30.0) > 7.0 and room(20.0) > 6.0
+    spots = h.lean_points(tool, [hook], RACK, 20.0, 30.0)
+    assert spots[0][2] == 30 and spots[-1][2] == 0
+    assert np.linalg.norm(np.diff([p for _, p, _ in spots[:-1]], axis=0), axis=1).max() < 6       # 갑자기 뛰지 않는다
+    assert np.allclose(spots[-1][1], h.points(tool, [hook], RACK)[-1][1], atol=0.1)                # 마지막 자리는 세워서 걸 때와 같다
