@@ -27,6 +27,9 @@ def run():
     rl.set_force(sys.argv[2:])
     rh.WAIT = 25.0                                         # 말로 시켰는데 자가 안 보이면 1분이나 기다리지 않는다
 
+    class Release(Exception):
+        pass
+
     class Voice(rl.Hold):
         TELL = '선을 그으세요.\n다 그었으면 손을 빼고 부른 뒤 "놔줘" (또는 Enter): '
         moved = False
@@ -62,10 +65,12 @@ def run():
             try:
                 self.check_stop()
                 seen = super().press(still)
-                self.check_stop()
-                return seen
+            except Release:
+                seen = []
             finally:
                 self.ears.close()
+            self.check_stop()
+            return seen
 
         def let_go(self):
             got = self.ears.take()
@@ -106,6 +111,8 @@ def run():
 
         def checked_call(name, *args, **kwargs):
             if name == "motion/move_line":                 # 내려가기와 누르는 힘 조절은 move를 거치지 않는다
+                if h.ears.releasing():                     # 힘을 잰 뒤 놓으라고 했으면 더 누르지 않는다
+                    raise Release
                 h.check_stop()
             return call(name, *args, **kwargs)
 

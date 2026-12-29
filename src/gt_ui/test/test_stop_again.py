@@ -94,3 +94,33 @@ def test_발행_실패_뒤_다른_화면의_멈춤(desk):
     request = desk.voice.keys.generation
     desk.link.hear(SimpleNamespace(action="stop", tool=""))
     assert request is not desk.voice.keys.generation
+
+
+@pytest.mark.parametrize("message", [
+    '{"type":"command","action":"deliver","tool":"hammer"}',
+    '{"type":"grip","width":30,"force":10}',
+    '{"type":"move"}',
+    '{"type":"recover"}',
+])
+def test_관리자_명령을_받고_실행하기_전_멈춤(desk, monkeypatch, message):
+    socket = AsyncMock(headers={"host": "localhost"}, client=SimpleNamespace(host="127.0.0.1"))
+    socket.receive_text.side_effect = [message, server.WebSocketDisconnect()]
+    desk.robot, desk.pendant = Mock(), Mock()
+    desk.robot.other_program.return_value = None
+    desk.full = Mock(return_value={"events": []})
+    handled = []
+
+    async def late(handle, data):
+        if isinstance(data, dict):
+            desk.stop("사용자")
+            handle(data)
+            handled.append(data["type"])
+
+    monkeypatch.setattr(asyncio, "to_thread", late)
+    admin = next(r.endpoint for r in server.make_app(desk).routes if r.path == "/ws/admin")
+    asyncio.run(admin(socket))
+    assert handled
+    assert [c.args[0].action for c in desk.link.pub.publish.call_args_list] == ["stop"]
+    desk.robot.gripper.move.assert_not_called()
+    desk.robot.recover.assert_not_called()
+    desk.pendant.start.assert_not_called()

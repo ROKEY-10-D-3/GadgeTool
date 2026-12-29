@@ -61,6 +61,10 @@ class TopicEars:
                 self.state = None                         # 이때부터 온 멈춤은 출발 전에 확인한다
         return got
 
+    def releasing(self):
+        with self.lock:
+            return self.state == "holding" and self.got == "release"
+
     def alone(self):
         """음성 노드가 꺼져 있는지"""
         return self.node.count_publishers("voice_command") == 0

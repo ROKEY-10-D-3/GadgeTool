@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import wave
+from collections import deque
 from concurrent.futures import Future, wait
 
 import rclpy
@@ -85,6 +86,9 @@ class ListenNode(Node):
         self._button = button or Button()
         self._db = ToolDB()  # NEO4J_PASSWORD 환경 변수를 쓴다
         self._work = self._dialog = None
+        if button is None:  # gt_ui에서는 RosLink가 받는다
+            self._mine = deque(maxlen=10)
+            self.create_subscription(VoiceCommand, 'voice_command', self.hear, 10)
         self._camera = Camera()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, '/camera/color/image_raw', lambda msg: self.save(msg, False), qos)
@@ -95,6 +99,18 @@ class ListenNode(Node):
 
         from openai import OpenAI
         self._client = OpenAI(timeout=8.0, max_retries=0)  # OPENAI_API_KEY 환경 변수를 쓴다
+
+    def hear(self, message, info):
+        if message.action not in ('stop', 'cancel'):
+            return
+        # 같은 말이라도 내가 발행한 시간 밖에서 온 것은 다른 화면의 명령이다.
+        stamp = info.get('source_timestamp', 0)
+        for sent in self._mine:
+            action, start, end = sent
+            if action == message.action and start <= stamp <= end:
+                self._mine.remove(sent)
+                return
+        self.forget()
 
     def make_wake(self, engine, paths, threshold):
         if engine not in ('auto', 'speech', 'model', 'button'):
@@ -259,7 +275,6 @@ class ListenNode(Node):
         request = vars(self).pop('_recording', generation(self))
         self._notify('transcribing')
         button = getattr(self, '_button', None)
-        is_stop = getattr(button, 'is_stop', lambda s: s == '멈춰')
         future = Future()
 
         def recognize():
@@ -269,7 +284,7 @@ class ListenNode(Node):
                 text = result.text.strip()
                 command = WAKE.sub('', text).strip()
                 # 글로 시킨 일의 조회가 오래 걸려도 음성 멈춤은 바로 전한다.
-                if is_stop(command) and hasattr(button, 'stop'):
+                if stop_action(command) and hasattr(button, 'stop'):
                     button.stop(command)
                     text = None
                 future.set_result(text)
@@ -295,8 +310,8 @@ class ListenNode(Node):
             return None
         self.get_logger().info(f'인식 결과: "{text}"')
         command = WAKE.sub('', text).strip()
-        if is_stop(command):
-            text = command
+        if stop_action(command):
+            text, request = command, generation(self)
         elif typed or request is not generation(self):
             return None
         self._request = request
@@ -373,7 +388,7 @@ class ListenNode(Node):
         return result, (None, 0, agent.pending)
 
     def poll(self):
-        for _ in range(2):
+        for _ in range(3 if hasattr(self, '_mine') else 2):  # 카메라 두 개와 단독 듣기의 명령
             self._executor_voice.spin_once(timeout_sec=0)
         request = getattr(self, '_work_request', None)
         work = self._work
@@ -409,7 +424,8 @@ class ListenNode(Node):
             self.get_logger().info(f'되묻기: {ask}')
             self._notify('ask', ask)
             return
-        if self._publisher.get_subscription_count() == 0:
+        mine = getattr(self, '_mine', None)
+        if self._publisher.get_subscription_count() == int(mine is not None):
             self.get_logger().warning('명령을 받는 노드가 없음')
         message = VoiceCommand(action=result.action, tool=result.tool)
         button = getattr(self, '_button', None)
@@ -418,7 +434,10 @@ class ListenNode(Node):
             before = receipts.reply if receipts else None
             if request is not generation(self):
                 return
+            start = time.time_ns()
             self._publisher.publish(message)
+            if mine is not None and result.action in ('stop', 'cancel'):
+                mine.append((result.action, start, time.time_ns()))
         if receipts:
             receipts.sent(result.action, result.tool, before)
         self.get_logger().info(f'명령 발행: action={result.action}, tool={result.tool}')

@@ -214,17 +214,20 @@ class Desk:
                 "floor": self.table is not None, "events": [e for e in list(self.events) if e["id"] > after]}
 
     # 화면에서 온 명령 ----------------------------------------------------------
-    def command(self, action, tool, who):
+    def command(self, action, tool, who, request=None):
         if action == "stop":
             return self.stop(who)
         if action not in ACTIONS or (action == "deliver") != (tool in TOOLS):
             raise Refused("모르는 명령입니다.")
         if action == "cancel":
             self.voice.forget()
-        request = self.voice.keys.generation
+        elif request is None:
+            request = self.voice.keys.generation
+        elif request is not self.voice.keys.generation:
+            return
         self.shelf.forget()
         with self.voice.keys.publishing:
-            if request is not self.voice.keys.generation:
+            if action != "cancel" and request is not self.voice.keys.generation:
                 return
             count = self.link.send(action, tool or "")
         text = f"{who}: {TOOLS[tool] + ' ' if tool else ''}{ACTIONS[action]}"
@@ -281,7 +284,7 @@ class Desk:
         if not done:
             raise Refused("정지 명령이 로봇에 전달되지 않았습니다. 비상정지 버튼을 누르세요.")
 
-    def grip(self, width, force):
+    def grip(self, width, force, request):
         width, force = float(width), float(force)
         if not 0 <= width <= grip.MAX_WIDTH or not grip.MIN_FORCE <= force <= grip.MAX_FORCE:
             raise Refused(f"폭은 0~{grip.MAX_WIDTH}mm, 힘은 {grip.MIN_FORCE}~{grip.MAX_FORCE}N입니다.")
@@ -293,6 +296,8 @@ class Desk:
         self.gripping = True
         try:
             self.say("info", f"그리퍼: {width:g}mm, {force:g}N")
+            if request is not self.voice.keys.generation:
+                return
             self.robot.gripper.move(width, force)
             self.width = self.robot.gripper.width()
         finally:
@@ -445,11 +450,11 @@ def make_app(desk):
                 message = json.loads(raw)
                 if not isinstance(message, dict):
                     message = {}
+                if message.get("type") in ("write", "command", "grip", "move", "recover"):
+                    message["request"] = request
                 if message.get("type") == "beat":
                     desk.pendant.beat(id(socket))
                 elif message.get("type") in ("stop", "grip", "command", "write", *EDITS):      # 앞의 명령을 기다리지 않는다
-                    if message.get("type") == "write":
-                        message["request"] = request
                     job = asyncio.create_task(answer(message))
                     jobs.add(job)
                     job.add_done_callback(jobs.discard)
@@ -513,14 +518,16 @@ def make_app(desk):
             kind = message["type"]
             if kind == "stop":
                 desk.stop("관리자")
+            elif kind in ("move", "grip", "recover") and message["request"] is not desk.voice.keys.generation:
+                return
             elif kind == "move":
                 desk.pendant.start(me, message)
             elif kind == "release":
                 desk.pendant.release(me)
             elif kind == "command":
-                desk.command(message.get("action"), message.get("tool"), "관리자")
+                desk.command(message.get("action"), message.get("tool"), "관리자", message["request"])
             elif kind == "grip":
-                desk.grip(message["width"], message["force"])
+                desk.grip(message["width"], message["force"], message["request"])
             elif kind == "save":
                 desk.save(message["name"], bool(message.get("replace")))
             elif kind == "delete":

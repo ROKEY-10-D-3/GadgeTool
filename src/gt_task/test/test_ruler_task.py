@@ -7,7 +7,7 @@ import pytest
 from gt_task import ruler_task as task, voice_ears
 
 
-@pytest.mark.parametrize('stage', ['출발', '카운트', '직전', '깊이', '이동', '누름'])
+@pytest.mark.parametrize('stage', ['출발', '카운트', '직전', '깊이', '이동', '누름', pytest.param('힘측정뒤', id='after_force')])
 @pytest.mark.parametrize('action', ['stop', 'cancel'])
 def test_자_멈춤(monkeypatch, stage, action):
     moves = []
@@ -44,7 +44,13 @@ def test_자_멈춤(monkeypatch, stage, action):
                 self.robot.stop()
                 raise
 
+        def force(self):
+            raise AssertionError("놓으라고 한 뒤에 다시 누름")
+
         def settle(self, seconds, still):
+            if stage == '힘측정뒤':
+                self.ears.put(SimpleNamespace(action=action))
+                return 0.0
             self.look('HOLDING')
             assert self.key
             return 0.0     # 놓기 전에 이미 잰 힘
@@ -74,14 +80,14 @@ def test_자_멈춤(monkeypatch, stage, action):
     monkeypatch.setattr(task.sys, 'stdin', Mock(isatty=lambda: False))
     monkeypatch.setattr(task.sys, 'argv', ['ruler_task', 'run'])
     monkeypatch.setattr('builtins.input', lambda _: 'y')
-    if stage in ('직전', '깊이', '이동') or (stage == '누름' and action == 'stop'):
+    if stage in ('직전', '깊이', '이동') or (stage in ('누름', '힘측정뒤') and action == 'stop'):
         with pytest.raises(task.rh.Stop, match='멈춤 명령'):
             task.run()
         robot.stop.assert_called()
-        assert moves == ([10] if stage in ('이동', '누름') else [])
+        assert moves == ([10] if stage in ('이동', '누름', '힘측정뒤') else [])
     else:
         task.run()
-        assert moves == ([10, 10, 20, 30] if stage == '누름' else [])
+        assert moves == ([10, 10, 20, 30] if stage in ('누름', '힘측정뒤') else [])
 
 
 def test_공구_깊이_대기_중_취소():
