@@ -1,10 +1,11 @@
-"""카메라가 보는 3D 점과 쌓인 지도, 로봇 모양을 유선랜으로 보낸다. 다른 노트북의 RViz에서 본다. 로봇은 움직이지 않는다.
+"""카메라가 보는 3D 점과 쌓인 지도, 로봇 모양을 안쪽과 유선랜으로 보낸다. GT_CLOUD_LOCAL=1이면 안쪽만 쓴다. 로봇은 움직이지 않는다.
 
   ros2 run gt_bringup cloud_share         로봇 노트북에서. 다시 켜면 지도가 비워진다
   rviz2 -d src/gt_bringup/config/scan.rviz      다른 노트북에서(lan.bash를 source한 뒤)
 
 지도는 보기 위한 것이다. 부딪힘 검사는 scene_scan이 따로 하고, 이 결과를 쓰지 않는다.
 """
+import os
 from collections import deque
 
 import numpy as np
@@ -49,7 +50,7 @@ class Map:
 def share(robot, team):
     from cv_bridge import CvBridge
     from geometry_msgs.msg import Point, Vector3
-    from rclpy.qos import QoSProfile, qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointField
     from std_msgs.msg import ColorRGBA, Header
     from visualization_msgs.msg import Marker, MarkerArray
@@ -64,10 +65,18 @@ def share(robot, team):
     off, bridge, room = np.eye(4), CvBridge(), Map()
     off[2, 3] = TCP_LENGTH
     history, now = deque(maxlen=200), {"color": None, "depth": deque(maxlen=8), "K": None, "used": 0.0}
-    newest = QoSProfile(depth=1)
-    live = team.create_publisher(PointCloud2, "scan/live", newest)
-    whole = team.create_publisher(PointCloud2, "scan/map", newest)
-    shape = team.create_publisher(MarkerArray, "scan/robot", newest)
+    newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+    nodes = [robot] if team is None else [robot, team]
+    live = [n.create_publisher(PointCloud2, "scan/live", newest) for n in nodes]
+    whole = [n.create_publisher(PointCloud2, "scan/map", 1) for n in nodes]
+    shape = [n.create_publisher(MarkerArray, "scan/robot", newest) for n in nodes]
+
+    def viewers(publishers):
+        return [p for p in publishers if p.get_subscription_count()]
+
+    def send(targets, message):
+        for publisher in targets:
+            publisher.publish(message)
 
     def seconds(message):
         return message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
@@ -87,9 +96,12 @@ def share(robot, team):
 
     def look():
         """가장 새 깊이 영상을 그것이 찍힌 시각의 팔 자세로 옮긴다."""
+        targets, mapping = viewers(live), viewers(whole)
+        if not targets and not mapping:
+            return
         color = now["color"]
         depth = next((d for d in reversed(now["depth"]) if history and seconds(d) <= history[-1][0]), None)   # 관절값이 도착한 것 가운데 가장 새것
-        if color is None or depth is None or now["K"] is None or not (live.get_subscription_count() or whole.get_subscription_count()):
+        if color is None or depth is None or now["K"] is None:
             return
         t = seconds(depth)
         q, before = joints_at(history, t), joints_at(history, t - 0.3)
@@ -100,16 +112,19 @@ def share(robot, team):
         bgr = bridge.imgmsg_to_cv2(color, "bgr8")
         points, pixels = cloud(dep, now["K"], forward(q)[-1] @ off @ X, q, STEP)
         colors = bgr[pixels[:, 0], pixels[:, 1]]
-        live.publish(pack(points, colors))
-        if before is not None and np.abs(q - before).max() < 0.1:   # 멈춰 있을 때 본 것만 지도에 쌓는다
+        if targets:
+            send(targets, pack(points, colors))
+        if mapping and before is not None and np.abs(q - before).max() < 0.1:   # 멈춰 있을 때 본 것만 지도에 쌓는다
             room.add(points, colors)
 
     def send_map():
-        if whole.get_subscription_count() and room.cells:
-            whole.publish(pack(*room.arrays()))
+        targets = viewers(whole)
+        if targets and room.cells:
+            send(targets, pack(*room.arrays()))
 
     def send_robot():
-        if not history or not shape.get_subscription_count():
+        targets = viewers(shape)
+        if not history or not targets:
             return
         out = MarkerArray()
         for i, (which, rgb) in enumerate(((ARM_BALLS, (.85, .85, .9)), (TOOL_BALLS, (.2, .5, 1.)))):
@@ -121,7 +136,7 @@ def share(robot, team):
                 m.text = " ".join(f"{v:.2f}" for v in history[-1][1])      # 화면이 실제 겉모양을 그릴 관절각
                 m.points = [Point(x=p[0] / 1000, y=p[1] / 1000, z=p[2] / 1000) for p in centers[radius == size].tolist()]
                 out.markers.append(m)
-        shape.publish(out)
+        send(targets, out)
 
     def info(message):
         now["K"] = np.array(message.k).reshape(3, 3)
@@ -136,7 +151,7 @@ def share(robot, team):
 
 
 def main():
-    connect("cloud_share", share)
+    connect("cloud_share", share, local=os.getenv("GT_CLOUD_LOCAL") == "1")
 
 
 if __name__ == "__main__":

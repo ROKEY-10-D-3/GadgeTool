@@ -1,8 +1,10 @@
 """명령, 작업 상태, 카메라. 연습용(FakeLink)과 ROS 토픽(RosLink)이 같은 함수를 가진다."""
 import json
 import math
+import re
 import threading
 import time
+from collections import deque
 
 from gt_ui import seen
 from gt_ui.voice import TOOLS
@@ -10,7 +12,13 @@ from rclpy.logging import get_logger
 
 CAMERA, LAN_CAMERA = "/camera/color/image_raw", "/camera_view/compressed"
 WIDTH, FPS, QUALITY = 960, 8.0, 70       # 사람이 보는 화면이라 줄여서 보낸다
+KINDS = {"대기", "확인 중", "이동 중", "확인 대기", "완료", "거절", "취소", "중단", "잠김"}
 log = get_logger("ui_link")
+
+
+def stamp(message):
+    at = getattr(getattr(message, "header", None), "stamp", None)
+    return at.sec + at.nanosec * 1e-9 if at else 0
 
 
 class Link:
@@ -21,10 +29,20 @@ class Link:
         self.lookers, self.scans = 0, {}                     # 3D 화면을 보는 수, {이름: (받은 시각, 자료)}
         self.found = (0.0, None)                             # 인식한 공구: (받은 시각, 자료)
 
+    def task_state(self):
+        return "", self.task
+
     def scan(self, name):
         """cloud_share가 보낸 3D 자료. 끊기면 빈 것을 준다. 지도는 1초에 한 번 온다."""
+        return self.received(name)[0]
+
+    def received(self, name):
         when, data = self.scans.get(name, (0.0, b""))
-        return data if time.monotonic() - when < 4.0 else b""
+        age = time.monotonic() - when
+        return (data, age) if data and age < 4.0 else (b"", None)
+
+    def captured(self, at, limit):
+        return time.monotonic()
 
     def take_tools(self, text):
         """tools_seen 하나를 받는다. 잘못된 글이 와도 화면과 통신은 계속되어야 한다."""
@@ -35,10 +53,12 @@ class Link:
             return
         if bad:
             log.warning(f"tools_seen에서 모르는 이름이거나 잘못 적힌 공구 {bad}개를 뺐습니다.", throttle_duration_sec=5.0)
-        self.found = (time.monotonic(), data)
+        when = self.captured(json.loads(text).get("stamp"), seen.GONE)
+        if when is not None:
+            self.found = (when, data)
 
     def seen_tools(self):
-        """인식한 공구와 받은 지 지난 시간(age, 초). 노트북마다 시계가 달라 찍은 시각은 쓰지 않는다. 오래되면 None"""
+        """인식한 공구와 지난 시간(age, 초). 오래되면 None"""
         when, data = self.found
         age = time.monotonic() - when
         return {**data, "age": round(age, 2)} if data and age < seen.GONE else None
@@ -61,7 +81,7 @@ class FakeLink(Link):
 
     def send(self, action, tool):
         self.turn += 1
-        if action == "deliver":
+        if action.startswith("deliver"):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
             self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
@@ -115,32 +135,85 @@ class RosLink(Link):
         from rclpy.qos import QoSProfile, ReliabilityPolicy
         from std_msgs.msg import String
         self.node, self.kind, self.sub, self.next, self.lan = node, VoiceCommand, None, 0.0, lan
-        self.mine, self.scan_subs = [], []
+        self.tasks = {}
+        self.pending, self.reply = deque(), object()       # 발행 전과 같은 표시면 아직 답이 없다
+        self.offset, self.first_stamp = None, 0
+        self.mine, self.scan_subs = deque(maxlen=10), []
         self.pub = node.create_publisher(VoiceCommand, "voice_command", 10)
         node.create_subscription(VoiceCommand, "voice_command", self.hear, 10)
         node.create_subscription(String, "task_state", self.state, 10)
-        newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)      # 보내는 쪽 설정이 무엇이든 받는다
-        node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), newest)
+        self.newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)      # 보내는 쪽 설정이 무엇이든 받는다
+        node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), self.newest)
         node.create_timer(0.5, self.camera)
-        if lan:                                              # cloud_share는 유선랜으로만 보낸다
-            node.create_timer(0.5, self.space)
+        node.create_timer(0.5, self.space)
 
     def hear(self, message):
         """내가 보낸 명령도 되돌아온다. 그것을 뺀 나머지만 알린다."""
         command = (message.action, message.tool)
-        if command in self.mine:
+        try:
             self.mine.remove(command)
-        else:
+        except ValueError:
+            if message.action in ("stop", "cancel"):
+                self.reply = object()
             self.other(*command)
 
     def state(self, message):
-        self.task = message.data
+        text = message.data.strip()
+        match = re.fullmatch(r"\[(\w+)\]\s+(.+)", text, re.S)
+        name, body = match.groups() if match else ("", text)
+        kind = ""
+        if name == "tool_task":
+            kind, _, words = body.partition(" · ")
+            if kind not in KINDS or not words.strip():
+                return
+            # 초마다 되풀이하는 이전 결과와 대기는 새 명령의 답이 아니다.
+            previous = self.tasks.get(name, (0, "", ""))[2]
+            if kind != "대기" and (body != previous or kind == "잠김" or "새 요청을 받지 않았어요" in words):
+                self.reply = object()
+        self.tasks[name] = (time.monotonic(), kind, body if name == "tool_task" else text)
+
+    def sent(self, action, tool, before):
+        if action in ("stop", "cancel"):
+            self.reply = object()
+        elif action in ("deliver", "deliver_left", "deliver_right", "return"):
+            self.pending.append((time.monotonic(), before, action, tool))
+
+    def task_state(self):
+        """공구 작업을 먼저 보인다. 다른 글이 와도 공구 작업의 수신 시각은 그대로 둔다."""
+        tasks = self.tasks.copy()
+        when, kind, text = tasks.pop("tool_task", (0, "", ""))
+        if kind and time.monotonic() - when >= 3:
+            kind = "잠김" if kind == "잠김" else ""
+            text = ("마지막 상태는 잠김이에요. " if kind else "") + "공구 작업 상태를 받을 수 없어요"
+        return kind, "\n".join(filter(None, [text, *(line for _, _, line in tasks.values())]))
+
+    def caution(self, tool):
+        """표시가 만료돼도 다음 작업 상태를 받을 때까지 마지막 주의를 지킨다."""
+        _, kind, text = self.tasks.get("tool_task", (0, "", ""))
+        if kind not in ("확인 중", "확인 대기", "이동 중", "잠김"):
+            return ""
+        tools = [key for key, name in TOOLS.items() if name in text]
+        if tool and len(tools) == 1 and tool not in tools:
+            return ""
+        why = "기록을 확인해야 해서" if kind == "잠김" else "공구를 옮기는 중이라"
+        return why + " 지금 위치를 확신할 수 없어요."
 
     def send(self, action, tool):
         """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
         count = self.listeners()
-        self.mine = [*self.mine[-9:], (action, tool)]
-        self.pub.publish(self.kind(action=action, tool=tool))
+        command = (action, tool)
+        self.mine.append(command)
+        before = self.reply
+        try:
+            self.pub.publish(self.kind(action=action, tool=tool))
+        except Exception:
+            # 보내지 못한 명령 때문에 다른 화면의 멈춤을 메아리로 보지 않는다.
+            try:
+                self.mine.remove(command)
+            except ValueError:
+                pass
+            raise
+        self.sent(action, tool, before)
         return count
 
     def listeners(self):
@@ -148,7 +221,7 @@ class RosLink(Link):
 
     def bridge(self):
         """로봇 노트북과 이어졌는지. lan_bridge만 task_state를 랜으로 보낸다."""
-        return self.node.count_publishers("task_state") > 0
+        return any(info.node_name == "lan_bridge" for info in self.node.get_publishers_info_by_topic("task_state"))
 
     def topics(self):
         return [{"name": "음성 노드", "ok": self.node.count_publishers("voice_command") > 1},
@@ -165,7 +238,7 @@ class RosLink(Link):
             from rclpy.qos import qos_profile_sensor_data
             from sensor_msgs.msg import CompressedImage, Image
             kind, name, work = (CompressedImage, LAN_CAMERA, self.small) if self.lan else (Image, CAMERA, self.image)
-            self.sub = self.node.create_subscription(kind, name, work, qos_profile_sensor_data)
+            self.sub = self.node.create_subscription(kind, name, work, self.newest if self.lan else qos_profile_sensor_data)
         elif not self.viewers and self.sub is not None:
             self.node.destroy_subscription(self.sub)
             self.sub = None
@@ -174,20 +247,42 @@ class RosLink(Link):
         """3D 화면을 볼 때만 받는다. cloud_share는 받는 쪽이 없으면 계산도 하지 않는다."""
         if self.lookers and not self.scan_subs:
             from sensor_msgs.msg import PointCloud2
-            from visualization_msgs.msg import MarkerArray
             self.scan_subs = [self.node.create_subscription(PointCloud2, "scan/map", lambda m: self.points("map", m), 1),
-                              self.node.create_subscription(PointCloud2, "scan/live", lambda m: self.points("live", m), 1),
-                              self.node.create_subscription(MarkerArray, "scan/robot", self.robot, 1)]
+                              self.node.create_subscription(PointCloud2, "scan/live", lambda m: self.points("live", m), self.newest)]
+            if self.lan:                                     # real은 직접 읽은 관절각을 쓴다
+                from visualization_msgs.msg import MarkerArray
+                self.scan_subs.append(self.node.create_subscription(MarkerArray, "scan/robot", self.robot, self.newest))
         elif not self.lookers and self.scan_subs:
             for sub in self.scan_subs:
                 self.node.destroy_subscription(sub)
             self.scan_subs = []
+            self.scans.clear()
+
+    def captured(self, at, limit):
+        """촬영 시각을 이 기기의 monotonic으로 바꾼다. 랜에서는 가장 짧았던 지연을 시계 차이로 본다."""
+        now = time.monotonic()
+        at = seen.maybe(seen.number, at)
+        if not at or at < 0:
+            return now
+        age = time.time() - at
+        if self.lan:
+            if self.offset is None:
+                if age >= limit and (not self.first_stamp or at <= self.first_stamp):
+                    self.first_stamp = at         # 묵은 첫 장은 촬영 시각이 앞으로 갈 때까지 보류한다
+                    return None
+                self.offset = age
+            self.offset = min(self.offset, age)
+            age -= self.offset
+        return now - max(0, age) if age < limit else None
 
     def points(self, name, message):
         if message.point_step == 16:                         # space3d.ROW와 같은 모양
+            when = self.captured(stamp(message), 4.0)
+            if when is None:
+                return
             data = bytes(message.data)
             old = self.scans.get(name, (0.0, b""))[1]
-            self.scans[name] = (time.monotonic(), old if old == data else data)
+            self.scans[name] = (when, old if old == data else data)
 
     def robot(self, message):
         import numpy as np
@@ -201,14 +296,20 @@ class RosLink(Link):
             self.scans["joints"] = (time.monotonic(), q)
 
     def small(self, message):
+        when = self.captured(stamp(message), 2.0)
+        if when is None:
+            return
         self.jpeg = bytes(message.data)                      # 이미 줄여서 압축한 화면이다
-        self.count, self.seen = self.count + 1, time.monotonic()
+        self.count, self.seen = self.count + 1, when
 
     def image(self, message):
         import cv2
         import numpy as np
         now = time.monotonic()
         if now < self.next or message.encoding not in ("rgb8", "bgr8"):
+            return
+        when = self.captured(stamp(message), 2.0)
+        if when is None:
             return
         self.next = now + 1 / FPS
         image = np.frombuffer(message.data, np.uint8).reshape(message.height, message.step)
@@ -218,4 +319,4 @@ class RosLink(Link):
         if message.width > WIDTH:
             image = cv2.resize(image, (WIDTH, message.height * WIDTH // message.width), interpolation=cv2.INTER_AREA)
         self.jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])[1].tobytes()
-        self.count, self.seen = self.count + 1, now
+        self.count, self.seen = self.count + 1, when

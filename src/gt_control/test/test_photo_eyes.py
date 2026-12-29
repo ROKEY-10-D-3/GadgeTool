@@ -1,10 +1,10 @@
-"""tool_eyes: 컨테이너 대신 작은 프로그램을 띄워 주고받기를 본다."""
+"""photo_eyes: 컨테이너 대신 작은 프로그램을 띄워 주고받기를 본다."""
 import sys
 
 import numpy as np
 import pytest
 
-from gt_control.tool_eyes import NoEyes, ToolEyes
+from gt_control.photo_eyes import NoEyes, ToolEyes
 
 ECHO = """
 import json, struct, sys

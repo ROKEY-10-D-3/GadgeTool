@@ -29,6 +29,8 @@ import wave
 import numpy as np
 from rclpy.logging import get_logger
 
+from gt_voice.command import WAKE
+
 log = get_logger("ruler_voice")
 
 VOICE = os.path.expanduser(os.getenv("GT_VOICE_DIR", "~/corecode/VoiceProcessing"))      # 수업의 audio_device.py가 있는 곳
@@ -36,8 +38,6 @@ EARS_ENV = os.path.expanduser(os.getenv("GT_EARS_ENV", "~/corecode/RulerHold/ear
 DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
 RATE, FRAME = 16000, 1280     # 한 조각 0.08초
 HERE = os.path.dirname(os.path.abspath(__file__))
-# 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 있으면 받지 않는다(로봇이 움직이므로)
-WAKE = re.compile(r"(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트][\s,.!?야아]*", re.I)
 LATE = 6.0                    # 이보다 오래 밀린 소리는 버린다(초)
 PAUSE, SHORTEST = 0.6, 0.4    # 이만큼 조용하면 한마디가 끝난 것, 이보다 짧은 소리는 무시(초)
 LONGEST, QUIET, PATIENCE = 6.0, 1.0, 4.0   # 말의 최대 길이, 이만큼 조용하면 끝, 말이 없으면 포기(초)

@@ -18,6 +18,7 @@ SQUEEZE = 10.0                # 공구 폭보다 이만큼 더 오므리라고 �
 WIDEST = 100.0                # 고무를 붙인 RG2가 벌릴 수 있는 폭
 FACE = 20.0                   # 손끝 면의 폭. 공구의 긴 방향으로 이만큼 닿는다
 MIDDLE = 0.2                  # 넓게 닿는 자리는 가운데에서 전체 길이의 이 배수 안에서만 찾는다. 멀수록 많이 기운다
+PLENTY = 60.0                 # 자리를 정해 줬을 때(at) 적어도 이만큼(mm2)은 닿아야 잡는다. 2026-12-28에 놓친 곳은 어림값이 33, 41이었다
 ENOUGH = 0.85                 # 가장 넓게 닿는 곳의 이 배수면 충분하다고 보고, 그중 가운데에 가까운 곳을 잡는다
 SOFT = 3.0                    # 옆면이 이만큼 들어가 있으면 닿지 않는다고 본다. 덜 들어간 곳은 그만큼 적게 친다
 MISS = 5.0                    # 잡는 자리가 앞뒤로 이만큼 빗나가도 넓게 닿아야 한다
@@ -38,6 +39,7 @@ class Grasp(NamedTuple):
     open_to: float            # 내려가기 전에 벌릴 폭
     close_to: float           # 오므리라고 명령할 폭
     head: bool                # 어느 쪽이 머리인지 알아냈는지
+    area: float = 0.0         # 손끝 면이 닿는 넓이의 어림값(mm2). tops를 줬을 때만
 
 
 def to_plane(pixels, K, T, z):
@@ -80,22 +82,47 @@ def contact(x, wide, y, s, h):
     return spots, np.array([areas[np.abs(spots - at) <= MISS].min() for at in spots])
 
 
-def widest_contact(x, wide, y, s, h):
-    """가운데 근처에서 넓게 닿는 가로 위치. 가장 넓은 곳의 ENOUGH배만 되면 가운데에 가까운 쪽을 고른다."""
+def widest_contact(x, wide, y, s, h, away=None, exact=False, within=None):
+    """가운데 근처에서 넓게 닿는 (가로 위치, 넓이). 가장 넓은 곳의 ENOUGH배만 되면 가운데에 가까운 쪽을 고른다.
+    away를 주면 가운데에서 그 거리 안에서, PLENTY만큼 닿으면서 그 자리에 가장 가까운 곳을 고른다. exact면 넓이와 상관없이 바로 그 자리다.
+    within=(처음, 끝)을 주면 가운데에서 그 사이에서만 찾는다. PLENTY만큼 닿는 곳이 없으면 그 안에서 가장 넓은 편인 곳을 고른다."""
     mid = (x[0] + x[-1]) / 2
     spots, areas = contact(x, wide, y, s, h)
+    if within is not None:
+        inside = (spots - mid >= within[0]) & (spots - mid <= within[1])
+        spots, areas = spots[inside], areas[inside]
+        if not len(spots):
+            raise CannotGrasp(f"공구 끝에서 {FACE / 2:.0f}mm 안쪽이라 손끝이 걸치지 못합니다")
+        good = areas >= min(PLENTY, ENOUGH * areas.max())
+        k = np.argmin(np.abs(spots[good] - mid - away))
+        return float(spots[good][k]), float(areas[good][k])
+    if exact:
+        if not x[0] + FACE / 2 <= mid + away <= x[-1] - FACE / 2:
+            raise CannotGrasp(f"공구 끝에서 {FACE / 2:.0f}mm 안쪽이라 손끝이 걸치지 못합니다")
+        return mid + away, float(np.interp(mid + away, spots, areas))
+    if away is not None:
+        good = spots[(areas >= PLENTY) & (np.abs(spots - mid) <= abs(away) + 0.5)]
+        if not len(good):
+            raise CannotGrasp(f"가운데에서 {abs(away):.0f}mm 안에 손끝 면이 넓게 닿을 자리가 없습니다")
+        k = np.argmin(np.abs(good - mid - away))
+        return float(good[k]), float(areas[spots == good[k]][0])
     near = np.abs(spots - mid) <= MIDDLE * (x[-1] - x[0])
     spots, areas = spots[near], areas[near]
     if not len(areas) or areas.max() <= 0:
         raise CannotGrasp("가운데 근처에 손끝 면이 닿을 자리가 없습니다")
     good = spots[areas >= ENOUGH * areas.max()]
-    return float(good[np.argmin(np.abs(good - mid))])
+    k = np.argmin(np.abs(good - mid))
+    return float(good[k]), float(areas[spots == good[k]][0])
 
 
-def plan(outline, ratio=None, tops=None, hole=None, grip=None):
+def plan(outline, ratio=None, tops=None, hole=None, grip=None, at=None, exact=False, within=None):
     """윤곽 -> Grasp. ratio를 모르면(None) 머리 바로 옆 손잡이를, 머리가 없는 공구는 가운데를 잡는다.
     tops(공구 윗면의 점들: x, y, 바닥에서의 높이)를 주면 ratio 대신, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다.
-    hole(구멍 가운데 x, y)과 grip(mm)을 주면 구멍 쪽을 머리로 보고, 구멍 가운데에서 grip만큼 떨어진 손잡이를 잡는다(렌치)."""
+    hole(구멍 가운데 x, y)과 grip(mm)을 주면 구멍 쪽을 머리로 보고, 구멍 가운데에서 grip만큼 떨어진 손잡이를 잡는다(렌치).
+    tops와 함께 at=(거리, 방향)을 주면 가운데에서 그 방향(도)으로 그 거리까지 가되 넓게 닿는 곳을 잡는다. 결과의 긴 방향도 그쪽에 맞춘다.
+    찍을 때마다 머리 쪽을 다르게 보아도 같은 쪽을 +로 세기 위해서다. 방향이 None이면 찾은 긴 방향을 쓴다.
+    exact면 닿는 넓이를 따지지 않고 바로 그 거리를 잡는다. 사람이 고른 자리에 쓴다.
+    within=(처음, 끝)이면 가운데에서 그 사이의 넓게 닿는 곳 가운데 at에 가장 가까운 곳을 잡는다."""
     P = np.asarray(outline, float).reshape(-1, 2)
     if len(P) < 3 or ratio is not None and not 0 < ratio < 1:
         raise CannotGrasp("윤곽이나 비율이 잘못되었습니다")
@@ -122,13 +149,20 @@ def plan(outline, ratio=None, tops=None, hole=None, grip=None):
     elif known and left > right:                       # 머리가 늘 +x 쪽에 오게 뒤집는다
         deg += 180
         x, wide, y = _profile(P, mid, deg)
+    away, toward = at or (None, None)
+    turned = toward is not None and np.cos(np.radians(deg - toward)) < 0
+    if turned:
+        deg += 180
+        x, wide, y = _profile(P, mid, deg)
     length = float(x[-1] - x[0] + PX)
+    area = 0.0
     if hole is not None:
         a = np.radians(deg)
         ratio = (x[-1] - ((np.asarray(hole, float) - mid) @ [np.cos(a), np.sin(a)] - grip)) / length
     elif tops is not None:
         a = np.radians(deg)
-        ratio = (x[-1] - widest_contact(x, wide, y, (tops[:, :2] - mid) @ [np.cos(a), np.sin(a)], tops[:, 2])) / length
+        spot, area = widest_contact(x, wide, y, (tops[:, :2] - mid) @ [np.cos(a), np.sin(a)], tops[:, 2], away, exact, within)
+        ratio = (x[-1] - spot) / length
     elif not known and ratio is not None and abs(ratio - 0.5) > 0.05:
         raise CannotGrasp("어느 쪽이 머리인지 알 수 없습니다")
 
@@ -147,9 +181,9 @@ def plan(outline, ratio=None, tops=None, hole=None, grip=None):
     a = np.radians(deg)
     at = np.array([x[-1] - ratio * length, y[near].mean()])
     point = mid + np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) @ at
-    deg = float(deg % (360 if known else 180))
+    deg = float(deg % (360 if known or toward is not None else 180))
     return Grasp(tuple(map(float, point)), deg, (deg + 90) % 180, width, float(ratio), length,
-                 width + 2 * SPARE, max(width - SQUEEZE, 0.0), bool(known))
+                 width + 2 * SPARE, max(width - SQUEEZE, 0.0), bool(known and not turned), area)
 
 
 def holding(measured, grasp):

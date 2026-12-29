@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 말로 시켜서 자를 고정하고 놓는다. 듣는 것은 gt_voice의 listen, 움직이는 것은 gt_control이 한다.
-명령은 voice_command 토픽의 hold와 release로 받는다. 다른 터미널에서 ros2 run gt_voice listen을 먼저 켠다.
+명령은 voice_command 토픽으로 받는다. 다른 터미널에서 ros2 run gt_voice listen을 먼저 켠다.
 
   ros2 run gt_task ruler_task run      y를 한 번 누르면 그 뒤로는 말로 움직인다. (10N)
   ros2 run gt_task ruler_task run 15   누르는 힘을 바꾼다(5~15N).
 
 누르고 있을 때 Enter나 Esc는 "놔줘"와 같다.
-팔이 움직이는 동안에는 말을 듣지 않는다. 그때 멈추려면 영상 창에서 Esc, 급하면 비상정지 버튼.
+이동 중에도 멈춤과 취소를 받는다. 누르는 중 취소는 놓기와 같다. 급하면 비상정지 버튼.
 """
 import sys
 import time
@@ -27,20 +27,50 @@ def run():
     rl.set_force(sys.argv[2:])
     rh.WAIT = 25.0                                         # 말로 시켰는데 자가 안 보이면 1분이나 기다리지 않는다
 
+    class Release(Exception):
+        pass
+
     class Voice(rl.Hold):
         TELL = '선을 그으세요.\n다 그었으면 손을 빼고 부른 뒤 "놔줘" (또는 Enter): '
         moved = False
 
+        def check_stop(self):
+            if self.ears.stopped:
+                raise rh.Stop("멈춤 명령을 받았습니다.")
+
+        def show(self, note):
+            self.check_stop()
+            super().show(note)
+            self.check_stop()
+
+        def open_fingers(self):
+            self.check_stop()
+            return super().open_fingers()
+
         def move(self, *a, **k):
+            self.check_stop()
             self.moved = True
             return super().move(*a, **k)
+
+        def rise(self):
+            if not self.ears.stopped:                       # hold가 예외 뒤에 시도하는 상승도 막는다
+                super().rise()
+
+        def look(self, note):
+            super().look(note)
+            self.check_stop()                              # 부모는 show의 Stop을 놓기로 본다
 
         def press(self, still):
             self.ears.open("holding")
             try:
-                return super().press(still)
+                self.check_stop()
+                seen = super().press(still)
+            except Release:
+                seen = []
             finally:
                 self.ears.close()
+            self.check_stop()
+            return seen
 
         def let_go(self):
             got = self.ears.take()
@@ -55,15 +85,20 @@ def run():
         def once(self):
             """한 번 고정했다가 놓고 처음 위치로 돌아온다."""
             self.moved = False
+            self.check_stop()
             self.make_plan()
+            self.check_stop()
             log.info(f"{COUNT}초 뒤 움직입니다. 손을 치워 주세요. (취소 = 영상 창에서 Esc)")
             for _ in range(COUNT):
                 beep(660)
                 t0 = time.time()
                 while time.time() - t0 < 1:
                     self.show("STARTING SOON")
+            self.check_stop()
             self.go()
+            self.check_stop()
             self.clear()
+            self.check_stop()
             self.hold()
             self.move(self.above, "GOING UP")
             self.move(self.start, "GOING BACK")
@@ -72,6 +107,16 @@ def run():
     h = Voice()
     try:
         h.ears = TopicEars(h.ros.node)
+        call = h.robot.call
+
+        def checked_call(name, *args, **kwargs):
+            if name == "motion/move_line":                 # 내려가기와 누르는 힘 조절은 move를 거치지 않는다
+                if h.ears.releasing():                     # 힘을 잰 뒤 놓으라고 했으면 더 누르지 않는다
+                    raise Release
+                h.check_stop()
+            return call(name, *args, **kwargs)
+
+        h.robot.call = checked_call
         cv2.namedWindow(rh.WINDOW)
         log.info(f"말로 시키면 로봇이 {rl.PRESS:.0f}N으로 자를 누릅니다. {rl.rt.TOO_MUCH:.0f}N을 넘으면 올라옵니다.")
         log.info("y를 누르면, 그 뒤로는 다시 묻지 않고 말만으로 로봇이 움직입니다.")

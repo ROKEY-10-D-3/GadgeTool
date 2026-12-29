@@ -1,89 +1,53 @@
-"""팀 YOLO 모델(tools10_s.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
-
-ultralytics가 있는 yolo-detection 컨테이너 안에서 아래 INSIDE를 켜 두고 표준 입출력으로 주고받는다.
-토픽을 쓰지 않으므로 다른 사람이 켜 둔 인식 프로그램과 섞이지 않고, 윤곽이 늘 넘긴 그 사진의 것이다."""
+"""컨테이너에서 공구 윤곽 찾기(gt_vision.tool_pub)를 켜고 결과를 받는다. 방식은 ruler_hover의 Eyes와 같다."""
 import json
 import os
-import select
-import struct
 import subprocess
 import time
 
 import numpy as np
 
-CONTAINER = "yolo-detection"
-MODEL = "/yolo_train/ruler_test/tools10_s.pt"
-READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
+from gt_control import settings
+from gt_control.robot import Stop
+from gt_control.ruler_hover import CONTAINER, INSIDE
 
-INSIDE = r"""
-import json, os, struct, sys
-out = os.fdopen(os.dup(1), "w"); os.dup2(2, 1)      # 라이브러리가 찍는 글이 답과 섞이지 않게 한다
-import numpy as np
-from ultralytics import YOLO
-model = YOLO(sys.argv[1])
-model.predict(np.zeros((720, 1280, 3), np.uint8), imgsz=640, verbose=False)
-print("ready", file=out, flush=True)
-while True:
-    head = sys.stdin.buffer.read(8)
-    if len(head) < 8:
-        break
-    h, w = struct.unpack("<II", head)
-    data = sys.stdin.buffer.read(h * w * 3)
-    if len(data) < h * w * 3:
-        break
-    r = model.predict(np.frombuffer(data, np.uint8).reshape(h, w, 3), imgsz=640, retina_masks=True, verbose=False)[0]
-    xy = r.masks.xy if r.masks is not None else []
-    print(json.dumps([[r.names[int(c)], float(s), p.tolist()] for c, s, p in zip(r.boxes.cls, r.boxes.conf, xy)]), file=out, flush=True)
-"""
-
-
-class NoEyes(Exception):
-    """YOLO를 쓸 수 없다"""
+LOG = os.path.join(settings.DATA_DIR, "tool_pub.log")
+FIRST, NEXT = 40.0, 5.0       # 처음 켤 때 모델을 읽는 시간과, 그 뒤 새 결과를 기다리는 시간(초)
 
 
 class ToolEyes:
-    def __init__(self, command=None):
-        command = command or ["docker", "exec", "-i", CONTAINER, "python3", "-u", "-B", "-c", INSIDE, MODEL]
-        try:
-            self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except OSError as e:
-            raise NoEyes(str(e)) from e
-        self.rest = b""
-        try:
-            if self.line(READY) != b"ready":
-                raise NoEyes("YOLO가 준비되지 않았습니다")
-        except NoEyes:
-            self.close()
-            raise
+    def __init__(self, node):
+        from std_msgs.msg import Empty, String
+        self.last, self.ready = None, False
+        me = f"{os.getpid()}_{int(time.time())}"       # 앞에 켰던 프로그램과 섞이지 않게
+        self.pub = node.create_publisher(Empty, f"/tool/alive_{me}", 5)
+        node.create_subscription(String, f"/tool/result_{me}", self.put, 5)
+        node.create_timer(0.5, lambda: self.pub.publish(Empty()))
+        self.log = open(LOG, "w")
+        import gt_vision
+        code = os.path.dirname(os.path.realpath(gt_vision.__file__))
+        copied = subprocess.run(["docker", "cp", code + "/.", f"{CONTAINER}:{INSIDE}"], stdout=self.log, stderr=subprocess.STDOUT)
+        self.proc = None if copied.returncode else subprocess.Popen(
+            ["docker", "exec", CONTAINER, "bash", "-c",
+             f"source /opt/ros/jazzy/setup.bash && PYTHONPATH={os.path.dirname(INSIDE)}:$PYTHONPATH "
+             f"exec python3 -B -m gt_vision.tool_pub {me}"],
+            stdout=self.log, stderr=subprocess.STDOUT)
 
-    def line(self, seconds):
-        end, fd = time.monotonic() + seconds, self.proc.stdout.fileno()
-        while b"\n" not in self.rest:
-            left = end - time.monotonic()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
-                raise NoEyes("YOLO가 제때 답하지 않습니다")
-            got = os.read(fd, 1 << 16)
-            if not got:
-                raise NoEyes(f"YOLO가 꺼졌습니다. {CONTAINER} 컨테이너와 모델 파일이 있는지 보세요")
-            self.rest += got
-        line, self.rest = self.rest.split(b"\n", 1)
-        return line
+    def put(self, m):
+        self.last = json.loads(m.data)
 
-    def see(self, bgr):
-        """[(이름, 점수, 윤곽 픽셀 Nx2)]"""
-        bgr = np.ascontiguousarray(bgr, np.uint8)
-        try:
-            self.proc.stdin.write(struct.pack("<II", *bgr.shape[:2]) + bgr.tobytes())
-            self.proc.stdin.flush()
-        except OSError as e:
-            raise NoEyes("YOLO가 꺼졌습니다") from e
-        return [(name, conf, np.array(p, float).reshape(-1, 2)) for name, conf, p in json.loads(self.line(ANSWER))]
+    def outlines(self, after, show):
+        """after(time.time()) 뒤에 찍힌 화면에서 찾은 윤곽들(픽셀). 기다리는 동안 show를 부른다."""
+        end = time.monotonic() + (NEXT if self.ready else FIRST)
+        while self.last is None or self.last["shot"] <= after:
+            if self.proc is None or self.proc.poll() is not None or time.monotonic() > end:
+                raise Stop(f"공구 윤곽 찾기(YOLO)가 답하지 않습니다. docker start {CONTAINER}를 했는지 보고, {LOG}를 확인하세요. "
+                           "깊이만으로 하려면 --no-yolo를 붙이세요.")
+            show("공구 윤곽 찾는 중")
+            time.sleep(0.02)
+        self.ready = True
+        return [np.array(t["outline"], np.int32) for t in self.last["tools"]]
 
     def close(self):
-        """입력을 닫으면 컨테이너 안의 프로그램도 스스로 끝난다."""
-        try:
-            self.proc.stdin.close()
-            self.proc.wait(5)
-        except (OSError, subprocess.TimeoutExpired):
-            self.proc.kill()
-            self.proc.wait()
+        if self.proc is not None:
+            self.proc.terminate()                      # 컨테이너 안쪽은 신호가 끊기면 스스로 꺼진다
+        self.log.close()

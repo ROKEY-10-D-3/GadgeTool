@@ -1,11 +1,15 @@
 """ROS, 로봇, DB 없이 voice_command 콜백과 작업 스레드를 확인한다."""
 import threading
 from contextlib import nullcontext
+from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
+from std_msgs.msg import String
 
+from gt_task import task_state as ts
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
 
@@ -20,9 +24,18 @@ class FakeReturn(tt.VoiceReturn):
         self.setup = Mock(wraps=self.setup)
 
 
+class FakeTake(tt.VoiceTake):
+    def __init__(self):
+        self.ros, self.robot, self.rg, self.expected, self.wide = Mock(), Mock(), Mock(), 17.0, 29.0
+        self.ros.node.get_node_names.return_value = ["gt_control"]
+        self.run, self.close, self.setup = Mock(return_value=True), Mock(), Mock()
+
+
 @pytest.fixture
 def task(monkeypatch):
-    db, node, move = Mock(), Mock(), FakeReturn()
+    monkeypatch.setattr(tt, "SCENE", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
+    db, node, move, take = Mock(), Mock(), FakeReturn(), FakeTake()
+    db.take_plan.side_effect = lambda tool: [{"tool": tool, "from": [STRAIGHT], "to": "table"}]
     db.ready.return_value = [1, 2]                 # 1번과 3번을 바꿨다
     db.state.return_value = dict(homes={"hammer": [RIGHT, LEFT]}, hooks=[
         dict(id=RIGHT, no=1, state=EMPTY, tools=[]),
@@ -31,6 +44,8 @@ def task(monkeypatch):
     node.get_node_names.return_value = []
     monkeypatch.setattr(tt, "Places", Mock(return_value=db))
     monkeypatch.setattr(tt, "VoiceReturn", Mock(return_value=move))
+    monkeypatch.setattr(tt, "VoiceTake", Mock(return_value=take))
+    monkeypatch.setattr(tt.board_take, "blocking", Mock(return_value=[]))
     monkeypatch.setattr(tt.settings, "load", dict)
     monkeypatch.setattr(tt.grip, "robot_lock", Mock(side_effect=nullcontext))
     monkeypatch.setattr(tt, "log", Mock())
@@ -38,7 +53,7 @@ def task(monkeypatch):
     _, topic, put, _ = node.create_subscription.call_args.args
     assert topic == "voice_command"
     task.send = lambda action, tool="hammer": put(SimpleNamespace(action=action, tool=tool))
-    task.db, task.fake = db, move
+    task.db, task.fake, task.take = db, move, take
     yield task
     task.close()
 
@@ -77,6 +92,7 @@ def test_걸고_나서_DB가_끊기면_기록_실패를_알림(task):
     task.db.hung.side_effect = PlaceError("연결 끊김")
     task.send("return")
     task.job.result(3)
+    assert task.state.current()[0] == "잠김" and "저장" in task.state.current()[1]
     assert "남기지 못했습니다" in tt.log.error.call_args.args[0]
     task.send("return")                          # 같은 후크로 또 가지 않는다
     task.fake.run.assert_called_once()
@@ -101,13 +117,10 @@ def test_시작할_수_없으면_연결하지_않음(task, why):
     tt.log.warning.assert_called_once()
 
 
-def test_자_명령은_무시하고_전달은_안_된다고_알림(task):
-    task.send("hold")
-    task.send("release")
-    assert not tt.log.mock_calls
-    task.send("deliver")
-    assert "빼는 동작" in tt.log.warning.call_args.args[0]
-    assert task.job is None
+def test_다른_노드의_명령은_무시함(task):
+    for action in ("hold", "release", "register", "stop"):
+        task.send(action)
+    assert not tt.log.mock_calls and task.job is None
     tt.Places.assert_not_called()
     tt.VoiceReturn.assert_not_called()
 
@@ -307,3 +320,449 @@ def test_걸고_난_뒤의_오류로_같은_후크에_또_가지_않음(task, wh
     task.job.result(3)
     task.db.hung.assert_called_once()
     assert bool(task.stuck) == (where == "DB")
+
+
+@pytest.mark.parametrize("action, x", [("deliver", 450), ("deliver_left", 550), ("deliver_right", 350)])
+def test_말한_쪽에_놓고_기록(task, action, x):
+    task.send(action, "wrench")
+    task.job.result(3)
+    tt.board_take.blocking.assert_called_once_with({}, "wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
+    task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
+    kind, text = task.state.current()
+    assert kind == "완료" and {450: "가운데", 550: "왼쪽", 350: "오른쪽"}[x] in text and "렌치를" in text
+    assert any(f"x {x}" in told for told in task.take.unsure)                          # 놓을 자리가 비었는지 묻는다
+    task.db.hung.assert_not_called()
+    task.db.lies.assert_called_once_with("wrench", "책상", "tool_task", left=EMPTY)
+    tt.VoiceReturn.assert_not_called()
+    assert not task.stuck
+
+
+@pytest.mark.parametrize("plan, why", [
+    ([{"tool": "hammer", "from": [STRAIGHT]}, {"tool": "wrench", "from": [STRAIGHT]}], "망치에 가려"), ([{"tool": "wrench", "from": []}], "이미 책상")])
+def test_뺄_수_없으면_움직이지_않음(task, plan, why):
+    task.db.take_plan.side_effect = lambda tool: plan
+    task.send("deliver", "wrench")
+    task.job.result(3)
+    assert task.state.current()[0] == "거절"
+    assert why in tt.log.warning.call_args.args[0]
+    tt.VoiceTake.assert_not_called()
+
+
+def test_오래된_기록은_움직이기_전에_물음(task):
+    task.db.take_plan.side_effect = lambda tool: [{"tool": tool, "from": [STRAIGHT], "recheck": True}]
+    assert tt.taking(task.db, "wrench") == ([STRAIGHT], [], ["3번에 렌치"])
+
+
+@pytest.mark.parametrize("stage, stuck, lost, desk", [("앞", False, 0, 0), ("후크", True, 0, 0), ("쥠", True, 1, 0), ("놓음", True, 0, 1)])
+def test_빼다가_멈춘_곳에_따라_기록(task, monkeypatch, stage, stuck, lost, desk):
+    take, widths = task.take, []
+    raw = take.rg.move
+    monkeypatch.setattr(tt.Take, "connect_gripper", lambda self: setattr(self.rg, "move", raw))
+    monkeypatch.setattr(tt.Take, "follow", lambda *a: None)
+    monkeypatch.setattr(tt.Take, "open_hand", lambda self: self.rg.move(self.wide, 30))
+
+    def run():
+        take.connect_gripper()
+        take.open_hand()                                 # 가기 전에 벌리는 것은 놓은 것이 아니다
+        if stage != "앞":
+            take.follow([], "자루 감싸기")
+        if stage in ("쥠", "놓음"):
+            take.rg.move(7, 30)
+        if stage == "놓음":
+            take.open_hand()
+        raise tt.Stop("멈춤")
+    take.run.side_effect = run
+    task.send("deliver", "wrench")
+    task.job.result(3)
+    assert task.state.current()[0] == ("잠김" if stuck else "중단")
+    assert bool(task.stuck) == stuck and task.db.lost.call_count == lost and task.db.lies.call_count == desk
+    task.send("return")
+    task.job.result(3)
+    assert tt.VoiceReturn.called != stuck
+
+
+def test_진짜_순서로_끝까지_가면_풀림(monkeypatch):
+    take = FakeTake()
+    take.engaged = True
+    del take.run
+    monkeypatch.setattr(tt.Take, "run", lambda self: False)
+    assert take.run() is False and take.engaged
+    monkeypatch.setattr(tt.Take, "run", lambda self: True)
+    assert take.run() is True and not take.engaged
+
+
+def test_빼러_가는_중에도_취소하면_바로_정지(task):
+    move, started, stopped = task.take, threading.Event(), threading.Event()
+    move.robot.halt.side_effect = stopped.set
+
+    def start():
+        started.set()
+        assert stopped.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.send("cancel")
+    task.job.result(3)
+    assert stopped.is_set() and not move.moving
+    task.db.lies.assert_not_called()
+
+
+def test_확인하는_사이에_옮겨졌으면_빼지_않음(task):
+    task.db.state.return_value["hooks"][2].update(state=EMPTY, tools=[])
+    with pytest.raises(PlaceError, match="바뀌었습니다"):
+        tt.taking(task.db, "wrench")
+
+
+def test_노드를_찾는_사이에_취소해도_그리퍼를_움직이지_않음(task, gripper):
+    def names():
+        task.cancel.set()
+        return ["gt_control"]
+
+    def run():
+        grab(task.fake)
+        task.fake.ros.node.get_node_names.side_effect = names
+        task.fake.fingers(8)
+    task.fake.run.side_effect = run
+    task.send("return")
+    task.job.result(3)
+    gripper.sent.assert_not_called()
+
+
+def test_정지에_답이_없어도_멈출_때까지_다시_보냄(task):
+    move, started, tries, enough = task.take, threading.Event(), [], threading.Event()
+
+    def halt():
+        tries.append(1)
+        if len(tries) >= 3:
+            enough.set()
+        raise RuntimeError("답 없음")
+    move.robot.halt.side_effect = halt
+
+    def start():
+        started.set()
+        assert enough.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    move.close.side_effect = lambda: tries.append("닫음") or (not task.halter.is_alive() or tries.append("너무 이름"))
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.send("stop")
+    task.job.result(3)
+    assert len(tries) >= 4 and tries[-1] == "닫음"
+
+
+def test_벌렸는데도_잡음_신호가_있으면_쥔_것으로_봄(task, gripper):
+    def run():
+        grab(task.fake)
+        task.fake.fingers(8)
+        gripper.width.return_value = 60
+        gripper.wait.return_value = tt.grip.GRIPPED
+        task.fake.fingers(60)
+        raise tt.Stop("멈춤")
+    task.fake.run.side_effect = run
+    task.send("return")
+    task.job.result(3)
+    assert task.stuck
+
+
+def test_이동_중에_노드를_끄면_정지하고_끝남(task):
+    move, started, stopped = task.take, threading.Event(), threading.Event()
+    move.robot.halt.side_effect = stopped.set
+
+    def start():
+        started.set()
+        assert stopped.wait(3)
+    move.run.side_effect = lambda: move.watch(start, lambda: (1, 0), 5, "이동")
+    task.send("deliver", "wrench")
+    assert started.wait(3)
+    task.close()
+    assert stopped.is_set() and task.job.done()
+    move.close.assert_called_once()
+
+
+def test_발행이_막혀도_정지하고_기록함(task):
+    blocked, free, started, stopped = (threading.Event() for _ in range(4))
+
+    def publish(message):
+        blocked.set()
+        free.wait(4)
+        raise RuntimeError("발행 실패")
+
+    def start():
+        started.set()
+        assert stopped.wait(2)
+
+    task.state.pub.publish.side_effect = publish
+    task.fake.robot.halt.side_effect = stopped.set
+    task.fake.run.side_effect = lambda: task.fake.watch(start, lambda: (1, 0), 5, "이동: 내려가기")
+    try:
+        task.send("return")
+        assert started.wait(1) and blocked.wait(1)
+        task.send("deliver")
+        kind, words = task.state.current()
+        assert kind == "이동 중" and "내려가기" in words and "새 요청" in words
+        task.send("stop")
+        task.job.result(2)
+        assert stopped.is_set() and task.state.current()[0] == "취소"
+        task.send("deliver_left", "wrench")
+        task.job.result(1)
+        task.db.lies.assert_called_once()
+        assert task.state.current()[0] == "완료"
+    finally:
+        free.set()
+
+
+def test_터미널이_없으면_중단(task, monkeypatch):
+    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: False))
+    task.fake.run.side_effect = lambda: task.fake.ask("Enter", "확인")
+    task.send("return")
+    task.job.result(3)
+    assert task.state.current()[0] == "중단" and "터미널" in task.state.current()[1]
+
+
+def test_확인_중_q로_취소(task, monkeypatch):
+    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: "q\n"))
+    monkeypatch.setattr(tt.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr(tt.select, "select", lambda *_: ([1], [], []))
+    shown = []
+    monkeypatch.setattr(tt.Return, "show", lambda *_: shown.append(task.state.current()))
+    task.fake.run.side_effect = lambda: task.fake.ask("팔 둘레를 비우고 Enter (끝내기 q): ", "확인") == ""
+    task.send("return")
+    task.job.result(3)
+    assert shown[0][0] == "확인 대기" and "팔 둘레" in shown[0][1]
+    assert task.state.current()[0] == "취소"
+    task.db.hung.assert_not_called()
+
+
+@pytest.mark.parametrize("text, keep", [
+    ("  움직이기 전에 확인하세요(2번 비어 있음; 놓을 자리 x 550, y 0 둘레가 비어 있음). 실제로도 그러면 Enter, 다르면 q: ", "2번 비어 있음; 놓을 자리 x 550"),
+    ("  팔 둘레를 비우고 Enter (홈포즈로 갑니다, 끝내기 q): ", "팔 둘레"),
+    ("  Enter = 자루 감싸기, q = 여기서 멈춤: ", "자루 감싸기"),
+    ("  치운 뒤 Enter = 이어서, q = 끝내기: ", "치워"),
+    ("  공구를 다시 놓고 Enter = 다시 찾기, q = 끝내기: ", "다시 찾"),
+    ("  파란 막대가 잡을 곳, 빨간 화살표가 머리 쪽입니다. Enter = 맞음, r = 다시 찾기, q = 끝내기: ", "빨간 화살표"),
+    ("  머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요. 맞으면 Enter = 걸기, q = 멈춤: ", "손잡이가 후크 사이"),
+    ("  망치가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "망치가 걸렸는지"),
+])
+def test_터미널_안내(text, keep):
+    words = ts.question(text, "확인")
+    assert keep in words and words.endswith(ts.ENTER)
+    assert "=" not in words and "q" not in words and words.count("Enter") == 1
+
+
+@pytest.mark.parametrize("kind, seconds", [("거절", 10), ("중단", 10), ("취소", 5), ("완료", 5)])
+def test_대기로_돌아가기(monkeypatch, kind, seconds):
+    clock = SimpleNamespace(monotonic=Mock(return_value=100))
+    monkeypatch.setattr(ts, "time", clock)
+    state = ts.TaskState(Mock())
+    try:
+        state.tell(kind, "결과")
+        clock.monotonic.return_value += seconds - 0.1
+        assert state.current() == (kind, "결과")
+        clock.monotonic.return_value = 100 + seconds
+        assert state.current()[0] == "대기"
+    finally:
+        state.close()
+
+
+def test_바로_보내고_다시_보냄():
+    node, sent = Mock(), Queue()
+    node.create_publisher.return_value.publish.side_effect = lambda msg: sent.put(msg.data)
+    state = ts.TaskState(node)
+    try:
+        node.create_publisher.assert_called_once_with(String, "task_state", 10)
+        assert sent.get(timeout=1).startswith("[tool_task] 대기 · ")
+        state.tell("확인 대기", "후크 확인")
+        assert sent.get(timeout=0.5) == "[tool_task] 확인 대기 · 후크 확인"
+        assert sent.get(timeout=1.5) == "[tool_task] 확인 대기 · 후크 확인"
+        state.notice(stopping=True)
+        assert "멈춤 요청" in sent.get(timeout=0.5)
+        state.tell("잠김", "멈춤")
+        state.tell("취소", "끝")
+        assert state.current() == ("잠김", "멈춤")
+    finally:
+        state.close()
+
+
+@pytest.fixture
+def covered(task):
+    """다른 후크의 렌치가 망치를 가린다. 책상에 놓으면 다음 조회에 반영한다."""
+    db, state = task.db, task.db.state.return_value
+    state.update(lying=[], blocks=[])
+    for h in state["hooks"][:2]:
+        h.update(state=FULL, tools=[dict(tool="hammer")])
+    task.second = FakeTake()
+    tt.VoiceTake.side_effect = [task.take, task.second]
+    task.state.tell = Mock(wraps=task.state.tell)
+
+    def plan(tool):
+        ids = [h["id"] for h in state["hooks"] if any(t["tool"] == tool for t in h["tools"])]
+        return [{"tool": tool, "from": ids}]
+
+    def lies(tool, place, by, left):
+        for h in state["hooks"]:
+            if h["tools"] == [dict(tool=tool)]:
+                h.update(state=left, tools=[])
+        state["lying"].append(dict(tool=tool, place=place))
+        state["blocks"].clear()
+
+    db.take_plan.side_effect, db.lies.side_effect = plan, lies
+    tt.board_take.blocking.side_effect = lambda cfg, tool, ids, scene, hung, spot, placed=(): ["wrench"] if tool == "hammer" and "wrench" in dict(hung) else []
+    return task
+
+
+@pytest.mark.parametrize("action, x, side", [("deliver", 450, 350), ("deliver_left", 550, 350), ("deliver_right", 350, 550)])
+def test_가리면_먼저_옆에_놓고_다시_읽음(covered, action, x, side):
+    task = covered
+    events = Mock()
+    for name, fn in [("plan", task.db.take_plan), ("lies", task.db.lies), ("first", task.take.run), ("second", task.second.run)]:
+        events.attach_mock(fn, name)
+    task.send(action)
+    task.job.result(3)
+    assert [(name, *args[:1]) for name, args, _ in events.mock_calls] == [
+        ("plan", "hammer"), ("plan", "wrench"), ("first",), ("lies", "wrench"),
+        ("plan", "hammer"), ("second",), ("lies", "hammer")]
+    tt.grip.robot_lock.assert_called_once()
+    spot, at = (x, 0, -90), (side, 0, -90)
+    target = call({}, "hammer", [RIGHT, LEFT], tt.SCENE, [], spot, placed=[("wrench", at)])
+    assert tt.board_take.blocking.call_args_list == [
+        call({}, "hammer", [RIGHT, LEFT], tt.SCENE, [("wrench", [STRAIGHT])], spot),
+        call({}, "wrench", [STRAIGHT], tt.SCENE, [("hammer", [RIGHT, LEFT])], at),
+        target, target]
+    assert task.take.cancel is task.second.cancel is task.cancel
+    task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [("hammer", [RIGHT, LEFT])], (side, 0, -90))
+    task.second.setup.assert_called_once_with("hammer", [RIGHT, LEFT], tt.SCENE, [], (x, 0, -90), placed=[("wrench", (side, 0, -90))])
+    told = " ".join(task.take.unsure)
+    assert all(s in told for s in ("렌치", "망치", f"x {x}", f"x {side}"))
+    assert [c.args[0] for c in task.state.tell.call_args_list].count("완료") == 1
+    assert task.state.current()[0] == "완료"
+
+
+def test_옆에_놓은_렌치에_막히면_렌치도_빼지_않음(covered):
+    def blocking(cfg, tool, ids, scene, hung, spot, placed=()):
+        if placed == [("wrench", (350, 0, -90))] and not hung and spot == (550, 0, -90):
+            raise tt.Stop("놓은 렌치와 여유가 없습니다.")
+        return ["wrench"] if "wrench" in dict(hung) else []
+
+    tt.board_take.blocking.side_effect = blocking
+    covered.send("deliver_left")
+    covered.job.result(3)
+    assert covered.state.current() == ("거절", "놓은 렌치와 여유가 없습니다.")
+    tt.VoiceTake.assert_not_called()
+    covered.db.lies.assert_not_called()
+
+
+@pytest.mark.parametrize("calculated", [[], ["wrench"], ["pliers"]])
+def test_사람이_남긴_가림과_계산을_합침(covered, calculated):
+    task = covered
+    task.db.state.return_value["blocks"].append(dict(front="wrench", back="hammer", how="front"))
+    task.db.take_plan.side_effect = [[{"tool": "wrench", "from": [STRAIGHT]}, {"tool": "hammer", "from": [RIGHT, LEFT]}],
+                                     [{"tool": "hammer", "from": [RIGHT, LEFT]}]]
+    tt.board_take.blocking.side_effect = [calculated, [], [], []]
+    task.send("deliver")
+    task.job.result(3)
+    if calculated == ["pliers"]:
+        tt.VoiceTake.assert_not_called()
+        assert "둘 이상" in task.state.current()[1]
+    else:
+        assert task.state.current()[0] == "완료"
+        task.second.run.assert_called_once()
+
+
+@pytest.mark.parametrize("when", ["저장", "연결 닫기", "재조회"])
+def test_사이에_취소하면_첫_기록만_남김(covered, when):
+    task = covered
+    db, reached = task.db, threading.Event()
+    save = db.lies.side_effect
+
+    def pause(*args, **kw):
+        reached.set()
+        assert task.cancel.wait(3)
+        if when == "저장":
+            save(*args, **kw)
+        return db.state.return_value
+
+    if when == "저장":
+        db.lies.side_effect = pause
+    elif when == "연결 닫기":
+        task.take.close.side_effect = pause
+    else:
+        db.state.side_effect = lambda: pause() if db.lies.called else db.state.return_value
+    task.send("deliver")
+    assert reached.wait(3) and task.move is None
+    task.send("stop" if when == "연결 닫기" else "cancel")
+    task.job.result(3)
+    assert task.cancel.is_set() and task.state.current()[0] == "취소"
+    assert "렌치는 책상 오른쪽" in task.state.current()[1]
+    db.lies.assert_called_once_with("wrench", "책상", "tool_task", left=EMPTY)
+    tt.VoiceTake.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["후크", "앞 공구", "다른 공구", "책상", "계산", "DB"])
+def test_다시_읽은_계획이_다르면_멈춤(covered, change):
+    task = covered
+    state = task.db.state.return_value
+
+    def change_plan():
+        if change == "후크":
+            state["hooks"][0].update(state=EMPTY, tools=[])
+        elif change == "앞 공구":
+            task.db.take_plan.side_effect = lambda tool: [{"tool": "pliers"}, {"tool": tool}]
+        elif change == "다른 공구":
+            state["hooks"][2].update(state=FULL, tools=[dict(tool="pliers")])
+        elif change == "책상":
+            state["lying"].clear()
+        elif change == "계산":
+            tt.board_take.blocking.side_effect = [["pliers"]]
+        else:
+            task.db.state.side_effect = PlaceError("DB 끊김")
+
+    task.take.close.side_effect = change_plan
+    task.send("deliver")
+    task.job.result(3)
+    tt.VoiceTake.assert_called_once()
+    assert task.state.current()[0] == "중단" and "렌치는 책상 오른쪽" in task.state.current()[1]
+    assert not task.stuck
+
+
+@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize("stage", ["준비", "취소", "후크", "손", "책상", "저장", "닫기"])
+def test_두_공구_단계별_실패(covered, second, stage):
+    task = covered
+    move = task.second if second else task.take
+    if stage == "준비":
+        move.setup.side_effect = tt.Stop("길이 없습니다.")
+    elif stage == "취소":
+        move.run.return_value = False
+    elif stage == "저장":
+        save = task.db.lies.side_effect
+        def fail(tool, *args, **kw):
+            if tool == ("hammer" if second else "wrench"):
+                raise PlaceError("DB 끊김")
+            save(tool, *args, **kw)
+        task.db.lies.side_effect = fail
+    elif stage == "닫기":
+        move.close.side_effect = RuntimeError("닫기 실패")
+    else:
+        move.engaged, move.where = True, "걸이" if stage == "후크" else stage
+        move.run.side_effect = tt.Stop("중단")
+
+    task.send("deliver")
+    task.job.result(3)
+    kind, text = task.state.current()
+    locked = stage in ("후크", "손", "책상", "저장")
+    assert bool(task.stuck) == locked and (kind == "잠김") == locked
+    assert (kind == "취소") == (stage == "취소")
+    assert ("렌치는 책상 오른쪽" in text) == (second or stage in ("책상", "저장", "닫기"))
+    assert task.db.lost.call_count == (stage == "손")
+    assert task.db.lies.call_count == second + (stage in ("책상", "저장", "닫기"))
+    assert tt.VoiceTake.call_count == 1 + second
+    assert all(c.args[0] != "완료" for c in task.state.tell.call_args_list)
+
+
+def test_같은_후크에_뒤_공구가_있어도_거절(covered):
+    task = covered
+    task.db.state.return_value["hooks"][0]["tools"].append(dict(tool="pliers"))
+    task.send("deliver")
+    task.job.result(3)
+    assert "같은 후크" in task.state.current()[1]
+    tt.VoiceTake.assert_not_called()

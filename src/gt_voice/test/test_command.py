@@ -4,12 +4,12 @@ from gt_voice.command import parse
 
 # db/tools.cypher의 공구 목록과 맞춘다
 ALIASES = {
-    '망치': {'hammer'}, '해머': {'hammer'},
+    '망치': {'hammer'}, '해머': {'hammer'}, '장도리': {'hammer'},
     '커터칼': {'cutter'}, '커터': {'cutter'}, '칼': {'cutter'},
     '쇠자': {'ruler'},
     '드라이버': {'screwdriver'}, '도라이바': {'screwdriver'},
     '몽키': {'monkey_wrench'}, '몽키렌치': {'monkey_wrench'}, '몽키스패너': {'monkey_wrench'},
-    '렌치': {'wrench'},
+    '렌치': {'wrench'}, '스패너': {'wrench'},
     '쇠줄': {'file'},
     '직각자': {'square'},
     '톱': {'saw'}, '줄톱': {'saw'},
@@ -20,6 +20,9 @@ ALIASES = {
 @pytest.mark.parametrize('text, tool', [
     ('망치 줘', 'hammer'),
     ('해머 줘.', 'hammer'),
+    ('장도리 줘', 'hammer'),
+    ('스패너 줘', 'wrench'),
+    ('몽키스패너 줘', 'monkey_wrench'),
     ('망치를 좀 가져다 주세요', 'hammer'),
     ('망치줘', 'hammer'),
     ('뺀찌 갖다줘', 'pliers'),
@@ -108,3 +111,22 @@ def test_자_명령으로_넘겨짚지_않기(text):
 ])
 def test_자_이야기일_수_있을_때만_더_판단(text, unsure):
     assert parse(text, ALIASES).unsure is unsure
+
+
+@pytest.mark.parametrize('text, action', [
+    ('망치 왼쪽에 줘', 'deliver_left'), ('왼쪽에 망치 줘', 'deliver_left'), ('망치 좌측으로 가져다줘', 'deliver_left'), ('망치 왼쪽에 놔줘', 'deliver_left'),
+    ('망치 오른쪽에 줘', 'deliver_right'), ('망치 오른편에다 놔', 'deliver_right')])
+def test_놓을_쪽(text, action):
+    assert parse(text, ALIASES)[:3] == (action, 'hammer', '')
+
+
+@pytest.mark.parametrize('text', ['망치 왼쪽 오른쪽에 줘', '왼쪽에 줘', '망치 왼쪽', '망치 놔', '망치 왼쪽에 버려'])
+def test_놓을_쪽이_애매하면_되물음(text):
+    result = parse(text, ALIASES)
+    assert result.ask and not result.action
+
+
+@pytest.mark.parametrize('text', ['망치 오른쪽으로 가 줘', '왼쪽 망치 놔둬', '왼쪽에 망치 놔둬', '왼쪽 망치 줘'])
+def test_가라거나_두라는_말은_전달이_아님(text):
+    result = parse(text, ALIASES)
+    assert result.ask and not result.action

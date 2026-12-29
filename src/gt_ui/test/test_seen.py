@@ -121,7 +121,7 @@ def test_real_message(monkeypatch):
             end = time.monotonic() + 8
             while time.monotonic() < end:
                 pub.publish(String(data="{잘못된 글"))
-                pub.publish(String(data=message({**HAMMER, "name": name})))
+                pub.publish(String(data=message({**HAMMER, "name": name}, stamp=time.time())))
                 executor.spin_once(timeout_sec=0.05)
                 found = link.seen_tools()
                 if found and found["tools"][0]["name"] == name:

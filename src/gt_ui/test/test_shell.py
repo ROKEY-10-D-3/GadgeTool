@@ -18,6 +18,20 @@ def test_no_model(monkeypatch):
     assert shell.pose([0, 0, 90, 0, 90, 0]) == b""
 
 
+def test_normals():
+    """완만하게 꺾인 면은 이어 칠하고, 직각인 모서리는 각지게 남긴다."""
+    def fold(degrees):
+        a = np.radians(degrees)
+        shape = np.array([[[0, 0, 0], [0, 1, 0], [-1, 0, 0]], [[0, 1, 0], [0, 0, 0], [np.cos(a), 0, np.sin(a)]]], float)
+        n = shell.normals(shape, shape)
+        assert np.allclose(np.linalg.norm(n, axis=2), 1)
+        return n
+    n = fold(20)
+    assert np.allclose(n[0, 0], n[1, 1]) and not np.allclose(n[0, 0], n[0, 2])
+    n = fold(90)
+    assert np.allclose(n[0], n[0, 2]) and np.allclose(n[1], n[1, 2])
+
+
 @needs_model
 @pytest.mark.parametrize("q", [[0, 0, 90, 0, 90, 0], [30, -20, 100, 15, 60, -40]])
 def test_matches_robot(q):

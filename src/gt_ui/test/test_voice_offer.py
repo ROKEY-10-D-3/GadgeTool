@@ -1,0 +1,311 @@
+"""노드와 서버를 켜지 않고 화면 글 입력부터 가림 확인까지 본다."""
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from gt_ui.server import Desk, ShelfDesk
+from gt_ui.shelf import Shelf
+from gt_ui.voice import Voice
+from gt_voice.listen_node import ListenNode
+from gt_voice.tool_db import ToolDB
+
+BOLT = "볼트 조이려면 뭐 써?"
+
+
+@pytest.fixture(params=[False, True], ids=["글", "음성노드"])
+def screen(request, monkeypatch):
+    desk = Desk.__new__(Desk)
+    desk.robot, desk.say, desk.turn = None, Mock(), Mock()
+    desk.sent = []
+    desk.link = SimpleNamespace(send=lambda *args: desk.sent.append(args) or 1)
+    desk.voice = voice = Voice(desk)
+    desk.shelf = shelf = Shelf(ShelfDesk(desk), Mock())
+    desk.hook = dict(no=4, state="있음")
+    desk.other, desk.front = [], []
+    rows = [["wrench", None, None, [desk.hook], None, desk.front, 12, None],
+            ["monkey_wrench", None, None, desk.other, None, [], None, None]]
+    monkeypatch.setattr(ToolDB, "_query", Mock(return_value=rows))
+    monkeypatch.setattr(ToolDB, "tool_aliases", lambda self: {"렌치": {"wrench"}, "몽키": {"monkey_wrench"}})
+    shelf.now = dict(ok=True, hooks=[dict(id="a", no=4, tools=[dict(tool="wrench")])])
+    shelf.places.state.return_value = shelf.now
+    shelf.places.take_plan.return_value = [{"tool": "wrench", "from": ["a"]}]
+    if request.param:
+        voice.state = "waiting"
+        node = voice.node = SimpleNamespace(_button=voice.keys, _dialog=None, _work=None, _db=ToolDB(), _judge_model="", _client=Mock(),
+                                            _executor_voice=Mock(), _publisher=Mock(), _notify=voice.event,
+                                            get_logger=Mock(), check_front=True)
+        node.forget = lambda: ListenNode.forget(node)
+        node.interpret = lambda text: ListenNode.interpret(node, text)
+        node.decide = lambda *args: ListenNode.decide(node, *args)
+        node._publisher.publish.side_effect = lambda msg: desk.sent.append((msg.action, msg.tool))
+        desk.accepted = Mock()
+
+    def write(text):
+        voice.write(text)
+        if voice.node and (typed := voice.keys.read()):
+            ListenNode.take_typed(node, typed)
+            if node._work:
+                node._work[0].result(timeout=2)
+            ListenNode.poll(node)
+        return desk.turn.call_args.args[3] if desk.turn.called else ""
+
+    desk.write = write
+    return desk
+
+
+@pytest.mark.parametrize("how", ["글", "말", "단추", "멈춰"])
+def test_취소한_권유(screen, how):
+    assert "4번 렌치예요. 드릴까요?" in screen.write(BOLT)
+    if how == "단추":
+        screen.stop("사용자")
+    elif how == "말":
+        assert screen.voice.event("text", "취소")
+    else:
+        screen.write("멈춰" if how == "멈춰" else "취소")
+    screen.write("네")
+    assert screen.sent == [("stop" if how in ("단추", "멈춰") else "cancel", "")]
+
+
+@pytest.mark.parametrize("reply", ["네", "4번", "4번 거", "렌치"])
+def test_앞_공구를_옮겨도_되는지_다시_묻는다(screen, reply):
+    shelf = screen.shelf
+    screen.front.append("hammer")
+    shelf.now["hooks"].append(dict(id="b", no=2, tools=[dict(tool="hammer")]))
+    shelf.hanging = {"wrench": ["a"], "hammer": ["b"]}
+    shelf.paths = {"wrench": []}
+    shelf.places.take_plan.return_value.insert(0, {"tool": "hammer", "from": ["b"]})
+    if reply != "네":
+        screen.other.append(dict(no=7, state="있음"))
+    question = screen.write(BOLT)
+    assert "4번 렌치" in question and ("드릴까요" if reply == "네" else "7번 몽키") in question
+    assert "망치를 책상 오른쪽에 먼저 놓고" in screen.write(reply)
+    assert not screen.sent
+    screen.write("네")
+    assert screen.sent == [("deliver", "wrench")]
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_확인하지_못한_후크(screen, later):
+    if later:
+        assert "드릴까요" in screen.write(BOLT)
+    screen.hook["state"] = "확인 못 함"
+    assert "기록에는 4번인데 확인하지 못했어요" in screen.write("네" if later else BOLT)
+    screen.write("네")
+    assert not screen.sent
+
+
+def test_고른_공구가_옮겨짐(screen):
+    screen.other.append(dict(no=7, state="있음"))
+    assert "어느 것" in screen.write(BOLT)
+    screen.hook["no"] = 5
+    assert "바뀌" in screen.write("4번")
+    assert not screen.sent
+
+
+def test_가림_조회_도중_멈춤(screen):
+    screen.write(BOLT)
+    places = screen.shelf.places
+    places.take_plan.side_effect = lambda tool: screen.stop("사용자") or places.take_plan.return_value
+    screen.write("네")
+    screen.write("네")
+    assert screen.sent == [("stop", "")]
+
+
+def test_앞이_비면_한번만_보낸다(screen):
+    assert "드릴까요" in screen.write(BOLT)
+    screen.write("네")
+    screen.shelf.places.take_plan.assert_called_once_with("wrench")
+    assert screen.sent == [("deliver", "wrench")]
+
+
+def test_권유_조회_중_취소(screen, monkeypatch):
+    from threading import Event, Thread
+
+    started, finish = Event(), Event()
+    query = ToolDB._query
+
+    def slow(*args, **kwargs):
+        started.set()
+        assert finish.wait(2)
+        return query(*args, **kwargs)
+
+    monkeypatch.setattr(ToolDB, "_query", slow)
+    thread = Thread(target=screen.write, args=(BOLT,))
+    thread.start()
+    try:
+        assert started.wait(1)
+        screen.write("취소")
+    finally:
+        finish.set()
+        thread.join(3)
+    assert not thread.is_alive()
+    assert screen.turn.call_count == 1
+    screen.write("네")
+    assert screen.sent == [("cancel", "")]
+
+
+def test_대화를_못_지워도_먼저_멈춘다(screen, monkeypatch):
+    monkeypatch.setattr("gt_ui.server.log", Mock())
+    screen.voice.forget = Mock(side_effect=RuntimeError)
+    screen.stop("사용자")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("how", ["단추", "취소"])
+def test_걸기_조회_도중_멈추면_뒤늦게_걸지_않는다(screen, how):
+    """멈춤이나 취소를 보내는 바로 그때 DB 답이 와도 걸기 명령은 나가지 않는다."""
+    shelf, old = screen.shelf, screen.shelf.stops
+    shelf.places.ready.return_value = [4]
+
+    def send(*args):
+        screen.sent.append(args)
+        if args[0] in ("stop", "cancel"):
+            shelf.hang("글", "렌치 걸어 줘", "wrench", old)
+        return 1
+
+    screen.link.send = send
+    screen.stop("사용자") if how == "단추" else screen.write("취소")
+    assert [a[0] for a in screen.sent] == ["stop" if how == "단추" else "cancel"]
+
+
+@pytest.mark.parametrize("screen", [True], indirect=True, ids=["음성노드"])
+@pytest.mark.parametrize("action", ["stop", "cancel"])
+def test_인식_중_멈추면_다음_말만_보낸다(screen, action, monkeypatch):
+    import sys
+    import numpy as np
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAIError=ConnectionError))
+    node = screen.voice.node
+    node._stt_model = "test"
+
+    def hear(text, interrupt=False):
+        def recognize(**kwargs):
+            if interrupt:
+                screen.stop("사용자") if action == "stop" else screen.voice.write("취소")
+            return SimpleNamespace(text=text)
+
+        node._client.audio.transcriptions.create.side_effect = recognize
+        result = ListenNode.transcribe(node, np.zeros(320, np.int16))
+        if result and not node._taken:
+            node.interpret(result)
+            if node._work:
+                node._work[0].result(2)
+                ListenNode.poll(node)
+
+    hear("렌치 줘", True)
+    assert screen.sent == [(action, "")]
+    hear("멈춰", True)
+    hear("렌치 줘")
+    assert screen.sent == [(action, ""), (action, ""), ("stop", ""), ("deliver", "wrench")]
+
+
+def test_직접_정지_응답_전에_작업도_멈춘다(screen):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    waiting, halted, sent, finish = Event(), Event(), Event(), Event()
+    screen.robot, screen.pendant = object(), Mock()
+
+    def plan(tool):
+        waiting.set()
+        assert halted.wait(2)
+        return [{"tool": tool, "from": ["a"]}]
+
+    def halt():
+        halted.set()
+        return finish.wait(3)
+
+    def send(action, tool):
+        screen.sent.append((action, tool))
+        if action == "stop":
+            sent.set()
+        return 1
+
+    screen.shelf.places.take_plan.side_effect = plan
+    screen.pendant.halt.side_effect = halt
+    screen.link.send = send
+    with ThreadPoolExecutor(2) as pool:
+        command = pool.submit(screen.write, "렌치 줘")
+        assert waiting.wait(1)
+        stop = pool.submit(screen.stop, "관리자")
+        try:
+            command.result(2)
+            assert sent.wait(1) and screen.sent == [("stop", "")]
+        finally:
+            finish.set()
+        stop.result(2)
+
+
+def test_직접_정지_예외에도_작업_멈춤(screen):
+    from gt_ui.moves import Refused
+
+    screen.robot, screen.pendant = object(), Mock()
+    screen.pendant.halt.side_effect = RuntimeError("서비스 오류")
+    with pytest.raises(Refused, match="비상정지"):
+        screen.stop("사용자")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_발행_직전에_관리자가_멈추면_보내지_않는다(screen):
+    send = screen.say_command
+
+    def pause(*args):
+        screen.command("stop", "", "관리자")
+        send(*args)
+
+    screen.say_command = pause
+    screen.write("렌치 줘")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_걸기_발행_직전_멈춤(screen):
+    shelf = screen.shelf
+    screen.mode = "real"
+    shelf.places.ready.return_value = [4]
+    stopped = shelf.stopped
+
+    def pause(*args):
+        result = stopped(*args)
+        screen.stop("사용자")
+        return result
+
+    shelf.stopped = pause
+    screen.write("렌치 걸어 줘")
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [True], indirect=True, ids=["음성노드"])
+def test_대기열에서_꺼낸_글도_멈추면_버린다(screen):
+    screen.shelf.places = None
+    screen.voice.write("렌치 줘")
+    text = screen.voice.keys.read()
+    screen.stop("사용자")
+    node = screen.voice.node
+    ListenNode.take_typed(node, text)
+    assert node._work is None
+    assert screen.sent == [("stop", "")]
+
+
+@pytest.mark.parametrize("screen", [False], indirect=True, ids=["글"])
+def test_질문_잠금과_작업_정지_예외에도_직접_정지(screen):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from gt_ui.moves import Refused
+
+    halted, sent = Event(), Event()
+    screen.robot, screen.pendant = object(), Mock()
+    screen.pendant.halt.side_effect = lambda: halted.set() or True
+
+    def fail(action, tool):
+        sent.set()
+        raise RuntimeError("전송 오류")
+
+    screen.link.send = fail
+    with ThreadPoolExecutor(1) as pool:
+        with screen.shelf.questions:
+            stop = pool.submit(screen.stop, "사용자")
+            assert halted.wait(1) and sent.wait(1)
+        with pytest.raises(Refused, match="작업 노드"):
+            stop.result(2)

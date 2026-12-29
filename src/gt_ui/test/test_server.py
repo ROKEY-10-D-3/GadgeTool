@@ -6,20 +6,35 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import uvicorn
 import websockets
+from fastapi import WebSocketDisconnect
+from gt_task.places import PlaceError
 from gt_ui import shell
 from gt_ui.links import FakeLink
 from gt_voice.tool_db import ToolDBError
 from gt_ui.points import Points
 from gt_ui.robots import FakeRobot
-from gt_ui.server import Desk, make_app
+from gt_ui.server import Desk, make_app, same_site
+
+
+@pytest.fixture(autouse=True)
+def graph(monkeypatch):
+    graph = Mock()
+    monkeypatch.setattr("gt_ui.server.graph", graph)
+    return graph
 
 
 @pytest.fixture
-def site(tmp_path):
+def site(tmp_path, monkeypatch):
+    shelf = Mock(now={"ok": False})
+    shelf.hear.return_value = False
+    monkeypatch.setattr("gt_ui.server.Shelf", lambda *_: shelf)
     robot = FakeRobot()
     desk = Desk(robot, FakeLink(), "fake", Points(str(tmp_path / "p.json")), 11.6)
     with socket.socket() as s:
@@ -109,7 +124,7 @@ def said(desk):
     return [(t["how"], t["heard"], t["kind"], t["action"], t["tool"]) for t in desk.turns]
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def no_db(monkeypatch):
     def fail(self):
         raise ToolDBError("꺼짐")
@@ -222,6 +237,23 @@ def test_microphone_failure_leaves_typing(site, no_db):
     assert desk.turns[-1]["tool"] == "hammer"
 
 
+def test_typing_without_mic_recommends_hung_tool(site, no_db, monkeypatch):
+    """마이크가 없어도 작업을 물으면 걸린 공구를 권하고, 좋다고 한 뒤에만 보낸다."""
+    _, desk, _ = site
+    rows = [dict(tool=t, present=None, absent=None, hooks=hooks, place=None) for t, hooks in (("monkey_wrench", []), ("wrench", [4]))]
+    monkeypatch.setattr("gt_ui.voice.ToolDB.tools_for", lambda self, action, material: rows)
+    sent = []
+    monkeypatch.setattr(desk.link, "send", lambda *command: sent.append(command) or 1)
+    desk.voice.write("볼트 조이려면 뭐 써?")
+    assert desk.turns[-1]["kind"] == "ask" and "4번 렌치" in desk.turns[-1]["answer"] and not sent
+    desk.voice.write("네")
+    assert sent == [("deliver", "wrench")]
+    desk.voice.write("볼트 조이려면 뭐 써?")
+    desk.voice.write("취소")
+    desk.voice.write("네")
+    assert sent == [("deliver", "wrench"), ("cancel", "")]
+
+
 def test_remote_has_no_admin(site):
     _, desk, port = site
     desk.robot = None
@@ -283,35 +315,170 @@ def test_every_level_is_logged(site):
     assert [e["level"] for e in desk.events][-4:] == ["info", "warn", "error", "info"]
 
 
-def test_space(site, tmp_path, monkeypatch):
-    """저장한 맵과 로봇을 보내고, 실시간 지도가 오면 바꾸고, 끊기면 되돌린다."""
+def test_space(tmp_path, monkeypatch):
+    """웹소켓에 관절각과 점을 넣는다. 지도와 카메라가 따로 끊겨도 저장한 맵과 면은 한 번만 보낸다."""
     import numpy as np
     from gt_control.cloud_view import save_ply
-    robot, desk, port = site
+    from gt_ui.links import Link
+    from gt_ui.space3d import Space3D
+
+    async def directly(work):
+        return work()
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+
+    desk = SimpleNamespace(robot=None, link=Link(), now=None, width=None, mode="remote",
+                           shelf=Mock(now={"ok": False}), table=11.6)
+    desk.space = Space3D(desk)
     save_ply(tmp_path / "cloud.ply", np.array([[100., 200., 300.]]), np.array([[1, 2, 3]], np.uint8))
+    monkeypatch.setattr("gt_ui.hooks.FOLDER", Path(__file__).resolve().parents[2] / "gt_control/test/scene")
     monkeypatch.setattr("gt_ui.space3d.MAP", tmp_path / "cloud.ply")
+    monkeypatch.setattr("gt_ui.server.settings.DATA_DIR", str(tmp_path))
+    endpoint = next(r.endpoint for r in make_app(desk).routes if r.path == "/ws/space")
+    scans = desk.link.scans
+    scans["robot"] = time.monotonic(), bytes(20)
+    scans["joints"] = time.monotonic(), [0, 0, 90, 0, 90, 0]
 
     async def work():
-        async with websockets.connect(f"ws://127.0.0.1:{port}/ws/space") as ws:
-            async def until(kind):
-                while True:
-                    data = await asyncio.wait_for(ws.recv(), 3)
-                    if (data[0] if isinstance(data, bytes) else "text") == kind:
-                        return data
-            assert "저장해 둔" in json.loads(await until("text"))["map"]
+        sent, messages = [], asyncio.Queue()
+
+        async def until(kind):
+            while True:
+                data = await asyncio.wait_for(messages.get(), 3)
+                if isinstance(data, bytes):
+                    number = int.from_bytes(data[:4], "little")
+                    sent.append(number)
+                    if number == kind:
+                        return data[4:]
+                elif kind == "text":
+                    return json.loads(data)
+
+        async def receive():
+            about = await until("text")
+            assert not about["classified"]
+            assert "저장해 둔" in about["map"]["scan"] and "cloud_share" in about["map"]["live"]
             data = await until(0)
-            assert np.allclose(np.frombuffer(data[4:16], "<f4"), [.1, .2, .3]) and data[16:19] == bytes([1, 2, 3])
-            before = await until(2)
-            assert len(before) > 4 and (len(before) - 4) % 20 == 0
-            robot.start_joint([20, 0, 90, 0, 90, 0], 20)
-            assert await until(2) != before
-            if shell.skin():                                 # 로봇 모델이 설치된 PC에서만
-                assert len(await until(4)) == 4 + 13 * 64
-            desk.link.scans["map"] = (time.monotonic(), b"x" * 16)
-            assert (await until(0))[4:] == b"x" * 16
-            desk.link.scans["map"] = (time.monotonic() - 9, b"x" * 16)
-            assert await until(0) == data
+            assert np.allclose(np.frombuffer(data[:12], "<f4"), [.1, .2, .3]) and data[12:15] == bytes([1, 2, 3])
+            assert await until(2) == bytes(20)
+            assert await until(3) == desk.space.hooks
+            if shell.skin():
+                before = await until(4)
+                assert len(before) == 13 * 64
+            assert await until(5) == desk.space.clean
+            scans["joints"] = time.monotonic(), [20, 0, 90, 0, 90, 0]
+            scans["live"] = time.monotonic(), b"l" * 16
+            scans["map"] = time.monotonic(), b"m" * 16
+            assert (await until("text"))["live"]
+            assert await until(1) == b"l" * 16
+            if shell.skin():
+                assert await until(4) != before
+            assert await until(6) == b"m" * 16
+            scans["live"] = time.monotonic() - 9, b"l" * 16
+            assert await until(1) == b""
+            assert desk.space.parts()[0][6] == b"m" * 16
+            scans["map"] = time.monotonic() - 9, b"m" * 16
+            assert await until(6) == b""
+            assert all(sent.count(n) == 1 for n in (0, 3, 5))
             assert desk.link.lookers == 1
-        await asyncio.sleep(0.2)
-        assert desk.link.lookers == 0
+            raise WebSocketDisconnect()
+
+        await endpoint(SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                       send_text=messages.put, send_bytes=messages.put))
+        assert desk.link.lookers == 0 and sent[-1] == 6
     asyncio.run(work())
+
+
+def test_board_messages(graph, monkeypatch):
+    async def directly(work, message):
+        return work(message)
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+    desk = Mock()
+    desk.user.return_value = {"turns": [], "shelf": {"ok": True}}
+    desk.voice.fast.return_value = {}
+    desk.shelf.edit_hooks.return_value = ""
+    desk.shelf.empty.side_effect = PlaceError("두 후크에 걸려 있어요.")
+    app = make_app(desk)
+    graph.mount.assert_called_once_with(app, desk, same_site)
+    endpoint = next(r.endpoint for r in app.routes if r.path == "/ws/user")
+    hung = {"type": "hung", "tool": "hammer", "hooks": ["a", "b"]}
+    number = {"type": "number", "hook": "a", "no": 2}
+    good = [hung, dict(hung, front=True), dict(hung, type="home"), number,
+            {"type": "lies", "tool": "hammer"}, {"type": "gone", "tool": "hammer"}]
+    bad = [dict(hung, tool=[]), dict(hung, hooks="a"), dict(hung, hooks=[1]), dict(hung, hooks=[]),
+           dict(hung, front=1), dict(hung, front="false"), dict(number, no=True), dict(number, no="2"),
+           {"type": "empty", "hook": 1}, {"type": "lies", "tool": None}, {"type": "gone"}]
+
+    async def work():
+        replies = asyncio.Queue()
+        requests = asyncio.Queue()
+
+        async def receive():
+            message = await requests.get()
+            if message is None:
+                raise WebSocketDisconnect()
+            return message
+
+        socket = SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                 send_text=AsyncMock(side_effect=lambda data: replies.put_nowait(json.loads(data))))
+        job = asyncio.create_task(endpoint(socket))
+
+        async def ask(message):
+            await requests.put(json.dumps(message))
+            while True:
+                reply = await asyncio.wait_for(replies.get(), 2)
+                if reply["type"] in ("refused", "done"):
+                    return reply
+
+        change = {"type": "hooks", "version": "v", "hooks": []}
+        socket.headers["host"] = "localhost:8100"
+        socket.client = SimpleNamespace(host="192.168.1.11")
+        for message in (change, {"type": "retry_hooks"}):
+            assert (await ask(message))["type"] == "refused"
+        socket.client.host = "127.0.0.1"
+        assert (await ask(change))["type"] == "done"
+        for message in bad:
+            assert (await ask(message))["type"] == "refused"
+        for message in good:
+            assert await ask(message) == {"type": "done", "of": message["type"]}
+        assert await ask({"type": "empty", "hook": "a"}) == {
+            "type": "refused", "of": "empty", "text": "두 후크에 걸려 있어요."}
+        await requests.put(None)
+        await job
+
+    asyncio.run(work())
+    assert desk.shelf.method_calls == [
+        call.edit_hooks("v", []), call.hung("hammer", ["a", "b"], front=False), call.hung("hammer", ["a", "b"], front=True),
+        call.home("hammer", ["a", "b"]), call.number("a", 2), call.lies("hammer"), call.gone("hammer"),
+        call.empty("a")]
+
+
+def test_space_parts(monkeypatch):
+    async def directly(work, *args):
+        return work(*args)
+
+    monkeypatch.setattr(asyncio, "to_thread", directly)
+    desk = Mock(table=0)
+    desk.link.lookers = 0
+    desk.space.parts.return_value = ([b""] * 7, {"live": False})
+    monkeypatch.setattr(shell, "skin", Mock())
+    monkeypatch.setattr("gt_ui.server.latest_parts", lambda: Path("parts.npz"))
+    read = Mock(return_value=({"at": "12:34"}, bytes(16)))
+    monkeypatch.setattr("gt_ui.server.read_parts", read)
+    endpoint = next(r.endpoint for r in make_app(desk).routes if r.path == "/ws/space")
+
+    async def work():
+        messages = asyncio.Queue()
+
+        async def receive():
+            if not read.called:
+                assert json.loads(await asyncio.wait_for(messages.get(), 2))["classified"]
+                return "parts"
+            assert json.loads(await messages.get())["split"]["at"] == "12:34"
+            assert await messages.get() == (7).to_bytes(4, "little") + bytes(16)
+            raise WebSocketDisconnect()
+
+        await endpoint(SimpleNamespace(headers={}, accept=AsyncMock(), receive_text=receive,
+                                       send_text=messages.put, send_bytes=messages.put))
+    asyncio.run(work())
+    read.assert_called_once_with(Path("parts.npz"))
