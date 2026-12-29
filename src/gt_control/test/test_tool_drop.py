@@ -1,4 +1,6 @@
 """몽키의 물방울 구멍을 찾아 후크에 거는 길까지 가상 작업장에서 계산해 본다. 진짜 로봇은 쓰지 않는다."""
+import sys
+
 import cv2
 import numpy as np
 import pytest
@@ -7,7 +9,7 @@ from test_scene_scan import BENCH, TABLE, K
 from test_tool_hole import BODY, DROP, SHADE, WALL
 from test_tool_pick import Sim, hammer
 
-from gt_control import hang
+from gt_control import board_return, hang
 from gt_control.auto_calib import forward
 from gt_control.robot import Stop
 from gt_control.tool_pick import look_pose
@@ -135,7 +137,7 @@ def test_후크_앞에서_1mm씩_맞추고_끼운다():
     assert np.allclose((off @ r, off @ u, off @ f.rack.n), (5, -1, 0), atol=0.1)
 
 
-def test_go면_맞추기만_묻지_않고_맞춘_자리에_건다():
+def test_기본은_맞추기를_묻지_않고_맞춘_자리에_건다():
     f = Walk([])
     f.nonstop, f.answers = True, [""] * 4       # 시작, 잡을 곳, 후크 앞으로, 걸렸는지
     assert f.run() is True and not f.answers and np.abs(f.q - HOME).max() < 0.1
@@ -149,3 +151,29 @@ def test_맞추다_q를_누르면_끼우지_않고_든_채_멈춘다():
     with pytest.raises(Stop, match="든 채"):
         f.run()
     assert f.opened is None and f.held
+
+
+@pytest.mark.parametrize("args, nonstop", [([], True), (["--go"], True), (["--tune"], False)])
+def test_tune을_붙일_때만_후크_앞에서_묻는다(monkeypatch, args, nonstop):
+    seen = []
+
+    class Fake(board_return.Return):
+        def __init__(self, cfg):
+            pass
+
+        def run(self):
+            seen.append(self.nonstop)
+
+        def close(self):
+            pass
+
+    def no_eyes():
+        raise board_return.NoEyes("시험")
+
+    monkeypatch.setattr(board_return, "Return", Fake)
+    monkeypatch.setattr(board_return, "ToolEyes", no_eyes)
+    monkeypatch.setattr(board_return, "Web", lambda: None)
+    monkeypatch.setattr(board_return.settings, "load", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["board_return", "run", "monkey_wrench", "8", "--scene", "layout1", "--hung", "hammer", "5", "6", *args])
+    board_return.main()
+    assert seen == [nonstop]

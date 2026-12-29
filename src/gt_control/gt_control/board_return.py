@@ -6,8 +6,8 @@
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
   ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
   ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4 --clear 1     받침 없이 책상에 누운 렌치(7mm)
-  ros2 run gt_control board_return run monkey_wrench 8 --scene layout1 --hung hammer 5 6     몽키(PLAY TOOL)의 물방울 구멍. 후크 앞에서 두 번 멈춰 1mm씩 맞춘다
-  맨 끝에 --go를 붙이면 후크 앞에서 1mm씩 맞추는 것만 묻지 않는다. 맞춘 자리(hooks.json의 nudge)가 있는 공구만 된다
+  ros2 run gt_control board_return run monkey_wrench 8 --scene layout1 --hung hammer 5 6     몽키(PLAY TOOL)의 물방울 구멍. 전에 맞춘 자리(hooks.json의 nudge)에 묻지 않고 바로 끼운다
+  맨 끝에 --tune을 붙이면 후크 앞에서 두 번 멈춰 1mm씩 맞춘다. 다른 후크에 처음 걸 때 쓴다. 맞춘 자리가 없는 물방울 구멍 공구는 늘 이렇게 한다
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
 
 찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
@@ -52,7 +52,7 @@ SURE = 0.5                    # YOLO 점수가 이보다 높아야 그 공구로
 
 
 class Return(Pick):
-    nonstop = False                # 후크 앞에서 맞추는 것을 묻지 않을지(--go)
+    nonstop = False                # 후크 앞에서 맞추는 것을 묻지 않을지. main이 정한다
     eyes = None               # YOLO. 없으면 구멍 크기만 보고 고른다
     from_head = TALL + GRIP
     up, camera_up, steps, lean, reached = None, True, None, 0.0, False   # up: 사람이 정한 높임값. None이면 공구에 맞춘다
@@ -94,9 +94,9 @@ class Return(Pick):
         raise why
 
     def confirm(self, text, note):
-        """후크 앞에서 맞출지 묻는다. --go면 묻지 않고 그대로 간다."""
+        """후크 앞에서 맞출지 묻는다. nonstop이면 묻지 않고 그대로 간다."""
         if self.nonstop:
-            log.info(f"--go: {note}. 묻지 않고 이어 갑니다.")
+            log.info(f"{note}: 전에 맞춘 자리입니다. 묻지 않고 이어 갑니다.")
             return ""
         return self.ask(text, note)
 
@@ -217,6 +217,8 @@ class Return(Pick):
             raise Stop("들어 올린 자세가 계산과 다릅니다. 공구를 든 채입니다. 손으로 받은 뒤 gripopen으로 여세요.")
         turn = np.abs(front[-1] - front[0])
         log.info(f"다음은 후크 앞으로 갑니다. 가장 많이 도는 관절은 J{int(turn.argmax()) + 1} {turn.max():.0f}도입니다. 길에 사람과 물건이 없는지 보세요.")
+        if self.nonstop:
+            log.warning("Enter를 누르면 후크 앞에서 멈추지 않고 끼워서 놓는 것까지 이어 합니다. 1mm씩 맞추려면 q로 멈추고 --tune을 붙여 다시 하세요.")
         if self.ask("  Enter = 후크 앞으로, q = 여기서 멈춤: ", "후크 앞으로 갈까요") in QUIT:
             raise Stop("공구를 든 채 멈췄습니다. 손으로 받은 뒤 gripopen으로 여세요.")
         self.joint_to(front[-1], "이동: 후크 앞으로")
@@ -399,7 +401,8 @@ def main():
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
     parser.add_argument("--up", type=float, help=f"계산보다 높게 들어가는 거리(mm). 기본은 망치 {UP:.0f}, 렌치 0")
-    parser.add_argument("--go", action="store_true", help="후크 앞에서 1mm씩 맞추는 것을 묻지 않고, 전에 맞춘 자리에 바로 끼운다")
+    parser.add_argument("--tune", action="store_true", help="물방울 구멍 공구를 후크 앞에서 두 번 멈춰 1mm씩 맞춘다. 없으면 전에 맞춘 자리에 바로 끼운다")
+    parser.add_argument("--go", action="store_true", help=argparse.SUPPRESS)   # 예전 명령. 이제 기본이라 아무 일도 하지 않는다
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
@@ -418,9 +421,7 @@ def main():
     p.up, p.clear, p.min_rise = a.up, a.clear, a.lowest
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
-        if a.go and (a.what != "run" or "nudge" not in p.tool):
-            raise Stop("--go는 run에서, 후크 앞에서 맞춘 자리(hooks.json의 nudge)가 있는 공구만 됩니다.")
-        p.nonstop = a.go
+        p.nonstop = p.tool.get("nudge") is not None and not a.tune
         if a.web or os.getenv("SSH_CONNECTION"):
             p.web = Web()
         if p.hole:
