@@ -146,6 +146,15 @@ def center_spot(item, head_known):
     return float(c)
 
 
+def hang_text(hang):
+    """등록 파일의 걸기 값(register_hole.hang_entry)을 짧은 글로"""
+    if not hang:
+        return "없음"
+    if hang.get("way") == "hole":
+        return f"구멍 {hang.get('hole')}mm, 구멍에서 무게중심까지 {hang.get('grip')}mm"
+    return {"head": f"머리 걸침, 머리 끝에서 무게중심까지 {hang.get('grip')}mm", "fork": "갈라진 사이 얹기"}.get(hang.get("way"), "정하지 않음")
+
+
 def forget(name, folder=None, keep=None):
     """등록된 공구 한 자루를 등록에서 뺀다. 지우지 않고 keep 폴더로 옮겨 되돌릴 수 있게 한다. 옮긴 경로.
     keep: 기본은 ITEMS 옆의 tools_forgotten. 같은 이름이 있어도 덮어쓰지 않게 옮긴 시각을 붙인다."""
@@ -181,7 +190,7 @@ def main(argv=None):
     if o.what == "list":
         for i in items:
             print(f"{i['id']}: {ko(i.get('kind'))}, 길이 {float(i['length_mm']):.0f}mm, 폭 {float(i['width_mm']):.0f}mm, "
-                  f"무게 {i.get('weight_g')}g, 무게중심 {i.get('center_mm')}mm({i.get('center_toward')} 쪽)")
+                  f"무게 {i.get('weight_g')}g, 무게중심 {i.get('center_mm')}mm({i.get('center_toward')} 쪽), 걸기 {hang_text(i.get('hang'))}")
         for name, why in bad:
             print(f"{name}: 읽지 못함({why})")
         if not items and not bad:

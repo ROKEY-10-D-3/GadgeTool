@@ -100,3 +100,10 @@ def test_명령으로_보고_뺌(tmp_path, capsys):
     assert tk.main(["--folder", folder, "forget", "없는것"]) == 1
     assert tk.main(["--folder", folder, "forget", "--all"]) == 0 and tk.load(folder) == ([], [])
     assert "없습니다" in (capsys.readouterr(), tk.main(["--folder", folder, "list"]), capsys.readouterr().out)[2]
+
+
+@pytest.mark.parametrize("hang, text", [
+    (None, "없음"), (dict(way="hole", hole=12.0, grip=92.0), "구멍 12.0mm, 구멍에서 무게중심까지 92.0mm"),
+    (dict(way="head", grip=73.0), "머리 걸침"), (dict(way="fork"), "갈라진 사이 얹기"), (dict(way=None), "정하지 않음")])
+def test_목록에_걸기_값을_짧게_보임(hang, text):
+    assert text in tk.hang_text(hang)

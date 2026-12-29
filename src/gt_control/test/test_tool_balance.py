@@ -2,9 +2,10 @@
 import argparse
 import json
 
+import cv2
 import numpy as np
 import pytest
-from test_scene_scan import BENCH
+from test_scene_scan import BENCH, TABLE
 from test_tool_pick import SPOT, hammer
 from test_tool_tilt import G, TiltSim, felt, quick  # noqa: F401
 
@@ -539,3 +540,49 @@ def test_묻지_않으면_등록_파일을_남기지_않음(tmp_path, monkeypatc
     f = BalanceSim(30)
     f.run()
     assert not (tmp_path / "tools").exists()
+
+
+class HoleSim(BalanceSim):
+    """손잡이에 구멍이 뚫린 가상 망치. 컬러 사진에 공구를 어둡게, 구멍을 책상 색으로 그린다. hole: (가운데에서 머리 쪽 mm, 지름 mm)"""
+
+    def __init__(self, *a, hole=None, **k):
+        super().__init__(*a, **k)
+        self.hole = hole
+
+    def look(self, note):
+        _, dep, q = super().look(note)
+        C, z = self.camera(q), dep.astype(float)
+        v, u = np.mgrid[0:720, 0:1280]
+        ray = np.stack([(u - 640) / 910, (v - 360) / 910, np.ones(u.shape)], -1)
+        height = (ray * z[..., None]) @ C[2, :3] + C[2, 3]
+        bgr = np.full((720, 1280, 3), 200, np.uint8)
+        bgr[(z > 0) & (height > TABLE + 3)] = 60
+        if self.hole:
+            a = np.radians(self.deg)
+            at = np.linalg.inv(C) @ [*(np.array(SPOT) + self.hole[0] * np.array([np.cos(a), np.sin(a)])), TABLE + self.thing, 1]
+            cv2.circle(bgr, (int(910 * at[0] / at[2] + 640), int(910 * at[1] / at[2] + 360)), int(self.hole[1] / 2 * 910 / at[2]), (200,) * 3, -1)
+        self.bgr = bgr
+        return bgr, dep, q
+
+
+@pytest.mark.parametrize("hole, answers, way", [
+    ((-60, 10.0), {}, "hole"),                                  # 찾은 구멍이 맞다
+    ((-60, 10.0), {"구멍이 맞나요?": "n", "어떻게 걸까요?": ""}, None),   # 구멍이 아니라고 하면 거는 방법을 묻는다
+    (None, {"어떻게 걸까요?": "h"}, "head"),                      # 구멍이 없으면 머리를 걸친다
+    (None, {}, None)])                                          # Enter면 나중에 정한다
+def test_등록하면_구멍과_거는_값도_남김(tmp_path, monkeypatch, hole, answers, way):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = asking(HoleSim(30, answers=["", "", "y"] + [""] * 12, hole=hole), monkeypatch)
+    real = f.ask
+    f.ask = lambda text, note, *a: (f.asked.append(note), answers[note])[1] if note in answers else real(text, note, *a)
+    f.run()
+    item = json.loads((tmp_path / "tools" / "new_01.json").read_text(encoding="utf-8"))
+    h = item["hang"]
+    assert h["way"] == way and ("구멍이 맞나요?" in f.asked) == (hole is not None)
+    assert ("어떻게 걸까요?" in f.asked) == (way != "hole")
+    if way == "hole":
+        assert abs(h["hole"] - 10) < 2 and abs(h["hole_at_mm"] + 60) < 5 and h["confirmed"]
+        assert h["grip"] == round(abs(item["center_mm"] - h["hole_at_mm"]), 1) and h["grip_from"] == "hole_center"
+        assert list(tmp_path.glob("*-balance-new/hole.png"))       # 사람이 보고 답할 사진
+    if way == "head":
+        assert h["grip"] == item["from_head_mm"] and h["grip_from"] == "head_end"

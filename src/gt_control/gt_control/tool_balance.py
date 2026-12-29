@@ -15,7 +15,9 @@
 "공구 등록을 진행할까요?"를 묻고, y일 때만 잡는다. 크기가 맞는 등록 공구가 있으면 들어서 무게까지 견준다. 무게도 같으면 끝내고,
 다르면 새로 등록할지 다시 묻는다. 같은 스패너라도 재질과 무게가 다르면 다른 공구로 본다.
 등록하기로 했으면 끝나고 홈포즈로 돌아온 뒤 이름을 묻고(Enter = wrench_01처럼 다음 번호), 길이, 폭, 무게, 무게중심, 쥐는 힘과
-기록 위치를 ~/gadgetool_data/tools/이름.json에 남긴다. 다음 실행부터 이 파일로 같은 공구를 알아본다. DB에는 아직 넣지 않는다.
+기록 위치를 ~/gadgetool_data/tools/이름.json에 남긴다.
+등록할 때는 처음 잡기 전에 내려다본 사진에서 구멍도 찾아(register_hole) 걸 때 쓸 값(hang)을 함께 남긴다. 구멍을 찾으면 사진(hole.png)을
+보고 맞는지 묻고, 구멍 가운데에서 무게중심까지의 거리를 grip으로 남긴다. 구멍이 없으면 머리를 걸칠지(h), 갈라진 사이를 얹을지(f) 묻는다. 다음 실행부터 이 파일로 같은 공구를 알아본다. DB에는 아직 넣지 않는다.
 
 한 곳을 잡아 들고 재는 순서는 tool_tilt와 같다. 잴 때마다 무게중심을 '잡은 곳 + 기우는 힘 / 무게'로 어림하고, 아직 잡아 보지 않은 쪽으로
 20~40mm 옮긴다. 무게중심의 양쪽을 다 잡아 보았고 그 근처도 잡아 보았으면 끝낸다.
@@ -43,6 +45,7 @@ from gt_vision.tool_outline import merge
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings, torque_log
+from gt_control import register_hole
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
 from gt_control.tool_known import center_spot, good_id, identify, kind_of, ko, load, next_id, save_item, weight_ok
@@ -252,6 +255,8 @@ class Balance(Tilt):
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
     moved_by = 0.0            # 지금 본 윤곽의 가운데가, 처음 본 윤곽의 가운데에서 화살표 쪽으로 떨어진 거리(mm)
     named_seen = ()           # 마지막으로 찾을 때 YOLO가 답한 [(윤곽, 이름, {이름: 확신도})]
+    hole_shot = None          # 처음 잡기 전에 내려다본 사진(컬러, 깊이, 카메라 자세, 찾은 공구). 등록할 때 구멍을 찾는다
+    last_shot = None          # 마지막으로 찍은 (깊이, 관절각)
     said_known = None         # 등록된 무게중심부터 잡는다고 알린 자리(mm). 다시 찾을 때마다 같은 말을 하지 않게
     shape = (720, 1280)
     watch_path = False        # 가는 길을 지켜보다 멈추는 것(scene_scan)을 끈다. 너무 예민했다. 2026-12-29 사용자 결정: 깨끗한 작업장에서 돌린다
@@ -270,6 +275,7 @@ class Balance(Tilt):
     def look(self, text):
         shot = super().look(text)
         self.shape = shot[0].shape
+        self.last_shot = shot[1], shot[2]
         if self.eyes:                                        # 찍을 때마다 다른 곳이 빠지므로 여러 번 찾아 합친다
             lines, named = list(self.outlines), self.eyes.named()
             for _ in range(SHOTS - 1):
@@ -459,6 +465,8 @@ class Balance(Tilt):
         g = self.found.grasp
         if self.first is None:
             self.first = self.widths(self.found, self.watching)
+            dep, q = self.last_shot or (None, self.watching)
+            self.hole_shot = dict(bgr=getattr(self, "bgr", None), dep=dep, T=self.camera(q), found=self.found)
             if not self.recognize():
                 self.done = True
                 return False, "등록하지 않기로 해 잡지 않음"
@@ -614,7 +622,44 @@ class Balance(Tilt):
         log.info(f"무게중심{'' if sure else ' 어림값'}: {where}. 저장: {folder}")
         if self.registering and getattr(self, "ended_ok", False):
             self.register(dict(center_mm=n.center, error_mm=error, weight_g=grams, sure=sure, head=side == "머리",
-                               length_mm=max(self.sizes)[0], record=folder))
+                               length_mm=max(self.sizes)[0], record=folder, holes=self.holes(base, folder)))
+
+    def holes(self, base, folder):
+        """처음 잡기 전 사진에서 찾은 구멍들 [(Hole, 가운데에서 화살표 쪽 mm)]. 위치는 finish처럼 base를 뺀다. 그린 사진을 folder에 남긴다"""
+        shot = self.hole_shot
+        if not shot:
+            return []
+        f = shot["found"]
+        try:
+            got = register_hole.find_holes(shot["bgr"], shot["dep"], f.outline, self.K, shot["T"], self.table, f.floor + f.top)
+        except (cv2.error, ValueError) as e:
+            log.warning(f"구멍을 찾다 멈췄습니다: {e}")
+            return []
+        if shot["bgr"] is not None:
+            cv2.imwrite(str(folder / "hole.png"), register_hole.draw(shot["bgr"], got, f.outline))
+        out = [(h, register_hole.along((h.x, h.y), f.middle, f.grasp.handle_deg) - base) for h in got]
+        for h, at in out:
+            log.info(f"구멍: 폭 {h.width:.1f} x {h.length:.1f}mm, 가운데에서 화살표 쪽 {at:+.0f}mm ({'컬러' if h.by == 'color' else '깊이'}로 찾음)")
+        if not out:
+            log.info("처음 내려다본 사진에서 구멍을 찾지 못했습니다.")
+        return out
+
+    def hang(self, got, from_head):
+        """걸 때 쓸 값(register_hole.hang_entry). 구멍을 찾았으면 맞는지 묻고, 없으면 거는 방법을 묻는다"""
+        thick = self.hole_shot["found"].top if self.hole_shot else None
+        holes = got.get("holes") or []
+        if holes:
+            hole, at = holes[0]                               # 가장 넓은 구멍에 건다(렌치도 큰 쪽 고리에 건다)
+            grip = abs(got["center_mm"] - at)
+            answer = self.ask(f"  구멍을 찾았습니다: 폭 {hole.width:.0f}mm, 무게중심에서 {grip:.0f}mm. 사진: {got['record'] / 'hole.png'}. "
+                              "맞나요? (Enter = 맞음, n = 구멍 없음): ", "구멍이 맞나요?")
+            if answer not in ("n", "ㅜ"):
+                return register_hole.hang_entry("hole", got["center_mm"], hole, at, thick=thick, confirmed=True)
+            log.info("구멍이 없는 공구로 남깁니다.")
+        answer = self.ask("  구멍이 없는 공구입니다. 어떻게 걸까요? (h = 머리를 걸침(망치처럼), f = 갈라진 사이를 얹음(롱노즈처럼), "
+                          "Enter = 나중에 정함): ", "어떻게 걸까요?")
+        way = {"h": "head", "ㅗ": "head", "f": "fork", "ㄹ": "fork"}.get(answer)
+        return register_hole.hang_entry(way, got["center_mm"], from_head=from_head, thick=thick, confirmed=way is not None)
 
     def register(self, got):
         """등록 파일(tool_known.ITEMS/이름.json)을 남긴다. 로봇이 홈포즈로 돌아온 뒤에 묻는다. DB에는 아직 넣지 않는다."""
@@ -642,6 +687,7 @@ class Balance(Tilt):
                     captures=os.path.join(settings.DATA_DIR, "webcam_captures") if self.side_eye else None,
                     dataset=os.path.join(settings.DATA_DIR, "webcam_dataset") if self.side_eye else None,
                     in_db=False, yolo_trained=False, note=self.options.note)
+        item["hang"] = self.hang(got, item["from_head_mm"])
         try:
             path = save_item(item)
         except (OSError, ValueError) as e:
@@ -649,6 +695,11 @@ class Balance(Tilt):
             return
         log.info(f"등록했습니다: {name} ({ko(kind)}, 길이 {item['length_mm']:.0f}mm, 폭 {item['width_mm']:.0f}mm, 무게 {item['weight_g']:.0f}g). "
                  f"파일: {path}. 다음부터 같은 공구로 알아봅니다. DB에는 아직 넣지 않았습니다.")
+        h = item["hang"]
+        how = {"hole": f"구멍(폭 {h.get('hole')}mm)에 겁니다. 구멍 가운데에서 무게중심까지 {h.get('grip')}mm",
+               "head": f"머리를 걸칩니다. 머리 끝에서 무게중심까지 {h.get('grip')}mm",
+               "fork": "갈라진 사이를 얹습니다. 거는 점은 실기로 정합니다"}.get(h["way"], "거는 방법을 아직 정하지 않았습니다")
+        log.info(f"걸기: {how}. 걸기 코드(board_return)는 아직 이 값을 읽지 않습니다.")
 
 
 def parse(argv=None):
