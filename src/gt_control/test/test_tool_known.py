@@ -67,3 +67,36 @@ def test_다음_이름은_비어_있는_번호이고_덮어쓰지_않음(tmp_pat
     with pytest.raises(ValueError):
         tk.save_item(dict(SPANNER, id="스패너"), folder)
     assert json.loads((tmp_path / "wrench_01.json").read_text())["weight_g"] == 285
+
+
+def test_등록된_무게중심은_머리_쪽_기준일_때만_씀():
+    item = dict(SPANNER, center_mm=25.0, center_toward="head")
+    assert tk.center_spot(item, True) == 25.0
+    assert tk.center_spot(item, False) is None                         # 지금 머리를 몰라 화살표가 어느 쪽인지 모름
+    assert tk.center_spot(dict(item, center_toward="arrow"), True) is None
+    assert tk.center_spot(SPANNER, True) is None                       # 무게중심이 없는 등록 파일
+
+
+def test_등록에서_빼면_지우지_않고_옮겨_둠(tmp_path):
+    folder, keep = tmp_path / "tools", tmp_path / "tools_forgotten"
+    tk.save_item(dict(SPANNER), str(folder))
+    to = tk.forget("wrench_01", str(folder))
+    assert tk.load(str(folder)) == ([], []) and to.startswith(str(keep)) and json.loads(open(to).read())["weight_g"] == 285
+    tk.save_item(dict(SPANNER), str(folder))                            # 같은 이름으로 다시 등록하고 또 빼도 덮어쓰지 않는다
+    tk.forget("wrench_01", str(folder), keep=str(keep / "b"))
+    with pytest.raises(FileNotFoundError):
+        tk.forget("wrench_01", str(folder))
+    with pytest.raises(ValueError):
+        tk.forget("../x", str(folder))
+
+
+def test_명령으로_보고_뺌(tmp_path, capsys):
+    folder = str(tmp_path / "tools")
+    tk.save_item(dict(SPANNER), folder)
+    tk.save_item(dict(BIG), folder)
+    assert tk.main(["--folder", folder, "list"]) == 0 and "wrench_02" in capsys.readouterr().out
+    assert tk.main(["--folder", folder, "forget", "wrench_01"]) == 0
+    assert [i["id"] for i in tk.load(folder)[0]] == ["wrench_02"]
+    assert tk.main(["--folder", folder, "forget", "없는것"]) == 1
+    assert tk.main(["--folder", folder, "forget", "--all"]) == 0 and tk.load(folder) == ([], [])
+    assert "없습니다" in (capsys.readouterr(), tk.main(["--folder", folder, "list"]), capsys.readouterr().out)[2]

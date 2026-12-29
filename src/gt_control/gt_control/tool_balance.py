@@ -45,7 +45,7 @@ from rclpy.logging import get_logger
 from gt_control import grip, settings, torque_log
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
-from gt_control.tool_known import good_id, identify, kind_of, ko, load, next_id, save_item, weight_ok
+from gt_control.tool_known import center_spot, good_id, identify, kind_of, ko, load, next_id, save_item, weight_ok
 from gt_control.tool_pick import WHOLE, Dropped, find, grip_options
 from gt_control.tool_shoot import Web
 from gt_control.tool_tilt import LIFT, LIGHT, MIN_MOMENT, SMALL, STRAY, Point, Tilt
@@ -252,6 +252,7 @@ class Balance(Tilt):
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
     moved_by = 0.0            # 지금 본 윤곽의 가운데가, 처음 본 윤곽의 가운데에서 화살표 쪽으로 떨어진 거리(mm)
     named_seen = ()           # 마지막으로 찾을 때 YOLO가 답한 [(윤곽, 이름, {이름: 확신도})]
+    said_known = None         # 등록된 무게중심부터 잡는다고 알린 자리(mm). 다시 찾을 때마다 같은 말을 하지 않게
     shape = (720, 1280)
 
     def begin(self):
@@ -288,7 +289,17 @@ class Balance(Tilt):
         def look(at=None, within=None):
             return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines, at=at, within=within)
         if self.axis is None:
-            return self.start_spot(look(), look, q)
+            f = look()
+            spot = self.known_spot(f, q)
+            if spot is not None:
+                try:
+                    found = look((spot, f.grasp.handle_deg), (spot - 3, spot + 3))
+                    x, wide = self.widths(f, q)
+                    self.wide_side = 1 if (x * wide).sum() >= 0 else -1
+                    return found
+                except Stop as e:
+                    log.info(f"등록된 무게중심 {spot:+.0f}mm는 잡을 수 없어 가운데 근처부터 잡습니다: {e}")
+            return self.start_spot(f, look, q)
         whole = look((0.0, self.axis), (-1000.0, 1000.0))
         x, wide = self.widths(whole, q)
         self.moved_by = m = slide((x, wide), self.first)
@@ -313,6 +324,26 @@ class Balance(Tilt):
         on = [wide[np.abs(x - v) <= FACE / 2] for v in spots]
         cost = [max(np.ptp(w), SOFT) + 0.05 * abs(v - goal) if w.max() + 2 * SPARE <= WIDEST else np.inf for v, w in zip(spots, on)]
         return float(spots[np.argmin(cost)]) if len(cost) and min(cost) < np.inf else goal
+
+    def known_spot(self, f, q):
+        """등록된 공구로 보이면 처음 잡을 곳으로 등록된 무게중심(가운데에서 화살표 쪽 mm). 아니면 None.
+        여기서는 묻지 않고 크기와 YOLO 이름만 본다. 등록 여부를 알리고 묻는 것은 처음 잡을 때 recognize가 한다."""
+        if not getattr(self.options, "ask", False) or not self.named_seen:
+            return None
+        items, _ = load()
+        if not items:
+            return None
+        width = float(np.max(self.widths(f, q)[1]))
+        m = identify(kind_of(f.outline, self.named_seen, self.shape), f.grasp.length, width, items)
+        if m.state != "known":
+            return None
+        spot = center_spot(m.item, f.grasp.head)
+        if spot is None:
+            log.info(f"{m.item['id']}로 보이지만 머리 쪽을 알 수 없어 등록된 무게중심을 쓰지 않고 가운데 근처부터 잡습니다.")
+        elif spot != self.said_known:
+            log.info(f"{m.item['id']}로 보여 등록된 무게중심(가운데에서 머리 쪽 {spot:+.0f}mm)부터 잡습니다.")
+            self.said_known = spot
+        return spot
 
     def start_spot(self, f, look, q):
         """처음 잡을 곳. 가운데에서 넓은 쪽으로 HOP 안의 폭이 고른 곳이다. f: 넓게 닿는 곳. 거기를 못 잡으면 f를 잡는다."""

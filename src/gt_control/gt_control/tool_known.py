@@ -134,3 +134,71 @@ def weight_ok(item, felt_g):
         return None
     w = float(item["weight_g"])
     return abs(felt_g - w) <= max(WEIGHT_TOL * w, WEIGHT_MIN)
+
+
+def center_spot(item, head_known):
+    """등록된 무게중심을 지금 본 윤곽의 '가운데에서 화살표 쪽 mm'로 바꾼다. 쓸 수 없으면 None.
+    화살표는 머리를 알아냈을 때만 머리 쪽을 가리킨다. 그래서 지금도 머리를 알아냈고(head_known),
+    등록할 때도 머리 쪽 기준(center_toward == "head")이었을 때만 방향을 믿는다."""
+    c = item.get("center_mm")
+    if c is None or not head_known or item.get("center_toward") != "head":
+        return None
+    return float(c)
+
+
+def forget(name, folder=None, keep=None):
+    """등록된 공구 한 자루를 등록에서 뺀다. 지우지 않고 keep 폴더로 옮겨 되돌릴 수 있게 한다. 옮긴 경로.
+    keep: 기본은 ITEMS 옆의 tools_forgotten. 같은 이름이 있어도 덮어쓰지 않게 옮긴 시각을 붙인다."""
+    from datetime import datetime
+    folder = folder or ITEMS
+    keep = keep or os.path.join(os.path.dirname(os.path.abspath(folder)), "tools_forgotten")
+    if not good_id(name):
+        raise ValueError(f"이름에는 영문 소문자, 숫자, _, -만 쓸 수 있습니다: {name}")
+    path = os.path.join(folder, name + ".json")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"등록된 공구 {name}이(가) 없습니다: {path}")
+    os.makedirs(keep, exist_ok=True)
+    to = os.path.join(keep, f"{name}_{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
+    os.replace(path, to)
+    return to
+
+
+def main(argv=None):
+    """python3 -m gt_control.tool_known list            등록된 공구를 본다
+       python3 -m gt_control.tool_known forget 이름      그 공구를 등록에서 뺀다(tools_forgotten으로 옮김)
+       python3 -m gt_control.tool_known forget --all     모두 뺀다. 로봇은 움직이지 않는다"""
+    import argparse
+    p = argparse.ArgumentParser(description="등록된 공구 보기와 빼기. 로봇은 움직이지 않는다")
+    sub = p.add_subparsers(dest="what", required=True)
+    sub.add_parser("list", help="등록된 공구를 본다")
+    f = sub.add_parser("forget", help="등록에서 뺀다. 지우지 않고 tools_forgotten 폴더로 옮긴다")
+    f.add_argument("names", nargs="*", help="뺄 이름(예: monkey_wrench_01)")
+    f.add_argument("--all", action="store_true", help="등록된 공구를 모두 뺀다")
+    p.add_argument("--folder", default=None, help=argparse.SUPPRESS)
+    o = p.parse_args(argv)
+    folder = o.folder or ITEMS
+    items, bad = load(folder)
+    if o.what == "list":
+        for i in items:
+            print(f"{i['id']}: {ko(i.get('kind'))}, 길이 {float(i['length_mm']):.0f}mm, 폭 {float(i['width_mm']):.0f}mm, "
+                  f"무게 {i.get('weight_g')}g, 무게중심 {i.get('center_mm')}mm({i.get('center_toward')} 쪽)")
+        for name, why in bad:
+            print(f"{name}: 읽지 못함({why})")
+        if not items and not bad:
+            print(f"등록된 공구가 없습니다: {folder}")
+        return 0
+    names = [i["id"] for i in items] + [n[:-5] for n, _ in bad] if o.all else o.names
+    if not names:
+        p.error("뺄 이름을 적거나 --all을 붙이세요")
+    code = 0
+    for name in names:
+        try:
+            print(f"{name}: 등록에서 뺐습니다. 옮긴 곳: {forget(name, folder)}")
+        except (OSError, ValueError) as e:
+            print(f"{name}: 빼지 못했습니다. {e}")
+            code = 1
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

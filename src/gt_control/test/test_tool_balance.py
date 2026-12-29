@@ -299,6 +299,28 @@ def test_처음에는_가운데에서_머리_쪽으로_조금_옮겨_잡음():
     assert f.wide_side == 1 and -3 <= f.offset() <= tb.HOP + 3
 
 
+@pytest.mark.parametrize("toward, near", [("head", 30.0), ("arrow", None)])
+def test_등록된_공구면_등록된_무게중심부터_잡음(monkeypatch, toward, near):
+    """2026-12-29 14:21 실기: 등록된 몽키로 알아보고도 +14mm부터 잡다 놓쳤다. 등록된 무게중심이 있으면 거기부터 잡는다.
+    머리 쪽 기준으로 등록되지 않았으면 방향을 믿을 수 없어 전처럼 가운데 근처부터 잡는다."""
+    item = dict(id="hammer_01", kind="hammer", length_mm=190, width_mm=44, weight_g=290, center_mm=30.0, center_toward=toward)
+    monkeypatch.setattr(tb, "load", lambda: ([item], []))
+    monkeypatch.setattr(tb, "identify", lambda *a: tool_known.Match("known", "hammer", 0.9, item, ""))
+    monkeypatch.setattr(tb, "kind_of", lambda *a: {"hammer": 0.9})
+    f = BalanceSim(30)
+    f.options.ask = True
+    f.q = tp.look_pose()
+    f.shots = [f.look("")]
+    f.begin()
+    f.named_seen = [(None, "hammer", {"hammer": 0.9})]
+    _, dep, q = f.look("")
+    f.aim(dep, q)
+    if near is None:
+        assert -3 <= f.offset() <= tb.HOP + 3
+    else:
+        assert abs(f.offset() - near) <= 3 and f.wide_side == 1
+
+
 def test_미끄러지면_무엇을_하다_그랬는지_남김(monkeypatch):
     said = []
     monkeypatch.setattr(tb, "note", said.append)
@@ -382,7 +404,7 @@ def test_새로_쓰는_이름이_물려받은_이름과_겹치지_않음():
     """2026-12-28: reach와 blocked라는 이름이 물려받은 것과 겹쳐 오류가 났다."""
     import inspect
     import re
-    mine = set(re.findall(r"self\.(\w+)(?:, self\.\w+)* = \[\]", inspect.getsource(tb.Balance))) | {"moments", "lost", "fell", "barred", "heads", "goal", "axis", "middle", "next", "spot", "aim_near", "first", "moved_by", "sizes", "widths", "now_doing", "even_spot", "start_spot", "next_blind", "wide_side"}
+    mine = set(re.findall(r"self\.(\w+)(?:, self\.\w+)* = \[\]", inspect.getsource(tb.Balance))) | {"moments", "lost", "fell", "barred", "heads", "goal", "axis", "middle", "next", "spot", "aim_near", "first", "moved_by", "sizes", "widths", "now_doing", "even_spot", "start_spot", "next_blind", "wide_side", "known_spot", "said_known"}
     for c in tb.Balance.__mro__[1:-1]:
         used = set(vars(c)) | set(re.findall(r"self\.(\w+)", inspect.getsource(c)))
         assert not mine & used, c
