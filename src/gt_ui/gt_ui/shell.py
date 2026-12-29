@@ -13,9 +13,10 @@ from gt_control import settings
 from gt_control.auto_calib import TCP_LENGTH
 from gt_control.space import joints
 
-CORNER = np.dtype([("p", "<f4", 3), ("c", "u1", 3), ("part", "u1")])     # 삼각형 꼭짓점 하나. 길이는 m
+CORNER = np.dtype([("p", "<f4", 3), ("c", "u1", 3), ("part", "u1"), ("n", "i1", 4)])     # 삼각형 꼭짓점 하나. 길이는 m, n은 면의 방향
 FINE = 0.001                    # 이보다 가까운 꼭짓점은 합쳐 가볍게 한다
 WHITE, GRAY, DARK, BLUE = (236, 239, 240), (150, 158, 162), (58, 64, 70), (72, 140, 205)
+CREASE = np.cos(np.radians(40))   # 이보다 크게 꺾인 면은 이어 칠하지 않고 모서리로 남긴다
 OPEN = 60.0                     # 손가락 폭을 모를 때 그릴 폭(mm)
 
 
@@ -81,11 +82,30 @@ def box(size):
     return np.array(out) * np.array(size) / 2
 
 
+def normals(shape, spots):
+    """꼭짓점마다 매끈하게 이은 방향 (n, 3, 3). 같은 자리(spots)에서 만나는 면을 넓이만큼 섞는다."""
+    face = np.cross(shape[:, 1] - shape[:, 0], shape[:, 2] - shape[:, 0])
+    unit = face / np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-20)
+    _, which, count = np.unique(spots.reshape(-1, 3), axis=0, return_inverse=True, return_counts=True)
+    which = which.ravel()
+    order, first = np.argsort(which, kind="stable"), np.cumsum(count) - count
+    out = np.zeros((len(which), 3))
+    for k in range(count.max()):                              # 같은 자리의 k번째 면을 한꺼번에 더한다
+        mine = np.flatnonzero(count[which] > k)
+        other = order[first[which[mine]] + k] // 3
+        near = (unit[mine // 3] * unit[other]).sum(1) > CREASE
+        out[mine[near]] += face[other[near]]
+    size = np.linalg.norm(out, axis=1, keepdims=True)
+    return np.where(size > 1e-20, out / np.maximum(size, 1e-20), unit.repeat(3, 0)).reshape(-1, 3, 3)
+
+
 def corners(shape, part, color, T=np.eye(4)):
-    p = np.round((shape @ T[:3, :3].T + T[:3, 3]) / FINE)
+    shape = shape @ T[:3, :3].T + T[:3, 3]
+    p = np.round(shape / FINE)
     flat = (p[:, 0] == p[:, 1]).all(1) | (p[:, 1] == p[:, 2]).all(1) | (p[:, 0] == p[:, 2]).all(1)
     out = np.zeros((int((~flat).sum()), 3), CORNER)
-    out["p"], out["c"], out["part"] = p[~flat] * FINE, color, part
+    out["p"], out["c"], out["part"] = shape[~flat], color, part
+    out["n"][..., :3] = np.round(normals(shape, p)[~flat] * 127)
     return out.ravel()
 
 

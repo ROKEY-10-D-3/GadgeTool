@@ -6,7 +6,7 @@ import pytest
 from gt_control import hang as h
 from gt_control.auto_calib import forward
 
-RACK, TOOLS = h.load(os.path.join(os.path.dirname(__file__), "../../../docs/scene"))
+RACK, TOOLS = h.load(os.path.join(os.path.dirname(__file__), "scene"))
 BENT = [k for k in RACK.hooks if k[2] == "bent"]
 STRAIGHT = [k for k in RACK.hooks if k[2] == "straight"]
 CASES = [("wrench", BENT[:1]), ("wrench", STRAIGHT), ("wrench_small", STRAIGHT), ("hammer", sorted(BENT, key=lambda k: k[1] @ RACK.r))]

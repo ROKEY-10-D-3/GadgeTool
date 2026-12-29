@@ -14,12 +14,12 @@ CREATE CONSTRAINT job_name IF NOT EXISTS FOR (j:Job) REQUIRE j.name IS UNIQUE;
 // 공구
 
 UNWIND [
-  {tool: 'hammer',        aliases: ['망치', '해머']},
+  {tool: 'hammer',        aliases: ['망치', '해머', '장도리']},
   {tool: 'cutter',        aliases: ['커터칼', '커터', '칼']},
   {tool: 'ruler',         aliases: ['쇠자']},  // '자'는 짧아서 잘못 인식하기 쉬워 넣지 않는다
   {tool: 'screwdriver',   aliases: ['드라이버', '도라이바']},
   {tool: 'monkey_wrench', aliases: ['몽키', '몽키렌치', '몽키스패너']},
-  {tool: 'wrench',        aliases: ['렌치']},
+  {tool: 'wrench',        aliases: ['렌치', '스패너']},
   {tool: 'file',          aliases: ['쇠줄']},  // '줄'은 "망치 줄래"와 겹쳐 넣지 않는다
   {tool: 'square',        aliases: ['직각자']},
   {tool: 'saw',           aliases: ['톱', '줄톱']},
@@ -27,6 +27,7 @@ UNWIND [
   {tool: 'scissors',      aliases: ['가위']}
 ] AS row
 MERGE (t:Tool {name: row.tool})
+SET t.ko = row.aliases[0]  // Neo4j 화면에서 한글 이름으로 볼 때 쓴다
 WITH t, row
 UNWIND row.aliases AS text
 MERGE (a:Alias {text: text})
@@ -37,6 +38,9 @@ UNWIND [
   {material: '못',     aliases: ['못']},
   {material: '볼트',   aliases: ['볼트']},
   {material: '너트',   aliases: ['너트']},
+  {material: '나사',   aliases: ['나사', '나사못', '스크류']},
+  {material: '철사',   aliases: ['철사', '와이어']},
+  {material: '금속',   aliases: ['금속', '철판', '알루미늄']},  // '쇠'는 쇠자, 쇠줄과 겹쳐 넣지 않는다
   {material: '종이',   aliases: ['종이', '색종이', '도화지']},
   {material: '필름',   aliases: ['필름', '비닐', '시트지', '코팅지']},
   {material: '폼보드', aliases: ['폼보드', '폼 보드', '우드락', '스티로폼', '아이소핑크']},
@@ -60,7 +64,23 @@ UNWIND [
   {action: '자르기', material: '필름',   tool: 'scissors', absent: 'ruler'},
   {action: '자르기', material: '폼보드', tool: 'cutter'},
   {action: '자르기', material: '골판지', tool: 'cutter'},
-  {action: '자르기', material: '나무',   tool: 'saw'}
+  {action: '자르기', material: '나무',   tool: 'saw'},
+  {action: '조이기', material: '나사',   tool: 'screwdriver'},
+  {action: '조이기', material: '볼트',   tool: 'wrench'},        // 크기가 맞는 렌치가 없으면 몽키. 어느 것인지 되묻는다
+  {action: '조이기', material: '볼트',   tool: 'monkey_wrench'},
+  {action: '조이기', material: '너트',   tool: 'wrench'},
+  {action: '조이기', material: '너트',   tool: 'monkey_wrench'},
+  {action: '풀기',   material: '나사',   tool: 'screwdriver'},
+  {action: '풀기',   material: '볼트',   tool: 'wrench'},
+  {action: '풀기',   material: '볼트',   tool: 'monkey_wrench'},
+  {action: '풀기',   material: '너트',   tool: 'wrench'},
+  {action: '풀기',   material: '너트',   tool: 'monkey_wrench'},
+  {action: '구부리기', material: '철사', tool: 'pliers'},
+  {action: '다듬기', material: '금속',   tool: 'file'},
+  {action: '선 긋기', material: '종이',   tool: 'ruler'},
+  {action: '선 긋기', material: '폼보드', tool: 'ruler'},
+  {action: '선 긋기', material: '나무',   tool: 'ruler'},
+  {action: '직각 재기', material: '나무', tool: 'square'}
 ] AS row
 MATCH (m:Material {name: row.material}), (t:Tool {name: row.tool})
 MERGE (c:Action {name: row.action})

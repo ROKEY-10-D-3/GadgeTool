@@ -7,36 +7,51 @@ check는 홈포즈부터 계산만 한다. run은 실제로 움직인다. 단계
 --spot은 거는 점의 x, y와 머리 방향이다. 여러 번 적으면 앞에서부터 되는 자리를 찾는다.
 """
 import argparse
+import os
 import select
 import signal
 import sys
 import termios
+import time
 
 import numpy as np
 from rclpy.logging import get_logger
 from scipy.spatial.distance import cdist
 
 from gt_control import grip, hang, posture, settings
-from gt_control.board_return import Return
+from gt_control.auto_calib import mat_to_pose
+from gt_control.board_return import LINE, Return
 from gt_control.grasp import CLEAR, PAD
 from gt_control.hang_run import ABOVE, Move, choose, hung_option, read_hung, scene_dir
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
+from gt_control.scene_scan import Blocked
 from gt_control.space import ARM, balls, between, body
 from gt_control.tool_pick import EMPTY, SLIP
-from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP
+from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP, Web
 from gt_vision.grasp import SQUEEZE
 
 log = get_logger("board_take")
-SPOT = (600, 200, 0)          # 실제 책상에서 확인 필요
+SPOT = (450, 0, -90)        # 손잡이가 사람 쪽(+y)을 본다. 실제 책상에서 확인 필요
+DESK_END = 290               # 맵에서 책상을 확인한 끝(y 303)의 조금 안쪽. 놓은 공구가 넘으면 안 된다
+FRONT = 400                  # 팔과 공구가 사람 쪽(+y)으로 나가도 되는 한계
+MIDDLE = (450, 0, 250)        # 작업 공간 가운데 위의 거는 점(x, y)과 손끝 높이. 크게 도는 일은 여기까지에서 끝낸다
 DROP = 5.0                    # 공구 밑면이 책상에서 이만큼 떠 있을 때 놓는다
 ARM_POST = balls(ARM + [(0, (0, 0, -130), (0, 0, 0), 110)])
+SHIFT_LIMIT = 8.0
+# 좌우와 위아래는 12N / 2000N/m = 6mm까지 밀린다. 멈춘 뒤에는 후크 여유 4mm 안에 들어야 한다.
+STIFFNESS = (2000.0, 2000.0, 3000.0, 200.0, 200.0, 200.0)
+PULL_LIMIT = 12.0            # N. 순응을 켜기 전부터 끈 직후까지
+DRIFT = 6.0                  # 가는 선분에서 벗어나도 되는 거리(mm)
+ARRIVE = 4.0                 # 멈춘 뒤 꼭짓점까지 남아도 되는 거리(mm)
+CORRECT = 3.0                # 바로잡을 때 가장 많이 도는 관절(도)
+STOP_WAIT = 3.0              # 정지 명령 뒤 멈춤을 확인할 시간(초)
 
 
-def pose(F):
-    """홈포즈와 같은 어깨, 팔꿈치, 손목 조합만 쓴다."""
+def pose(F, wrist=1):
+    """홈포즈와 같은 어깨, 팔꿈치 조합만 쓴다. wrist: 손목도 홈포즈와 같으면 1, 뒤집으면 -1"""
     for name, q in posture.solutions(F):
-        if name == "어깨 앞, 팔꿈치 위, 손목 그대로":
+        if name == f"어깨 앞, 팔꿈치 위, 손목 {'그대로' if wrist > 0 else '뒤집음'}":
             return q
     raise Stop("홈포즈와 같은 팔 자세로 닿지 않습니다.")
 
@@ -57,17 +72,75 @@ def line(q, points):
     return path
 
 
-class Take(Return):
-    def __init__(self, cfg):
-        self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
+def lying(tool, spot, table):
+    """책상에 내려앉은 공구. 거는 점에서 머리 쪽이 공구의 위 축이다."""
+    try:
+        x, y, yaw = map(float, spot)
+    except (TypeError, ValueError) as e:
+        raise Stop("놓인 자리는 x, y, 머리 방향 세 수로 적으세요.") from e
+    if not np.isfinite([x, y, yaw]).all():
+        raise Stop("놓인 자리는 x, y, 머리 방향 세 수로 적으세요.")
+    a = np.radians(yaw)
+    c, s = np.cos(a), np.sin(a)
+    P, r = hang.solid(tool)
+    return P @ [[s, -c, 0], [c, s, 0], [0, 0, 1]] + [x, y, table + r], r
 
-    def setup(self, name, hooks, scene, hung=(), spot=SPOT):
+
+def blocking(cfg, name, hooks, scene, hung, spot=SPOT, placed=()):
+    """한 공구만 빼고 다시 계산해 길이 나는지 본다. 같은 후크 등 자리 오류는 그대로 알린다."""
+    move = Take(cfg)
+    hung = list(hung)
+    move.setup(name, hooks, scene, hung, spot, placed)
+    try:
+        move.check()
+        return []
+    except Stop:
+        front = []
+        for i, (other, _) in enumerate(hung):
+            move.setup(name, hooks, scene, hung[:i] + hung[i + 1:], spot, placed)
+            try:
+                move.check()
+            except Stop:
+                continue
+            front.append(other)
+        if not front:
+            raise
+        return front
+
+
+class Take(Return):
+    def __init__(self, cfg, shift=(0, 0), hard=False):
+        self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
+        self.shift, self.hard = shift, hard
+
+    wrist = 1
+    remote = False            # 영상 창을 띄울 수 없으면 브라우저로 본다. 명령으로 켤 때 정한다
+
+    def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
         self.tool = {**tool, "deep": min(PAD, tool["thick"] / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)
         self.rest = hang.rods(self.rack, [h[0] for h in self.hooks])
-        self.hung = [*self.others, hang.hung(tool, self.hooks, self.rack)]
+        if placed:
+            _, tools = hang.load(scene)
+            for other, at in placed:
+                if other not in tools:
+                    raise Stop(f"책상에 놓인 공구를 알 수 없습니다: {other}")
+                self.others.append(lying(tools[other], at, self.table))
+        shift = np.asarray(self.shift, float)
+        if shift.shape != (2,) or not (np.abs(shift) <= SHIFT_LIMIT).all():
+            raise Stop(f"공구 자리 보정은 좌우, 위아래 각각 {SHIFT_LIMIT:g}mm까지입니다.")
+        if abs(shift[0]) > margin:
+            raise Stop(f"공구가 옆으로 {shift[0]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다. 잘못 쟀거나 제대로 걸리지 않았습니다.")
+        if tool["way"] == "hole" and abs(shift[1]) > margin:
+            raise Stop(f"공구가 위아래로 {shift[1]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다.")
+        self.offset = shift[0] * self.rack.r + shift[1] * self.rack.u
+        self.rise = self.offset
+        if tool["way"] == "head" and shift[1] < 0:     # 망치 머리가 후크를 넘는 높이는 낮추지 않는다
+            self.rise = self.offset - shift[1] * self.rack.u
+        P, r = hang.hung(tool, self.hooks, self.rack)
+        self.hung = [*self.others, (P + self.offset, r)]
         try:
             self.spots = np.atleast_2d(np.asarray(spot, float))
         except (TypeError, ValueError) as e:
@@ -76,18 +149,25 @@ class Take(Return):
             raise Stop("놓을 자리는 x, y, 머리 방향 세 수로 적으세요.")
         log.info(f"{name}: 후크 여유 ±{margin:.1f}mm, 잡을 폭 {self.expected:.1f}mm")
 
-    def clear_path(self, path, widths, others, carrying=False, near=False, low=False):
-        """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다."""
+    def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=1):
+        """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다.
+        wrist: 1이면 홈포즈와 같은 손목, -1이면 뒤집은 손목, 0이면 관절로 가면서 손목을 뒤집는 중(J5가 0을 지나도 된다)"""
         side_min = hang.BESIDE if near else hang.TOOL_CLOSE
         floor_min = CLEAR if low else hang.TOOL_CLOSE
         for q in path:
             reach = posture.UPPER * np.sin(np.radians(q[1])) + posture.FORE * np.sin(np.radians(q[1] + q[2]))
-            if (np.abs(q) > hang.RANGE - hang.ROOM).any() or not (reach > 0 and q[2] > 0 and q[4] > 0):
+            if (np.abs(q) > hang.RANGE - hang.ROOM).any() or not (reach > 0 and q[2] > 0 and q[4] * wrist >= 0):
                 raise Stop("관절 범위를 벗어나거나 팔 자세가 바뀝니다.")
             why = posture.problem(hang.wrap(q), self.table)
-            if why:
+            if why and not (wrist == 0 and why.startswith("손목이 일직선")):     # 뒤에 볼 받침과의 거리는 아래 cramped가 본다
                 raise Stop(why)
             c, r = body(q, ARM_POST)
+            for P, radius in others:
+                if (cdist(P, c) - r).min() - radius < hang.CLOSE:
+                    raise Stop("팔이나 받침 기둥이 다른 공구에 너무 가깝습니다.")
+            hand, radii = body(q, hang.PARTS)
+            if max((c[:, 1] + r).max(), (hand[:, 1] + radii).max()) > FRONT:
+                raise Stop(f"팔이 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
             # 자루를 감싸는 손가락만 목표 공구에 가까이 갈 수 있다.
             obstacles = self.hung if near and not carrying else others
             if (near or low) and hang.gap(q, self.rack, self.sticks, obstacles) < hang.CLOSE:
@@ -109,12 +189,21 @@ class Take(Return):
                 board, side = hang.tool_gap(T, self.tool, self.rack, self.rest if near else self.sticks, others)
                 P, radius = hang.solid(self.tool)
                 P = P @ T[:3, :3].T + T[:3, 3]
+                if P[:, 1].max() + radius > FRONT:
+                    raise Stop(f"든 공구가 사람 쪽으로 y {FRONT}을 넘어 나갑니다.")
                 floor = P[:, 2].min() - radius - self.table
                 if board < (hang.SPARE if near else hang.TOOL_CLOSE) or side < side_min or floor < floor_min:
                     raise Stop(f"공구 여유 부족(판 {board:.1f}, 옆 {side:.1f}, 책상 {floor:.1f}mm).")
-                hand, radii = body(q, hang.PARTS)
                 if min((cdist(P, c) - r).min(), (cdist(P, hand) - radii).min()) - radius < posture.SELF:
                     raise Stop("든 공구가 팔이나 그리퍼 몸통에 너무 가깝습니다.")
+
+    def release_width(self, q, placed, radius):
+        """폭 오차만큼 덜 벌어져도 내려앉은 공구와 이동 여유가 남는 첫 폭을 쓴다."""
+        for width in range(int(np.ceil(self.wide)), int(grip.MAX_WIDTH) + 1):
+            fingers = hang.fingers(q, width - SLIP)
+            if cdist(fingers, placed).min() - hang.FINGER - radius >= hang.TOOL_CLOSE:
+                return width
+        raise Stop("끝까지 벌려도 놓은 공구와 손가락 사이에 여유가 없습니다.")
 
     def plan(self, spot):
         # 책상에서의 거는 점을 손잡이 위치로 바꾼다. 손끝은 오므린 폭에 따라 길이가 다르다.
@@ -122,58 +211,87 @@ class Take(Return):
         a = np.radians(yaw)
         xy = [x, y] - self.tool["grip"] * np.array([np.cos(a), np.sin(a)])
         z = self.table + DROP + self.tool["thick"] / 2 + hang.reach(self.tool) - TCP_LENGTH - TIP
-        F = posture.tool_pose(*xy, yaw + (-90 if self.camera_up else 90), z + ABOVE)
-        above = pose(F)
+        turn = yaw + (-90 if self.camera_up else 90)
+        F = posture.tool_pose(*xy, turn, z + ABOVE)
+        middle = pose(posture.tool_pose(*(xy - [x, y] + MIDDLE[:2]), turn, MIDDLE[2]))
+        toward = line(middle, [F[:3, 3]])                    # 사람 쪽으로는 손 방향을 바꾸지 않고 천천히 곧게 간다
+        above = toward[-1]
         down = line(above, [F[:3, 3] - [0, 0, ABOVE]])
 
         # 이미 걸린 공구를 비틀 수 없으므로 정면으로만 들어간다.
-        points = hang.points(self.tool, self.hooks, self.rack)
+        points = [(name, p + self.rise) for name, p in hang.points(self.tool, self.hooks, self.rack)]
+        points[-1] = points[-1][0], points[-1][1] + self.offset - self.rise
         grip_at, *pull = [hang.hand(p, self.tool, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
+        self.pull = np.array([grip_at, *pull]) - TCP_LENGTH * self.rack.n
         away = self.rack.n * hang.AWAY
         front, _ = hang.hand(points[-1][1] + away, self.tool, self.rack, 0, self.camera_up)
-        q = pose(front)
-        q[5] = above[5] + posture.turn(above, q)[5]
+        q = pose(front, self.wrist)
+        q[5] = middle[5] + posture.turn(middle, q)[5]
         enter = line(q, [grip_at])
         lift = line(enter[-1], pull[:1])
         out = line(lift[-1], pull[1:])
         back = line(out[-1], [pull[-1] + away])
-        go, carry, home = between(HOME, q), between(back[-1], above), between(above, HOME)
+        go, carry, home = between(HOME, q), between(back[-1], middle), between(middle, HOME)
         close = max(0.0, self.expected - SQUEEZE)
         both = (self.expected, self.wide)
-        self.clear_path(go, [self.wide], self.hung)
-        self.clear_path(enter, both, self.others, near=True)
-        self.clear_path(enter[-1:], [close], self.others, near=True)
-        self.clear_path(np.vstack([lift, out]), both, self.others, True, near=True)
-        self.clear_path(np.vstack([back, carry]), [self.expected], self.others, True)
+        turning = 1 if self.wrist > 0 else 0
+        self.clear_path(go, [self.wide], self.hung, wrist=turning)
+        self.clear_path(enter, both, self.others, near=True, wrist=self.wrist)
+        self.clear_path(enter[-1:], [close], self.others, near=True, wrist=self.wrist)
+        self.clear_path(np.vstack([lift, out]), both, self.others, True, near=True, wrist=self.wrist)
+        self.clear_path(back, [self.expected], self.others, True, wrist=self.wrist)
+        self.clear_path(carry, [self.expected], self.others, True, wrist=turning)
+        self.clear_path(toward, [self.expected], self.others, True)
         self.clear_path(down, both, self.others, True, low=True)
         self.clear_path(down[-1:], [close], self.others, low=True)
         P, radius = hang.solid(self.tool)
         T = hang.held(down[-1], self.tool, self.camera_up)
         placed = P @ T[:3, :3].T + T[:3, 3] - [0, 0, DROP]
-        self.clear_path(home, [self.wide], [*self.others, (placed, radius)])
+        if placed[:, 1].max() + radius > DESK_END:
+            raise Stop(f"놓은 공구가 책상 끝(y {DESK_END})을 넘습니다.")
+        self.release = self.release_width(down[-1], placed, radius)
+        widest = min(self.release + SLIP, grip.MAX_WIDTH)
+        # 벌리는 동안에는 옆 공구와 책상을, 빠질 때부터는 방금 놓은 공구까지 본다.
+        self.clear_path(down[-1:], np.arange(max(0, int(self.expected - SLIP)), widest + 1), self.others, low=True)
+        opened = (self.release - SLIP, self.release, widest)
+        after = [*self.others, (placed, radius)]
+        self.clear_path(down[::-1], opened, after, low=True)
+        self.clear_path(np.vstack([toward[::-1], home]), opened, after)
         return [Move("공구 앞으로", go, False), Move("자루 감싸기", enter, True, close),
                 Move("위로 들기", lift, True), Move("막대를 따라 빼기", out, True),
-                Move("뒤로 물러나기", back, True), Move("놓을 자리 위로", carry, False),
-                Move("내려놓기", down, True, self.wide), Move("위로 빠지기", down[::-1], True),
-                Move("홈포즈로", home, False)]
+                Move("뒤로 물러나기", back, True), Move("작업 공간 가운데로", carry, False),
+                Move("놓을 자리 위로", toward, True),
+                Move("내려놓기", down, True, self.release), Move("위로 빠지기", down[::-1], True),
+                Move("가운데로 돌아가기", toward[::-1], True), Move("홈포즈로", home, False)]
 
     def check(self):
         self.moves = None
         for spot in self.spots:
-            for self.camera_up in (True, False):
+            # 낮은 후크는 홈포즈와 같은 손목이면 팔뚝이 책상에 닿는다. 그때만 후크 쪽에서 손목을 뒤집는다
+            for self.wrist, self.camera_up in ((1, True), (1, False), (-1, True), (-1, False)):
                 try:
                     self.moves = self.plan(spot)
                 except Stop as e:
                     why = e
                     continue
                 self.spot = tuple(spot)
-                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}")
+                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}{'' if self.wrist > 0 else ', 후크에서 손목 뒤집음'}")
                 return self.moves
         raise Stop(f"빼서 놓을 길이 없습니다. {why}")
 
     def begin(self):
         if not hasattr(self, "robot"):
             super().__init__(self.cfg)
+            try:
+                self.robot.prepare_compliance()
+                self.robot.compliant = True
+                self.robot.release_compliance()
+            except Stop:
+                raise
+            except Exception as e:
+                raise Stop(f"순응 제어 해제 실패: {e}") from e
+            if self.remote:
+                self.web = Web()
         if not hasattr(self, "rg"):
             self.connect_gripper()
         return super().begin()
@@ -183,7 +301,7 @@ class Take(Return):
             if hasattr(self, "rg"):
                 self.rg.client.close()
         finally:
-            if hasattr(self, "robot"):
+            if hasattr(self, "K"):               # 연결하다 실패했으면 이미 닫혔다
                 super().close()
 
     def ask(self, text, note):
@@ -198,6 +316,29 @@ class Take(Return):
                 if not line:
                     raise Stop("터미널 입력이 끊겼습니다.")
                 return line.strip().lower()
+
+    def watch(self, start, left, limit, note):
+        if hasattr(self, "check_stop") or not sys.stdin.isatty():    # gt_task는 Guard가 취소를 살핀다
+            return super().watch(start, left, limit, note)
+
+        def check_quit():
+            while select.select([sys.stdin], [], [], 0)[0]:
+                line = sys.stdin.readline()
+                if not line:
+                    return
+                if line.strip().lower() in ("q", "ㅂ"):
+                    raise Stop("터미널에서 정지를 요청했습니다.")
+
+        def remaining():
+            check_quit()
+            return left()
+
+        try:
+            super().watch(start, remaining, limit, note)
+        except Blocked:
+            check_quit()       # 재개 질문에서 입력을 비우기 전에 확인한다
+            raise
+        check_quit()           # 마지막 busy()를 기다리는 동안 들어온 입력
 
     def ready_for(self, name, q):
         if self.ask(f"  Enter = {name}, q = 여기서 멈춤: ", name) != "":
@@ -217,10 +358,83 @@ class Take(Return):
                 raise Stop(f"공구를 놓쳤거나 폭이 달라졌습니다(처음 {self.held:.1f}, 지금 {width:.1f}mm).")
 
     def open_hand(self):
-        width, got = self.fingers(self.wide)
-        if got or not abs(width - self.wide) < SLIP:
-            raise Stop(f"손가락이 {self.wide:.0f}mm로 벌어지지 않았습니다(지금 {width:.1f}mm).")
+        target = self.wide if self.held is None else self.release
+        width, got = self.fingers(target)
+        if got or not (0 <= width <= grip.MAX_WIDTH and abs(width - target) < SLIP):
+            raise Stop(f"손가락이 {target:.0f}mm로 벌어지지 않았습니다(지금 {width:.1f}mm).")
         self.held = None
+
+    def end_pull(self):
+        """취소된 뒤에도 화면이나 취소 여부를 다시 묻지 않고 정지 확인과 해제를 마친다."""
+        try:
+            end = time.monotonic() + STOP_WAIT
+            while self.robot.busy():
+                if time.monotonic() > end:
+                    raise Stop("팔이 멈추지 않았습니다.")
+                time.sleep(0.05)
+            self.robot.release_compliance()
+        except BaseException as e:
+            self.robot.stop()
+            log.fatal(f"순응 제어 해제를 확인하지 못했습니다. 펜던트를 확인하세요. {e}")
+            raise Stop("순응 제어 해제 실패") from e
+
+    def soft_pull(self, lift, out):
+        robot = self.robot
+
+        def check(a, b, force=None):
+            if force is None:
+                force = robot.push()
+            if not (np.linalg.norm(force) <= PULL_LIMIT and np.linalg.norm(force - base) <= PULL_LIMIT):
+                raise Stop("빼는 중 큰 힘이 걸렸습니다.")
+            p = np.array(robot.posx()[:3])
+            d = b - a
+            foot = a + d * np.clip((p - a) @ d / max(d @ d, 1e-9), 0, 1)
+            if not np.linalg.norm(p - foot) <= DRIFT:
+                raise Stop("빼는 길에서 너무 벗어났습니다.")
+            self.check_held()
+            return np.linalg.norm(p - b)
+
+        def left():
+            mm = check(a, b)
+            return (0.0 if mm <= ARRIVE else mm), 0.0
+
+        wait = robot.wait
+        attempted = False
+        try:
+            self.state()
+            F = hang.forward(lift.path[0])[-1]
+            goal = mat_to_pose(F, robot.posx())
+            self.show(lift.name)
+            base = robot.push()
+            check(self.pull[0], self.pull[0], base)
+            if robot.busy():
+                raise Stop("팔이 멈추지 않았습니다.")
+            attempted = True
+            robot.compliance(STIFFNESS)
+            robot.wait = 0.5
+            check(self.pull[0], self.pull[0])
+            for i, (a, b) in enumerate(zip(self.pull, self.pull[1:])):
+                goal[:3] = b
+                note = "이동: " + (lift if i == 0 else out).name
+                self.state()
+                self.watch(lambda: robot.start_line(goal.copy(), LINE), left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
+            check(b, b)
+        except BaseException:
+            robot.stop()
+            raise
+        finally:
+            robot.wait = wait
+            if attempted:
+                self.end_pull()
+
+        q, target = robot.posj(), out.path[-1]
+        turn = np.abs(q - target).max()
+        if check(b, b) > ARRIVE or not turn <= CORRECT:
+            raise Stop("빼낸 자리가 너무 멀어 바로잡을 수 없습니다.")
+        if turn > 0.05:
+            path = np.linspace(q, target, 7)
+            self.clear_path(path, [self.held, self.expected], self.others, True, wrist=self.wrist)
+            self.follow(path, "이동: 빼낸 자리 바로잡기")
 
     def run(self):
         """끝까지 갔을 때만 True. 중간에 그만두면 False, 이상이 있으면 벌리지 않고 Stop."""
@@ -241,7 +455,14 @@ class Take(Return):
             if not self.ready_for("손가락 벌리기", HOME):
                 return False
             self.open_hand()
-            for move in moves:
+            steps = iter(moves)
+            for move in steps:
+                if not self.hard and move.name == "위로 들기":
+                    out = next(steps)
+                    if not self.ready_for("위로 들고 막대를 따라 빼기", move.path[0]):
+                        return False
+                    self.soft_pull(move, out)
+                    continue
                 if not self.ready_for(move.name, move.path[0]):
                     return False
                 note = "이동: " + move.name
@@ -270,6 +491,10 @@ class Take(Return):
         return True
 
 
+def no_window():
+    return bool(os.getenv("SSH_CONNECTION")) or not os.getenv("DISPLAY")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="board_take", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=("check", "run"))
@@ -278,10 +503,12 @@ def main():
     hung_option(parser)
     parser.add_argument("--spot", nargs=3, type=float, action="append", metavar=("X", "Y", "YAW"))
     parser.add_argument("--scene", default=scene_dir())
+    parser.add_argument("--hard", action="store_true", help="순응 제어 없이 빼기")
     a = parser.parse_args()
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
-    p = Take(settings.load())
+    p = Take(settings.load(), hard=a.hard)
+    p.remote = no_window()
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a), a.spot or SPOT)
         p.check() if a.what == "check" else p.run()

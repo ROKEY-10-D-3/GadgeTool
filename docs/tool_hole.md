@@ -3,7 +3,7 @@
 바닥에 누운 몽키의 손잡이 끝 구멍이 어디 있고 얼마나 큰지 컬러 사진 한 장으로 잰다. 코드는 `gt_control/tool_hole.py`의 `find_hole()`이다. [걸기](hang.md)의 `board_return`에 연결했다. 실제 로봇으로는 2026-12-29에 한 번 해 봤다.
 
 ```python
-eyes = ToolEyes()                                  # tool_eyes: YOLO 윤곽
+eyes = ToolEyes()                                  # photo_eyes: YOLO 윤곽
 for name, conf, outline in eyes.see(bgr):
     if name == "monkey_wrench":
         hole = find_hole(bgr, outline, K, T, floor)   # T: 로봇에서 본 카메라, floor: 책상 높이(mm)

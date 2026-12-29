@@ -140,7 +140,12 @@ def picture(img, scene, hooks, file):
         m = (px[h["row"], h["cols"][0]] + px[h["row"], h["cols"][1]]) / 2
         color = {"bent": (0, 0, 220), "straight": (0, 160, 0)}.get(h["type"], (255, 0, 200))
         cv2.circle(note, tuple(int(v) for v in m + [0, 8 / MM]), int(18 / MM), color, 3)
-        cv2.putText(note, f"{h['row']}-{h['cols'][0]}", tuple(int(v) for v in m + [20 / MM, -8 / MM]),
+        label = f"{h['row']}:{h['cols'][0]}-{h['cols'][1]}"
+        width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)[0][0]
+        x = m[0] + 20 / MM
+        if x + width >= note.shape[1]:
+            x = m[0] - 20 / MM - width
+        cv2.putText(note, label, (int(x), max(18, int(m[1] - 8 / MM))),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
     pad = 40                                                 # 판 둘레 흰 여백에 구멍 번호를 적는다
     plain, note = (cv2.copyMakeBorder(i, pad, 0, pad, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255)) for i in (img, note))

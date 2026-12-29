@@ -68,3 +68,117 @@ def test_화면이_처리한_음성은_다시_해석하지_않는다(monkeypatch
         node.transcribe = lambda audio: (ListenNode.transcribe(node, audio), turns.pop())[0]
         ListenNode.run(node)
         assert seen == ([] if taken else ['멈춰'])
+
+
+def test_poll이_답을_꺼내는_동안_취소():
+    import time
+    from threading import Event, Thread
+    from unittest.mock import Mock
+
+    from gt_voice.command import Result
+
+    started, resume = Event(), Event()
+
+    def answer():
+        started.set()
+        assert resume.wait(2)
+        return Result(ask='4번 렌치예요. 드릴까요?'), (('job', {}), 20, None)
+
+    future = Mock(result=answer, exception=lambda: None)
+    node = SimpleNamespace(_work=(future, time.monotonic() + 10), _dialog=None, _executor_voice=Mock(),
+                           _notify=Mock(), get_logger=Mock())
+    thread = Thread(target=ListenNode.poll, args=(node,))
+    thread.start()
+    try:
+        assert started.wait(1)
+        ListenNode.forget(node)
+    finally:
+        resume.set()
+        thread.join(3)
+    assert not thread.is_alive() and node._work is node._dialog is None
+    node._notify.assert_not_called()
+
+
+def test_녹음부터_해석까지_취소(monkeypatch):
+    import sys
+    from unittest.mock import Mock
+
+    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAIError=ConnectionError))
+    monkeypatch.setattr('gt_voice.listen_node.rclpy.ok', lambda: True)
+    node = SimpleNamespace(_button=Keys(''), _wake=None, _client=Mock(), _stt_model='',
+                           get_logger=Mock(), _notify=Mock(return_value=False), decide=Mock())
+    node._client.audio.transcriptions.create.return_value.text = '망치 줘'
+    frames = iter([np.zeros_like(LOUD)] + [LOUD] * 10 + [np.zeros_like(LOUD)] * 60)
+
+    def notify(kind, value=None):
+        if kind == 'listening':
+            ListenNode.forget(node)
+        return False
+
+    node._notify.side_effect = notify
+    audio = ListenNode.listen_once(node, lambda: next(frames))
+    assert audio is not None
+    assert ListenNode.transcribe(node, audio) is None
+    text = ListenNode.transcribe(node, audio)
+    assert text == '망치 줘'
+    ListenNode.forget(node)
+    ListenNode.interpret(node, text)
+    assert node._work is None
+
+
+def test_단독_조회_중_다른_화면의_멈춤(monkeypatch):
+    import sys
+    import time
+    from unittest.mock import Mock
+
+    from gt_voice import listen_node as listen
+    from gt_voice.command import Result
+
+    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAI=Mock()))
+    monkeypatch.setattr(listen, 'ToolDB', Mock())
+    monkeypatch.setattr(listen, 'SingleThreadedExecutor', Mock())
+    monkeypatch.setattr(listen.Node, '__init__', lambda *_: None)
+    for name in ('declare_parameter', 'make_wake', 'create_publisher', 'create_subscription', 'get_logger'):
+        monkeypatch.setattr(ListenNode, name, Mock())
+    node = ListenNode()
+    subscriptions = [c.args[2] for c in node.create_subscription.call_args_list if c.args[1] == 'voice_command']
+    assert len(subscriptions) == 1
+    hear, = subscriptions
+    stamp = []
+    node._publisher.publish.side_effect = lambda msg: stamp.append(time.time_ns())
+    node.decide = Mock(return_value=(Result(action='deliver', tool='hammer'), None))
+    for text in ('정지', '취소'):
+        node.take_typed(text)
+        msg = node._publisher.publish.call_args.args[0]
+        node.take_typed('망치 줘')
+        work = node._work
+        hear(msg, {'source_timestamp': stamp[-1]})
+        assert node._work is work
+        hear(msg, {'source_timestamp': time.time_ns()})
+        work[0].result(1)
+        node.poll()
+        assert node._work is node._dialog is None
+        node._publisher.publish.assert_called_once()
+        node._publisher.publish.reset_mock()
+    node.create_subscription.reset_mock()
+    ListenNode(button=Keys(), on_event=Mock())
+    assert all(c.args[1] != 'voice_command' for c in node.create_subscription.call_args_list)
+
+
+def test_단독_인식_중_글을_쳐도_정지와_취소(monkeypatch):
+    import sys
+    from threading import Event
+    from unittest.mock import Mock
+
+    monkeypatch.setitem(sys.modules, 'openai', SimpleNamespace(OpenAIError=ConnectionError))
+    for text in ('정지', '취소'):
+        typed = Event()
+        node = SimpleNamespace(_button=Keys('망치 줘'), _client=Mock(), _stt_model='', get_logger=Mock(),
+                               _notify=Mock(return_value=False), poll=Mock(), take_typed=lambda _: typed.set())
+
+        def recognize(**kwargs):
+            assert typed.wait(1)
+            return SimpleNamespace(text=text)
+
+        node._client.audio.transcriptions.create.side_effect = recognize
+        assert ListenNode.transcribe(node, LOUD) == text

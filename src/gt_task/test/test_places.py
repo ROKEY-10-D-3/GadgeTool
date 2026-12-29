@@ -1,5 +1,6 @@
 """말 해석과 자리 규칙. DB 시험은 GT_TEST_NEO4J(버려도 되는 Neo4j 주소)가 있을 때만 한다."""
 import os
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -8,7 +9,7 @@ from gt_task import places as p
 
 ALIASES = {"망치": {"hammer"}, "해머": {"hammer"}, "렌치": {"wrench"}, "몽키": {"monkey_wrench"}, "몽키렌치": {"monkey_wrench"},
            "커터 칼": {"cutter"}, "칼": {"cutter"}, "톱": {"saw"}}
-BOARD = p.Board()
+BOARD = p.Board(Path(__file__).resolve().parents[2] / "gt_control/test/scene")
 STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
@@ -259,3 +260,61 @@ def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):
         places.ready("hammer")
     for _ in range(2):
         assert places.sync() == before
+
+
+def test_판과_구멍을_넣고_상태를_저장함(places):
+    [[facts], plugs, [[holes]]] = places.graph.run(
+        ("MATCH (k:Rack {name: 'main'}) RETURN k.rows, k.cols, k.pitch, k.lean", {}),
+        ("MATCH (h:Hook {id: $id})-[:PLUGGED_IN]->(o:Hole)-[:OF]->(:Rack) RETURN o.row, o.col, h.reach ORDER BY o.col", {"id": LEFT}),
+        ("MATCH (o:Hole) RETURN count(o)", {}))
+    assert facts == [20, 20, 25.15, 12.0] and [x[:2] for x in plugs] == [[2, 15], [2, 16]] and plugs[0][2] > 40 and holes == 400
+    assert places.saved() is None
+    with pytest.raises(p.PlaceError, match="저장할 것이 없어요"):
+        places.save("사람")
+    places.hung("hammer", [LEFT, RIGHT], "사람")
+    places.save("사람")
+    places.hung("hammer", [], "사람")
+    places.sync()                                                    # 다시 맞춰도 저장한 것은 남는다
+    assert places.saved()["hooks"][LEFT] == {"state": p.FULL, "tools": ["hammer"]}
+    places.hung("wrench", [STRAIGHT], "사람")
+    places.save("사람")
+    kept = places.saved()["hooks"]
+    assert kept[STRAIGHT]["tools"] == ["wrench"] and kept[LEFT] == {"state": p.EMPTY, "tools": []}
+
+
+def test_빈_후크와_걸쳤던_공구를_한번에_고침(rack):
+    rack.empty(LEFT)
+    (query, args), = rack.graph.run.call_args.args
+    assert args == dict(id=LEFT, empty=p.EMPTY, unknown=p.UNKNOWN, full=p.FULL, at=1000)
+    assert "HANGS_ON|LIES_ON|BLOCKS" in query and "HOME" not in query
+    assert "k <> h" in query and "NOT other IN gone" in query and "r.depth = 0" in query
+
+
+def test_없는_후크나_공구는_고치지_않음(rack):
+    with pytest.raises(p.PlaceError):
+        rack.empty("없는 후크")
+    with pytest.raises(p.PlaceError):
+        rack.lies("없는 공구", "책상", "사람")
+    with pytest.raises(p.PlaceError):
+        rack.lost("없는 공구", [])
+    rack.graph.run.assert_not_called()
+
+
+def test_후크_자리를_맞바꿀_때_번호와_노드가_따라감():
+    from gt_task.hook_update import plan
+
+    graph = Mock()
+    graph.run.return_value = [[]]
+    db = p.Places(graph, BOARD)
+    state = {"hooks": [dict(id=i, no=n, tools=[], state=p.EMPTY) for n, i in enumerate(BOARD.order, 1)]}
+    db.state = Mock(return_value=state)
+    rows = [dict(id=src, row=2, cols=BOARD.hooks[dest]["cols"], kind=BOARD.hooks[src]["kind"])
+            for src, dest in [(STRAIGHT, STRAIGHT), (LEFT, RIGHT), (RIGHT, LEFT)]]
+    _, edit = plan(BOARD, state, rows)
+    db.sync(dict(edit, token="test:"))
+    queries = graph.run.call_args.args
+    clear, move = [args for query, args in queries if "SET h.id =" in query]
+    assert clear["clear"] == [LEFT, RIGHT]
+    assert move["moves"] == [{"src": LEFT, "dest": RIGHT}, {"src": RIGHT, "dest": LEFT}]
+    hooks, = [args["rows"] for query, args in queries if "SET h.no = r.no" in query]
+    assert {h["id"]: h["no"] for h in hooks} == {STRAIGHT: 1, LEFT: 3, RIGHT: 2}

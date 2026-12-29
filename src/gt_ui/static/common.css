@@ -14,6 +14,9 @@ button { cursor: pointer; touch-action: manipulation; border: 0; }
 button:disabled { cursor: not-allowed; opacity: .42; }
 :focus-visible { outline: 4px solid var(--ink); outline-offset: 3px; }
 [hidden] { display: none !important; }
+/* 화면을 끌어도 카메라 사진의 잔상이 따라오거나 그림과 버튼이 파랗게 골라지지 않게 한다. 대화 글은 복사할 수 있다 */
+img { -webkit-user-drag: none; }
+img, svg, canvas, button, .view { -webkit-user-select: none; user-select: none; }
 
 .stop {
   background: var(--stop); color: #fff; font-weight: 800; border-radius: 14px;

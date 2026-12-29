@@ -8,7 +8,8 @@ import sys
 import threading
 import time
 import wave
-from concurrent.futures import Future
+from collections import deque
+from concurrent.futures import Future, wait
 
 import rclpy
 from rclpy.node import Node
@@ -18,13 +19,16 @@ from sensor_msgs.msg import CompressedImage, Image
 
 from gt_interfaces.msg import VoiceCommand
 from gt_voice.advice import Advisor
-from gt_voice.agent import Agent, LIMIT, RETRY, STOP
+from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import Result, parse
-from gt_voice.ruler_voice import ANSWER, EARS_ENV, WAKE, beep, mend
+from gt_voice.command import WAKE, Result, parse, stop_action
+from gt_voice.ruler_voice import ANSWER, EARS_ENV, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, Utterance, rms
 from gt_voice.wake import LocalEar, ModelWake, SpeechWake
+
+# 화면의 취소와 poll이 대화를 동시에 바꾸지 않게 한다. 조회 중에는 잡지 않는다.
+_DIALOG = threading.RLock()
 
 # 수업에서 받은 "헬로 로키" 모델. "하이 가제툴"을 듣는 인식기(GT_EARS_ENV)가 없을 때 쓴다.
 DEFAULT_WAKE_MODEL = '~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite'
@@ -38,6 +42,10 @@ def to_wav(audio):
         wav.setframerate(SAMPLE_RATE)
         wav.writeframes(audio.tobytes())
     return buffer.getvalue()
+
+
+def generation(node):
+    return getattr(getattr(node, '_button', node), 'generation', None)
 
 
 class Button:
@@ -78,6 +86,9 @@ class ListenNode(Node):
         self._button = button or Button()
         self._db = ToolDB()  # NEO4J_PASSWORD 환경 변수를 쓴다
         self._work = self._dialog = None
+        if button is None:  # gt_ui에서는 RosLink가 받는다
+            self._mine = deque(maxlen=10)
+            self.create_subscription(VoiceCommand, 'voice_command', self.hear, 10)
         self._camera = Camera()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, '/camera/color/image_raw', lambda msg: self.save(msg, False), qos)
@@ -87,7 +98,19 @@ class ListenNode(Node):
         self._executor_voice.add_node(self)
 
         from openai import OpenAI
-        self._client = OpenAI(timeout=15.0)  # OPENAI_API_KEY 환경 변수를 쓴다
+        self._client = OpenAI(timeout=8.0, max_retries=0)  # OPENAI_API_KEY 환경 변수를 쓴다
+
+    def hear(self, message, info):
+        if message.action not in ('stop', 'cancel'):
+            return
+        # 같은 말이라도 내가 발행한 시간 밖에서 온 것은 다른 화면의 명령이다.
+        stamp = info.get('source_timestamp', 0)
+        for sent in self._mine:
+            action, start, end = sent
+            if action == message.action and start <= stamp <= end:
+                self._mine.remove(sent)
+                return
+        self.forget()
 
     def make_wake(self, engine, paths, threshold):
         if engine not in ('auto', 'speech', 'model', 'button'):
@@ -174,9 +197,11 @@ class ListenNode(Node):
                 self.take_typed(text)
 
     def take_typed(self, text):
+        button = getattr(self, '_button', None)
+        self._request = getattr(button, 'typed_request', generation(self))
         self.get_logger().info(f'글로 입력: "{text}"')
         if self._notify('text', text):
-            self._work = self._dialog = None
+            ListenNode.forget(self)
         else:
             self.interpret(WAKE.sub('', text).strip())
 
@@ -189,9 +214,14 @@ class ListenNode(Node):
             self._wake.reset()
         self.get_logger().info('대기 중: ' + ('Enter 또는 시동어' if self._wake else 'Enter') + ' (글로 쳐도 됩니다)')
         self._notify('waiting', self._wake.phrase if self._wake else None)
+        self._recording = generation(self)
         while not called:
             if not rclpy.ok():
                 return None
+            if self._recording is not generation(self):
+                self._recording = generation(self)
+                if self._wake:
+                    self._wake.reset()
             frame = read()
             typed = self._button.read()
             if typed:
@@ -242,31 +272,78 @@ class ListenNode(Node):
 
     def transcribe(self, audio):
         from openai import OpenAIError
+        request = vars(self).pop('_recording', generation(self))
         self._notify('transcribing')
+        button = getattr(self, '_button', None)
+        future = Future()
+
+        def recognize():
+            try:
+                result = self._client.audio.transcriptions.create(
+                    model=self._stt_model, language='ko', file=('speech.wav', to_wav(audio)))
+                text = result.text.strip()
+                command = WAKE.sub('', text).strip()
+                # 글로 시킨 일의 조회가 오래 걸려도 음성 멈춤은 바로 전한다.
+                if stop_action(command) and hasattr(button, 'stop'):
+                    button.stop(command)
+                    text = None
+                future.set_result(text)
+            except Exception as error:
+                future.set_exception(error)
+
+        threading.Thread(target=recognize, daemon=True).start()
+        typed = False
+        while not wait([future], timeout=0.03).done:
+            if button and (line := button.read()):
+                self.take_typed(line)
+                typed = True
+            if typed:
+                self.poll()
         try:
-            result = self._client.audio.transcriptions.create(
-                model=self._stt_model, language='ko', file=('speech.wav', to_wav(audio)))
+            text = future.result()
         except OpenAIError as error:
             self.get_logger().error(f'텍스트 변환 실패: {error}')
-            self._notify('error', '말을 글로 바꾸지 못했습니다. 인터넷과 API 키를 확인하세요.')
+            if not typed and request is generation(self):
+                self._notify('error', '말을 글로 바꾸지 못했습니다. 인터넷과 API 키를 확인하세요.')
             return None
-        text = result.text.strip()
+        if text is None:
+            return None
         self.get_logger().info(f'인식 결과: "{text}"')
+        command = WAKE.sub('', text).strip()
+        if stop_action(command):
+            text, request = command, generation(self)
+        elif typed or request is not generation(self):
+            return None
+        self._request = request
         self._taken = self._notify('text', text) is True  # "멈춰"를 화면이 처리했는데 다시 해석하면 놓기로 잘못 나갈 수 있다
         if self._taken:
-            self._work = self._dialog = None
+            ListenNode.forget(self)
         return text
+
+    def forget(self):
+        getattr(self, '_button', self).generation = object()
+        with _DIALOG:
+            self._work = self._dialog = None
 
     def interpret(self, text):
         # 느린 조회와 모델 호출 중에도 다음 말을 듣는다. 새 말이 오면 이전 결과는 버린다.
-        dialog = self._dialog
-        self._work = self._dialog = None
-        whole = re.sub(r'[\W_]', '', text)
-        if STOP.search(whole):
-            return
-        deadline = time.monotonic() + LIMIT
-        future = Future()
-        self._work = future, deadline
+        with _DIALOG:
+            request = vars(self).pop('_request', generation(self))
+            if request is not generation(self):
+                return
+            dialog = self._dialog
+            self._work = self._dialog = None
+            action = stop_action(text)
+            if action:
+                if hasattr(self, '_publisher'):
+                    ListenNode.reply(self, Result(action=action), request)
+                return
+            if STOP.search(re.sub(r'[\W_]', '', text)):
+                return
+            deadline = time.monotonic() + LIMIT
+            future = Future()
+            self._work_request = request
+            self._work = future, deadline
 
         def decide():
             try:
@@ -298,7 +375,7 @@ class ListenNode(Node):
             client = self._client.with_options(max_retries=0, timeout=left)
             return self._camera.see(client, names, self._judge_model)
 
-        advisor = Advisor(self._db, see)
+        advisor = Advisor(self._db, see, check_front=getattr(self, 'check_front', False))
         advisor.wait, advisor.until, pending = dialog or (None, 0, None)
         advice = advisor.hear(text)
         if advice:
@@ -311,20 +388,35 @@ class ListenNode(Node):
         return result, (None, 0, agent.pending)
 
     def poll(self):
-        for _ in range(2):
+        for _ in range(3 if hasattr(self, '_mine') else 2):  # 카메라 두 개와 단독 듣기의 명령
             self._executor_voice.spin_once(timeout_sec=0)
-        if not self._work:
+        request = getattr(self, '_work_request', None)
+        work = self._work
+        if not work:
             return
-        future, deadline = self._work
+        future, deadline = work
+        dialog = None
         if time.monotonic() >= deadline:
-            result = Result(ask=RETRY, say='판단 시간 초과')
+            result = Result(ask=NETWORK, say='판단 시간 초과')
         elif not future.done():
             return
         elif future.exception():
             result = Result(ask=RETRY, say='판단 실패')
         else:
-            result, self._dialog = future.result()
-        self._work = None
+            result, dialog = future.result()
+        if work is not self._work or request is not generation(self):
+            return
+        # 화면이 가림을 조회하는 사이에도 취소할 수 있다.
+        taken = result.action == 'deliver' and dialog and self._notify('deliver', result.tool) is True
+        with _DIALOG:
+            if work is not self._work or request is not generation(self):
+                return
+            self._work, self._dialog = None, dialog
+            if taken:
+                return
+            ListenNode.reply(self, result, request)
+
+    def reply(self, result, request):
         if result.say:
             self.get_logger().info(result.say)
         if result.ask or not result.action:
@@ -332,9 +424,22 @@ class ListenNode(Node):
             self.get_logger().info(f'되묻기: {ask}')
             self._notify('ask', ask)
             return
-        if self._publisher.get_subscription_count() == 0:
+        mine = getattr(self, '_mine', None)
+        if self._publisher.get_subscription_count() == int(mine is not None):
             self.get_logger().warning('명령을 받는 노드가 없음')
-        self._publisher.publish(VoiceCommand(action=result.action, tool=result.tool))
+        message = VoiceCommand(action=result.action, tool=result.tool)
+        button = getattr(self, '_button', None)
+        receipts = getattr(button, 'receipts', None)
+        with getattr(button, 'publishing', _DIALOG):
+            before = receipts.reply if receipts else None
+            if request is not generation(self):
+                return
+            start = time.time_ns()
+            self._publisher.publish(message)
+            if mine is not None and result.action in ('stop', 'cancel'):
+                mine.append((result.action, start, time.time_ns()))
+        if receipts:
+            receipts.sent(result.action, result.tool, before)
         self.get_logger().info(f'명령 발행: action={result.action}, tool={result.tool}')
         self._notify('command', (result.action, result.tool))
 

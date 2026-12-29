@@ -16,3 +16,6 @@ __pycache__/
 *.onnx
 *.db3
 *.mcap
+
+# 후크를 고칠 때 남는 이전 파일
+docs/scene/hooks.json.*.bak

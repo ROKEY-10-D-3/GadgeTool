@@ -28,14 +28,14 @@ from rclpy.logging import get_logger
 
 from gt_control import grip, hang, settings
 from gt_control.hang_run import choose, hung_option, read_hung, scene_dir
+from gt_control.photo_eyes import NoEyes, ToolEyes
 from gt_control.posture import follow, problem
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import SPEED
 from gt_control.space import between
 from gt_control.tool_drop import find_drop
-from gt_control.tool_eyes import NoEyes, ToolEyes
-from gt_control.tool_pick import ABOVE, ROI, Pick, look_pose
+from gt_control.tool_pick import ABOVE, ROI, Blocked, Pick, look_pose, same_tool
 from gt_control.tool_shoot import HOME, Web
 
 log = get_logger("board_return")
@@ -85,6 +85,8 @@ class Return(Pick):
                 if self.lean != hang.leans(self.tool, self.hooks)[0]:
                     log.warning(f"기울기를 {self.lean:.0f}도로 낮췄습니다. 더 기울이면 팔이 닿지 않습니다.")
                 return
+            except Blocked:
+                raise
             except Stop as e:
                 why = e
                 if not self.reached:                         # 공구를 못 찾은 것이라 기울기를 바꿔도 같다
@@ -98,12 +100,12 @@ class Return(Pick):
             return ""
         return self.ask(text, note)
 
-    def seek(self, dep, T, q):
+    def find(self, dep, q):
         if self.tool.get("shape") != "drop":
-            return super().seek(dep, T, q)
+            return super().find(dep, q)
         if self.regions is None:                             # 물방울 구멍은 YOLO 윤곽 안에서만 찾는다
             raise Stop(f"{self.kind}는 YOLO가 있어야 찾습니다. yolo-detection 컨테이너가 켜져 있는지 보세요.")
-        return find_drop(self.regions, self.bgr, dep, self.K, T, self.table, self.roi, self.tool)
+        return find_drop(self.regions, self.bgr, dep, self.K, self.camera(q), self.table, self.roi, self.tool)
 
     def yolo(self):
         """지금 사진에서 YOLO가 거는 공구라고 본 윤곽들. 구멍에 거는 공구에만 쓴다. YOLO가 없으면 None"""
@@ -234,8 +236,8 @@ class Return(Pick):
 
     def let_go(self):
         self.held = None
-        width, _ = self.fingers(self.wide)
-        if width < self.wide - 5:
+        width, got = self.fingers(self.wide)
+        if got or width < self.wide - 5:
             raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
         log.info(f"놓았습니다: 폭 {width:.1f}mm")
         if self.ask("  공구가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: ", "걸렸는지 보세요") in QUIT:
@@ -352,15 +354,16 @@ class Return(Pick):
             if answer in QUIT:
                 return False
             if self.path is not None and not answer:
-                spot = self.found.middle
+                before = self.found
                 _, dep, q = self.look("그대로인지 확인하는 중")   # 기다리는 동안 공구를 옮겼을 수 있다
                 try:
                     self.aim(dep, q)
-                    if np.linalg.norm(np.subtract(self.found.middle, spot)) < 5:
+                    if same_tool(before, self.found):
                         return True
                 except Stop:
                     pass
                 log.info("찾은 뒤에 공구가 움직였습니다. 다시 찾습니다.")
+            self.show_roi(self.roi)
             _, dep, q = self.look("공구 찾는 중")
 
     def check(self):
@@ -400,17 +403,19 @@ def main():
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
-    parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=ROI)
+    parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=None)
     parser.add_argument("--web", action="store_true")
     a = parser.parse_args()
     if a.up is not None and not 0 <= a.up <= 15 or not 0.5 <= a.clear <= 10 or not 3 <= a.lowest <= Pick.min_rise:
         parser.error(f"--up은 0~15, --clear는 0.5~10, --lowest는 3~{Pick.min_rise:.0f}입니다")
-    if len(a.roi) != 4 or min(a.roi) < 0 or a.roi[2] < 50 or a.roi[3] < 50 or a.roi[0] + a.roi[2] > 1280 or a.roi[1] + a.roi[3] > 720:
+    roi = a.roi or ROI
+    if len(roi) != 4 or min(roi) < 0 or roi[2] < 50 or roi[3] < 50 or roi[0] + roi[2] > 1280 or roi[1] + roi[3] > 720:
         parser.error("--roi는 1280x720 화면 안의 x,y,너비,높이입니다")
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Return(settings.load())
-    p.roi, p.up, p.clear, p.min_rise = a.roi, a.up, a.clear, a.lowest
+    p.roi, p.widen = roi, a.roi is None
+    p.up, p.clear, p.min_rise = a.up, a.clear, a.lowest
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
         if a.go and (a.what != "run" or "nudge" not in p.tool):
