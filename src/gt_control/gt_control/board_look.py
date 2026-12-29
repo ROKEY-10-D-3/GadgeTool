@@ -24,7 +24,7 @@ def correction(m, width):
     if not m.ok:
         raise Stop(f"걸린 공구를 재지 못했습니다. {m.why}")
     for name, value, limit, unit in (("오른쪽", m.side, 8, "mm"), ("위", m.up, 8, "mm"),
-                                     ("기울기", m.roll, 4, "도"), ("등록한 폭과 차이", m.width - width, 3, "mm")):
+                                     ("기울기", m.roll, 2, "도"), ("등록한 폭과 차이", m.width - width, 3, "mm")):
         if not abs(value) <= limit:
             raise Stop(f"{name} {value:.2f}{unit}, 허용 범위 ±{limit}{unit}를 벗어났습니다.")
     return m.side, m.up
@@ -127,7 +127,7 @@ class Look(Take):
         shots = [(bgr, dep, self.K, self.camera(q)) for bgr, dep, q in self.shots]
         m = measure(shots, self.rack, self.hooks, self.tool)
         values = dict(ok=bool(m.ok), why=m.why, seen=m.seen)
-        for k in ("side", "up", "roll", "width"):
+        for k in ("side", "up", "roll", "width", "front"):
             v = getattr(m, k)
             values[k] = float(v) if v is not None and np.isfinite(v) else None
         with (folder / "hung.json").open("w") as f:

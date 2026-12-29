@@ -39,11 +39,11 @@ MIDDLE = (450, 0, 250)        # 작업 공간 가운데 위의 거는 점(x, y)�
 DROP = 5.0                    # 공구 밑면이 책상에서 이만큼 떠 있을 때 놓는다
 ARM_POST = balls(ARM + [(0, (0, 0, -130), (0, 0, 0), 110)])
 SHIFT_LIMIT = 8.0
-# hang.hand의 공구 x는 좌우, y는 위아래, z는 판 쪽. 1000N/m면 3N 치우쳐도 3mm 처진다.
-STIFFNESS = (1000.0, 1000.0, 3000.0, 200.0, 200.0, 200.0)
+# 좌우와 위아래는 12N / 2000N/m = 6mm까지 밀린다. 멈춘 뒤에는 후크 여유 4mm 안에 들어야 한다.
+STIFFNESS = (2000.0, 2000.0, 3000.0, 200.0, 200.0, 200.0)
 PULL_LIMIT = 12.0            # N. 순응을 켜기 전부터 끈 직후까지
-DRIFT = 10.0                 # 가는 선분에서 벗어나도 되는 거리(mm)
-ARRIVE = 6.0                 # 멈춘 뒤 꼭짓점까지 남아도 되는 거리(mm)
+DRIFT = 6.0                  # 가는 선분에서 벗어나도 되는 거리(mm)
+ARRIVE = 4.0                 # 멈춘 뒤 꼭짓점까지 남아도 되는 거리(mm)
 CORRECT = 3.0                # 바로잡을 때 가장 많이 도는 관절(도)
 STOP_WAIT = 3.0              # 정지 명령 뒤 멈춤을 확인할 시간(초)
 
@@ -133,8 +133,12 @@ class Take(Return):
             raise Stop(f"공구 자리 보정은 좌우, 위아래 각각 {SHIFT_LIMIT:g}mm까지입니다.")
         if abs(shift[0]) > margin:
             raise Stop(f"공구가 옆으로 {shift[0]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다. 잘못 쟀거나 제대로 걸리지 않았습니다.")
+        if tool["way"] == "hole" and abs(shift[1]) > margin:
+            raise Stop(f"공구가 위아래로 {shift[1]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다.")
         self.offset = shift[0] * self.rack.r + shift[1] * self.rack.u
-        self.rise = self.offset + max(-shift[1], 0) * self.rack.u      # 낮게 걸렸어도 후크를 넘는 높이는 낮추지 않는다
+        self.rise = self.offset
+        if tool["way"] == "head" and shift[1] < 0:     # 망치 머리가 후크를 넘는 높이는 낮추지 않는다
+            self.rise = self.offset - shift[1] * self.rack.u
         P, r = hang.hung(tool, self.hooks, self.rack)
         self.hung = [*self.others, (P + self.offset, r)]
         try:
@@ -278,6 +282,14 @@ class Take(Return):
     def begin(self):
         if not hasattr(self, "robot"):
             super().__init__(self.cfg)
+            try:
+                self.robot.prepare_compliance()
+                self.robot.compliant = True
+                self.robot.release_compliance()
+            except Stop:
+                raise
+            except Exception as e:
+                raise Stop(f"순응 제어 해제 실패: {e}") from e
             if self.remote:
                 self.web = Web()
         if not hasattr(self, "rg"):
@@ -386,6 +398,7 @@ class Take(Return):
             mm = check(a, b)
             return (0.0 if mm <= ARRIVE else mm), 0.0
 
+        wait = robot.wait
         attempted = False
         try:
             self.state()
@@ -398,6 +411,7 @@ class Take(Return):
                 raise Stop("팔이 멈추지 않았습니다.")
             attempted = True
             robot.compliance(STIFFNESS)
+            robot.wait = 0.5
             check(self.pull[0], self.pull[0])
             for i, (a, b) in enumerate(zip(self.pull, self.pull[1:])):
                 goal[:3] = b
@@ -409,6 +423,7 @@ class Take(Return):
             robot.stop()
             raise
         finally:
+            robot.wait = wait
             if attempted:
                 self.end_pull()
 
@@ -428,8 +443,6 @@ class Take(Return):
         moves = self.check()
         try:
             back = self.begin()
-            if not self.hard:
-                self.robot.prepare_compliance()
             self.rg.check_ready()
             width = self.rg.width()
             if self.rg.status() & grip.GRIPPED or not 0 <= width <= grip.MAX_WIDTH:

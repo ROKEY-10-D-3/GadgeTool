@@ -22,6 +22,7 @@ class Hung(NamedTuple):
     roll: float
     width: float
     seen: dict
+    front: float             # 예상한 자리에서 판 바깥으로 벗어난 거리(mm)
 
 
 def surface(gray, depth, H, distance, out, thick):
@@ -35,7 +36,7 @@ def surface(gray, depth, H, distance, out, thick):
     u, v = np.rint(p[:2] / p[2]).astype(int)
     z = depth[v, u]
     # 같은 광선 위에서는 카메라부터 판까지의 법선 거리도 깊이에 비례한다
-    height = out + distance * (1 - z / p[2])
+    height = out + distance * (p[2] - z) / p[2]
     if ((z > 0) & (height > 70)).mean() > 0.25:
         raise ValueError("공구 앞이 가려짐")
     good = height[(height > 8) & (height < 65)]
@@ -124,9 +125,10 @@ def measure(shots, rack, hooks, tool):
     from gt_control import hang
 
     seen = dict(views=0, depth=0, measured=0)
+    front = float("nan")
 
     def fail(why):
-        return Hung(False, why, *([float("nan")]*4), seen)
+        return Hung(False, why, *([float("nan")]*4), seen, front)
 
     if len(hooks) != (1 if tool["way"] == "hole" else 2):
         return fail("후크 수가 맞지 않음")
@@ -162,15 +164,21 @@ def measure(shots, rack, hooks, tool):
             seen["measured"] += 1
         except ValueError as e:
             why = str(e)
+    if shifts:
+        front = float(np.median(shifts))
     if why:
         return fail("사진마다 공구가 다르게 보임. " + why if values else why)
     if not values:
         return fail("거는 점과 자루가 한 장에 보이지 않음")
+    if len(shifts) != len(values):
+        return fail("자루 깊이를 재지 못한 사진이 있음")
+    if not abs(front) <= 4:
+        return fail("공구가 앞뒤로 4mm 넘게 벗어남")
     spread = np.ptp(values, axis=0)
     seen.update(zip(("side_range", "up_range", "roll_range", "width_range"), spread.round(2).tolist()))
-    if (spread > [2, 2, 2, 1.5]).any() or (shifts and np.ptp(shifts) > 6):
+    if (spread > [2, 2, 2, 1.5]).any() or np.ptp(shifts) > 6:
         return fail("사진마다 공구 위치나 폭이 다름")
-    return Hung(True, "", *np.median(values, axis=0).tolist(), seen)
+    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front)
 
 
 def scan(folder):

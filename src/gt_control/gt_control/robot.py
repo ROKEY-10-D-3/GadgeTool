@@ -112,6 +112,8 @@ class Ros:
 
 
 class Robot:
+    wait = 3.0
+
     def __init__(self, ros):
         from dsr_msgs2 import srv
         self.node = ros.node
@@ -136,12 +138,12 @@ class Robot:
                 raise Stop(f"{PREFIX + name} 서비스가 없습니다. roboton이 켜져 있는지, ROS_DOMAIN_ID가 70인지 확인하세요.")
             self.clients[name] = (c, typ)
 
-    def call(self, name, timeout=3.0, check=True, **kw):
+    def call(self, name, timeout=None, check=True, **kw):
         c, typ = self.clients[name]
         done = threading.Event()
         fut = c.call_async(typ.Request(**kw))
         fut.add_done_callback(lambda _: done.set())
-        if not done.wait(timeout) or fut.result() is None:
+        if not done.wait(self.wait if timeout is None else timeout) or fut.result() is None:
             raise Stop(f"로봇 응답이 없습니다: {name}")
         if check and not fut.result().success:
             raise Stop(f"로봇이 명령을 거부했습니다: {name}")
@@ -194,12 +196,12 @@ class Robot:
         if self.busy():
             raise Stop("이동 중에는 순응 제어를 켤 수 없습니다.")
         self.compliant = True             # 응답을 못 받아도 해제하기 전까지 관절 이동 금지
-        self.call("force/task_compliance_ctrl", stx=list(stiffness), ref=1, time=0.0)
+        self.call("force/task_compliance_ctrl", timeout=3.0, stx=list(stiffness), ref=1, time=0.0)
 
     def release_compliance(self):
         if self.busy():
             raise Stop("이동 중에는 순응 제어를 끌 수 없습니다.")
-        self.call("force/release_compliance_ctrl")
+        self.call("force/release_compliance_ctrl", timeout=3.0)
         self.compliant = False
 
     def start_joint(self, q, vel):
@@ -209,7 +211,7 @@ class Robot:
                   radius=0.0, mode=0, blend_type=0, sync_type=1)
 
     def start_line(self, pose, vel, turn=20.0):
-        self.call("motion/move_line", pos=[float(v) for v in pose], vel=[float(vel), float(turn)],
+        self.call("motion/move_line", timeout=3.0, pos=[float(v) for v in pose], vel=[float(vel), float(turn)],
                   acc=[float(vel), float(turn)], time=0.0, radius=0.0, ref=0, mode=0, blend_type=0, sync_type=1)
 
     def start_spline(self, path, seconds):

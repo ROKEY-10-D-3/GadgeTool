@@ -9,6 +9,7 @@ from unittest.mock import Mock, call
 import pytest
 from std_msgs.msg import String
 
+from gt_control import hang
 from gt_task import task_state as ts
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
@@ -18,6 +19,7 @@ STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 class FakeReturn(tt.VoiceReturn):
     def __init__(self):
+        self.cfg = dict(table_z=42.639, table_width=1.0)
         self.ros, self.robot = Mock(), Mock()
         self.ros.node.get_node_names.return_value = ["gt_control"]
         self.run, self.close = Mock(return_value=True), Mock()
@@ -56,6 +58,19 @@ def task(monkeypatch):
     task.db, task.fake, task.take = db, move, take
     yield task
     task.close()
+
+
+def test_반납할_때_얇은_렌치만_바닥_여유를_줄임(task, monkeypatch):
+    move = task.fake
+    rack, tools = hang.load(tt.SCENE)
+    monkeypatch.setattr(hang, "load", lambda scene: (rack, tools))
+    move.setup("wrench", [STRAIGHT], tt.SCENE)
+    assert move.clear == 1
+    move.setup("hammer", [RIGHT, LEFT], tt.SCENE)
+    assert move.clear == 3
+    tools["wrench"]["thick"] = 12
+    move.setup("wrench", [STRAIGHT], tt.SCENE)
+    assert move.clear == 3
 
 
 def test_번호를_바꿔도_같은_후크에_걸고_기록(task):

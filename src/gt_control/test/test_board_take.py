@@ -1,6 +1,7 @@
 """실제 걸이판 지도와 가짜 팔, 그리퍼로 빼서 놓는 순서와 멈춤을 확인한다."""
 import os
-from unittest.mock import Mock
+from concurrent.futures import Future
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -151,6 +152,7 @@ class Fake(bt.Take):
     fail = ""
     drift = 0.0
     soft = False
+    wait = Robot.wait
     got, stopped, opening, caught_width, change = False, False, 60.0, 17.0, bt.SLIP
 
     def __init__(self):
@@ -206,18 +208,15 @@ class Fake(bt.Take):
             self.events.append("보정")
         self.start_joint(path[-1], seconds)
 
-    def prepare_compliance(self):
-        self.events.append("준비")
-
     def compliance(self, stiffness):
-        assert stiffness[1] == 1000 and stiffness[2] > stiffness[1]
+        assert stiffness[:3] == (2000, 2000, 3000)
         self.events.append("켜기")
         self.soft = True
         if self.fail == "켜기":
             raise Stop(self.fail)
 
     def release_compliance(self):
-        assert not self.busy()
+        assert self.wait == 3 and not self.busy()
         self.events.append("끄기")
         if self.fail == "끄기":
             raise Stop(self.fail)
@@ -241,6 +240,7 @@ class Fake(bt.Take):
             self.opening -= self.change
 
     def push(self):
+        assert self.wait == (0.5 if self.soft else 3)
         if self.force == "켜기 전" and self.held and not self.soft:
             return np.array([bt.PULL_LIMIT + 1, 0, 0])
         return np.array([0, 0, PUSH_LIMIT - 1.0 if self.commands[-1] == self.force else 0])
@@ -309,11 +309,39 @@ def test_단계마다_묻고_끝까지_가야_성공():
     assert t.widths == [29, 7, 53] and t.held is None and np.allclose(t.q, HOME)
 
 
+def test_처음_연결할_때만_순응을_끄고_실패하면_이동하지_않음(monkeypatch):
+    robot = Mock()
+    monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: setattr(self, "robot", robot))
+    monkeypatch.setattr(bt.Return, "begin", lambda self: None)
+    t = bt.Take(CFG)
+    t.rg = Mock()
+    t.begin()
+    t.begin()
+    assert robot.method_calls == [call.prepare_compliance(), call.release_compliance()]
+
+    future = Future()
+    future.set_exception(RuntimeError("응답 실패"))
+    for reply in (RuntimeError("전송 실패"), future):
+        robot = Robot.__new__(Robot)
+        robot.node, robot.clients, robot.compliant = Mock(), {}, False
+        robot.node.create_client.return_value.call_async.side_effect = [reply]
+        robot.busy = lambda: False
+        robot.call = Mock(wraps=robot.call)
+        t = bt.Take(CFG)
+        t.check, t.connect_gripper = Mock(return_value=[]), Mock()
+        with pytest.raises(Stop, match="해제 실패") as error:
+            t.run()
+        assert isinstance(error.value.__cause__, RuntimeError) and robot.compliant
+        robot.call.assert_called_once_with("force/release_compliance_ctrl", timeout=3.0)
+        t.connect_gripper.assert_not_called()
+
+
 def test_순응으로_빼고_꺼서_바로잡음():
     t = Fake()
+    assert (bt.DRIFT, bt.ARRIVE) == (6, 4)
     t.drift = 3
     assert t.run()
-    assert t.events == ["준비", "켜기", "위로 들기"] + ["막대를 따라 빼기"] * (len(t.pull) - 2) + ["끄기", "보정"]
+    assert t.events == ["켜기", "위로 들기"] + ["막대를 따라 빼기"] * (len(t.pull) - 2) + ["끄기", "보정"]
 
 
 def test_순응_켜기_전에_힘이_크면_정지():
@@ -321,29 +349,33 @@ def test_순응_켜기_전에_힘이_크면_정지():
     t.force = "켜기 전"
     with pytest.raises(Stop, match="큰 힘"):
         t.run()
-    assert t.events == ["준비", "정지"]
+    assert t.events == ["정지"]
 
 
-def test_순응은_공구_좌표이고_관절_이동_금지():
+def test_순응은_공구_좌표이고_관절_이동_금지(monkeypatch):
     from dsr_msgs2 import srv
+    client, event = Mock(), Mock()
+    client.call_async.return_value.result.return_value.status = 0
+    monkeypatch.setattr("gt_control.robot.threading", Mock(Event=lambda: event))
     robot = Robot.__new__(Robot)
-    robot.clients = {"force/task_compliance_ctrl": None}
-    robot.busy = lambda: False
-    calls = []
-    robot.call = lambda name, **kw: calls.append((name, kw))
+    robot.wait = 0.5
+    robot.clients = {"force/task_compliance_ctrl": (client, srv.TaskComplianceCtrl),
+                     "force/release_compliance_ctrl": (client, srv.ReleaseComplianceCtrl),
+                     "motion/move_line": (client, srv.MoveLine), "motion/check_motion": (client, srv.CheckMotion)}
     robot.compliance(bt.STIFFNESS)
-    name, args = calls.pop()
-    req = srv.TaskComplianceCtrl.Request(**args)
-    assert name == "force/task_compliance_ctrl" and req.ref == 1 and tuple(req.stx) == bt.STIFFNESS
+    req = client.call_async.call_args.args[0]
+    assert isinstance(req, srv.TaskComplianceCtrl.Request) and req.ref == 1 and tuple(req.stx) == bt.STIFFNESS
     for move, goal in ((robot.start_joint, HOME), (robot.start_spline, [HOME, HOME])):
         with pytest.raises(Stop, match="관절"):
             move(goal, 1)
+    robot.start_line([0] * 6, 20)
     robot.release_compliance()
-    assert calls == [("force/release_compliance_ctrl", {})] and not robot.compliant
+    assert isinstance(client.call_async.call_args.args[0], srv.ReleaseComplianceCtrl.Request) and not robot.compliant
+    assert event.wait.call_args_list == [call(0.5), call(3), call(3), call(0.5), call(3)]
 
 
 @pytest.mark.parametrize("what, value, why", [
-    ("drift", 11, "벗어났"),
+    ("drift", 7, "벗어났"),
     ("cancel", "이동: 막대를 따라 빼기", "정지 요청"),
     ("fail", "켜기", "켜기"),
     ("fail", "끄기", "해제 실패"),
@@ -356,6 +388,7 @@ def test_순응_중단(what, value, why, monkeypatch):
     with pytest.raises(Stop, match=why):
         t.run()
     assert t.stopped and t.held == 17 and "뒤로 물러나기" not in t.asked
+    assert t.wait == 3
     if value == "끄기":
         assert fatal and t.soft
     else:
@@ -363,6 +396,19 @@ def test_순응_중단(what, value, why, monkeypatch):
         assert t.events.index("정지") < t.events.index("감속") < t.events.index("끄기")
     if value == "켜기":
         assert "위로 들기" not in t.events
+
+
+def test_렌치는_위아래_여유_안에서_빼는_길_전체를_옮김():
+    for sign in (-1, 1):
+        with pytest.raises(Stop, match="후크 여유"):
+            bt.Take(CFG, (0, sign * 7)).setup("wrench_small", [1], SCENE)
+        t = bt.Take(CFG, (0, sign * 2))
+        t.setup("wrench", [1], SCENE)
+        t.check()
+        points = hang.points(t.tool, t.hooks, t.rack)
+        for p, (_, at) in zip(t.pull, reversed(points), strict=True):
+            hand = hang.hand(at, t.tool, t.rack, 0, t.camera_up)[0]
+            assert np.allclose(p, hand[:3, 3] - bt.TCP_LENGTH * t.rack.n + sign * 2 * t.rack.u)
 
 
 def test_걸린_공구_자리_보정():
@@ -498,7 +544,7 @@ def test_더_벌릴_때만_옆_렌치에_걸림():
 def test_ssh로_켜면_영상_창_대신_브라우저로_보여_준다(monkeypatch, remote):
     monkeypatch.setenv("SSH_CONNECTION", "x") if remote else monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.setenv("DISPLAY", ":0")
-    monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: setattr(self, "web", None))
+    monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: self.__dict__.update(web=None, robot=Mock()))
     monkeypatch.setattr(bt.Return, "begin", lambda self: None)
     monkeypatch.setattr(bt, "Web", lambda: "web")
     t = bt.Take(CFG)

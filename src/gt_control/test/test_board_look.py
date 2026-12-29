@@ -45,12 +45,12 @@ def test_두_자리와_빼는_길(name, hooks):
 
 
 def result(**changes):
-    return SimpleNamespace(**(dict(ok=True, why="", side=1., up=-1., roll=2., width=17., seen=dict(measured=2)) | changes))
+    return SimpleNamespace(**(dict(ok=True, why="", side=1., up=-1., roll=2., width=17., front=-3., seen=dict(measured=2)) | changes))
 
 
 def test_보정_한계():
-    assert bl.correction(result(side=-8, up=8, roll=-4, width=19), 16) == (-8, 8)
-    for k, v in dict(side=8.01, up=-8.01, roll=4.01, width=12.99).items():
+    assert bl.correction(result(side=-8, up=8, roll=-2, width=19), 16) == (-8, 8)
+    for k, v in dict(side=8.01, up=-8.01, roll=2.01, width=12.99).items():
         with pytest.raises(Stop, match="허용"):
             bl.correction(result(**{k: v}), 16)
 
@@ -99,7 +99,8 @@ def test_찍고_홈에서_재고_보정한_자리로_빼기(camera, tmp_path):
     assert np.allclose(at, top + p.rack.r - p.rack.u)
     folder, = tmp_path.glob("look_*")
     assert len(json.loads((folder / "views.json").read_text())["views"]) == 2
-    assert json.loads((folder / "hung.json").read_text())["width"] == 17
+    values = json.loads((folder / "hung.json").read_text())
+    assert values["width"] == 17 and values["front"] == -3
     assert cv2.imread(str(folder / "01.png")).shape == (720, 1280, 3)
     assert (cv2.imread(str(folder / "02_depth.png"), -1) == 340).all()
 
