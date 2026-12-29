@@ -114,6 +114,8 @@ class Take(Return):
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
+        if "error" in tool:                                    # 걸 때 기울여야 들어간 공구는 똑바로 빼면 후크에 낀다
+            raise Stop(f"{name}: 기울여서 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
         self.tool = {**tool, "deep": min(PAD, tool["thick"] / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)

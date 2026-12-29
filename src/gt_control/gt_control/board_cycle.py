@@ -152,10 +152,10 @@ class PutBack(WatchGrip, Return):
         super().hang_up()
         self.place = "걸림 미확인"
 
-    def follow(self, path, note):
+    def follow(self, path, note, *speed):
         if self.held is None:         # 놓고 빠지는 길
             self.place = "걸림 미확인"
-        super().follow(path, note)
+        super().follow(path, note, *speed)
 
     def close(self):
         with ExitStack() as stack:

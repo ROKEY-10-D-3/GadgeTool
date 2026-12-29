@@ -118,6 +118,9 @@ def fit(tool, hooks):
     if tool["way"] == "hole":
         tall = max(b - a for a, b in (through(tool, [hooks[0][2]], d) for d in depths(tool, hooks)))
         margin = (tool["hole"] - tall) / 2
+        if "error" in tool and hooks[0][2] == "bent":            # 후크 앞에서 사람이 맞추는 공구. 기울여 끼울 때의 여유로 본다
+            margin = lean_room(tool, LEANS[0])
+            return Fit(margin >= tool["error"], margin, f"구멍 {tool['hole']:.0f}, {LEANS[0]:.0f}도 기울여")
         return Fit(margin >= ERROR, margin, f"구멍 {tool['hole']:.0f}, 지나는 막대 높이 {tall:.0f}")
     half = np.linalg.norm(hooks[0][1] - hooks[1][1]) / 2
     between_rods = half - ROD / 2 - tool["neck"] / 2             # 손잡이가 막대에 닿기까지
@@ -162,8 +165,25 @@ def lean_points(tool, hooks, rack, before=BEFORE[0], lean=0.0):
     return out + [("내려 걸기", o + rack.n * last + rack.u * (ROD - tool["hole"]) / 2, 0.0)]
 
 
+def lean_room(tool, lean):
+    """lean도 기울여 휜 후크에 끼우는 동안 구멍이 막대에서 가장 가까워질 때의 거리"""
+    rack = Rack(np.array([1.0, 0, 0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0]), [])
+    P, room = rod("bent"), np.inf
+    for _, at, deg in lean_points(tool, [("", np.zeros(3), "bent")], rack, BEFORE[0], lean)[:-1]:
+        a = np.radians(deg)
+        Q = P - at[[0, 2]]
+        away = np.maximum(np.abs(Q @ [np.cos(a), np.sin(a)]) - tool["thick"] / 2, 0)
+        near = away < ROD / 2
+        if near.any():
+            high = np.abs(Q[near] @ [-np.sin(a), np.cos(a)]) + np.sqrt((ROD / 2) ** 2 - away[near] ** 2)
+            room = min(room, tool["hole"] / 2 - high.max())
+    return float(room)
+
+
 def leans(tool, hooks):
     """써 볼 기울기. 좋은 것부터"""
+    if "error" in tool and hooks[0][2] == "bent":            # 덜 기울이면 여유가 모자란 공구
+        return tuple(a for a in LEANS if lean_room(tool, a) >= tool["error"])
     return LEANS if tool["way"] == "hole" and hooks[0][2] == "bent" else (0.0,)
 
 
@@ -178,13 +198,17 @@ def corners(P, slack=0.7):
 
 
 def solid(tool):
-    """공구를 덮는 (점들, 반지름). 좌표는 (가로, 위, 판 바깥), 원점은 거는 점. down은 거는 점에서 손잡이 끝까지다."""
+    """공구를 덮는 (점들, 반지름). 좌표는 (가로, 위, 판 바깥), 원점은 거는 점. down은 거는 점에서 반대쪽 끝까지다.
+    foot이 있으면 구멍 반대쪽 끝에 그 폭의 머리가 매달린다(몽키)."""
     r, down = tool["thick"] / 2, tool.get("down", 160.0)
     if tool["way"] == "hole":
         ring = tool["hole"] / 2 + 4
         P = [(ring * np.cos(a), ring * np.sin(a), 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
         P += [(x, -y, 0) for x in (-tool["width"] / 2, tool["width"] / 2) for y in np.arange(ring, down, 8)]
         P += [(ring * np.cos(a), ring * np.sin(a) - down + ring, 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+        if "foot" in tool:
+            wide = tool["foot"] / 2 - r
+            P += [(x, -y, 0) for x in np.linspace(-wide, wide, 5) for y in np.arange(down - 50, down - r + 1, 10)]
     else:
         P = [(x, y, 0) for x in np.linspace(-tool["left"], tool["right"], 9) for y in (r, 30 - r)]
         P += [(0, -y, 0) for y in np.arange(8, down, 8)]
