@@ -335,7 +335,7 @@ def test_상자에_비슷하게_걸친_후보가_둘이면_멈춤(photo, rings, 
         bgr[450:550] = bgr[280:380]                     # 깊이에는 하나만 보인다
     else:
         photo[0][450:550] = photo[0][280:380]
-    with pytest.raises(Stop, match="여러 개"):
+    with pytest.raises(Stop, match="공구가 2개" if color else "여러 개"):
         tp.find(*photo, hole=hole, bgr=bgr if color else None, widen=True, refine=True)
 
 
@@ -487,6 +487,33 @@ def test_렌치가_상자에_걸쳐도_넓혀_찾음(photo, rings):
     assert areas == [tp.ROI, tp.WHOLE]
     distance = photo[2][2, 3] - hole["thick"]
     assert abs(got.hole[0] - (130 - K[0, 2]) * distance / K[0, 0]) < 3
+
+
+def outline_of(mask):
+    return cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0][0][:, 0].astype(float)
+
+
+@pytest.mark.parametrize("by_yolo", [True, False])
+def test_상자에_걸친_렌치를_다른_물건_사이에서_고름(photo, rings, by_yolo):
+    bgr, hole = rings
+    line = outline_of(bgr[:, :, 0] == 80)
+    bgr[500:530, 400:640] = 80                               # 상자 안에 온전히 들어온 다른 물건
+    photo[0][500:530, 400:640] = 480
+    areas = []
+    got = tp.find(*photo, bgr=bgr, hole=hole, regions=[line] if by_yolo else None, widen=True, refine=True, on_roi=areas.append)
+    distance = photo[2][2, 3] - hole["thick"]
+    assert areas == [tp.ROI, tp.WHOLE] and abs(got.hole[0] - (130 - K[0, 2]) * distance / K[0, 0]) < 3
+
+
+def test_YOLO가_고른_것이_맞지_않으면_깊이로_넘어가지_않음(photo, rings, monkeypatch):
+    bgr, hole = rings
+    bgr[500:530, 400:640] = 80
+    monkeypatch.setattr(tp, "find_depth", lambda *a, **kw: pytest.fail("깊이로 다시 찾음"))
+    wrong = np.array([[400, 500], [639, 500], [639, 529], [400, 529]], float)
+    outside = np.array([[20, 100], [60, 100], [60, 300], [20, 300]], float)
+    for line in (wrong, outside):
+        with pytest.raises(tp.Several):
+            tp.find(*photo, bgr=bgr, hole=hole, regions=[line], widen=True, refine=True)
 
 
 @pytest.mark.parametrize("left", [97, 115])
