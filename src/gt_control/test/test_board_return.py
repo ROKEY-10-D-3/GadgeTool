@@ -80,7 +80,6 @@ def test_다시_찾을_때_상자를_그리지_않음():
     p = object.__new__(br.Return)
     p.go = False
     p.path, p.aim, p.ask = [], Mock(), Mock(side_effect=["r", "q"])
-    p.show_roi(tp.WHOLE)
 
     def look(note):
         img = p.paint(np.zeros((720, 1280, 3), np.uint8))

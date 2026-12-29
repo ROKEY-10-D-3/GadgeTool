@@ -91,19 +91,19 @@ def test_사람이_걸린_것을_봤으면_걸림으로_적음(task):
     task.db.lost.assert_not_called()
 
 
-def test_반납할_때_얇은_렌치만_바닥_여유를_줄임(task, monkeypatch):
+def test_반납할_때_얇은_렌치만_낮게_솟은_것도_찾음(task, monkeypatch):
     eyes = Mock(side_effect=[tt.NoEyes("꺼짐"), Mock()])
     monkeypatch.setattr(tt, "ToolEyes", eyes)
     move = task.fake
     rack, tools = hang.load(tt.SCENE)
     monkeypatch.setattr(hang, "load", lambda scene: (rack, tools))
     move.setup("wrench", [STRAIGHT], tt.SCENE)
-    assert move.clear == 1
+    assert (move.clear, move.min_rise) == (0.5, 4)
     move.setup("hammer", [RIGHT, LEFT], tt.SCENE)
-    assert move.clear == 3
+    assert (move.clear, move.min_rise) == (0.5, 8)
     tools["wrench"]["thick"] = 12
     move.setup("wrench", [STRAIGHT], tt.SCENE)
-    assert move.clear == 3
+    assert (move.clear, move.min_rise) == (0.5, 8)
 
 
 def test_반납_후_걸림은_미확인(task):

@@ -38,7 +38,7 @@ from gt_control.ruler_hover import start
 from gt_control.scene_scan import SPEED, Blocked as Obstacle
 from gt_control.space import between
 from gt_control.tool_drop import find_drop
-from gt_control.tool_pick import ABOVE, ROI, Blocked, Pick, look_pose, same_tool
+from gt_control.tool_pick import ABOVE, LOWEST, ROI, Blocked, Pick, look_pose, same_tool
 from gt_control.tool_shoot import HOME, Web
 from gt_vision.grasp import SQUEEZE
 
@@ -186,15 +186,10 @@ class Return(Pick):
         log.info(f"{name}: 좌우로 ±{self.margin:.1f}mm까지 빗나가도 걸립니다.")
 
     def table_grip(self):
-        """등록 치수로 집을 높이를 본다. 얇은 렌치만 바닥 여유를 줄인다."""
-        self.clear, self.min_rise = Return.clear, Return.min_rise
-        width = self.tool["width"]
-        args = self.cfg["table_z"], self.cfg["table_width"], width, max(width - SQUEEZE, 0.0), self.tool["thick"]
-        got = grip_height(*args)
-        if self.hole and got is None:
-            self.clear, self.min_rise = 1.0, 4.0
-            got = grip_height(*args, clear=self.clear)
-        return got
+        """등록 치수로 집을 높이를 본다. 7mm 렌치처럼 얇은 공구는 덜 솟은 것도 공구로 본다."""
+        width, thick = self.tool["width"], self.tool["thick"]
+        self.clear, self.min_rise = Return.clear, 4.0 if self.hole and thick <= LOWEST else Return.min_rise
+        return grip_height(self.cfg["table_z"], self.cfg["table_width"], width, max(width - SQUEEZE, 0.0), thick, clear=self.clear)
 
     def aim(self, dep, q):
         """6번 관절이 덜 도는, 카메라가 아래로 가는 팔 자세부터 찾고, 없으면 위로 가는 것을 찾는다."""
@@ -510,7 +505,6 @@ class Return(Pick):
                 said = "  파란 막대가 잡을 곳, 빨간 화살표가 머리 쪽입니다. Enter = 맞음, r = 다시 찾기, q = 끝내기: "
                 answer = self.ask(said, "잡을 곳을 보세요")
                 if answer == "r":
-                    self.show_roi(self.roi)
                     _, dep, q = self.look("공구 찾는 중")
                     continue
                 if answer:
@@ -564,7 +558,7 @@ def main():
     parser.add_argument("--up", type=float, help=f"계산보다 높게 들어가는 거리(mm). 기본은 망치 {UP:.0f}, 렌치 0")
     parser.add_argument("--tune", action="store_true", help="물방울 구멍 공구를 후크 앞에서 두 번 멈춰 1mm씩 맞춘다. 없으면 전에 맞춘 자리에 바로 끼운다")
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
-    parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
+    parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:g}")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
     parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=None)
     parser.add_argument("--web", action="store_true")
