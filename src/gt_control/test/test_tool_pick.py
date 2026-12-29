@@ -53,10 +53,12 @@ class Sim(tp.Pick, Fake):
     def start_line(self, pose, vel):
         off = np.eye(4)
         off[2, 3] = self.length
-        here = self.posx()
-        steps = [pose_to_mat([*pose[:2], z, *pose[3:]]) @ np.linalg.inv(off) for z in np.linspace(here[2], pose[2], 12)[1:]]
+        here = np.array(self.posx(), float)
+        go = np.subtract(pose[:3], here[:3])                   # 옆으로 옮기는 직선(webcam_tilt.slide)도 나눠 따라간다
+        steps = [pose_to_mat([*(here[:3] + t * go), *pose[3:]]) @ np.linalg.inv(off) for t in np.linspace(0, 1, 12 + int(np.hypot(*go[:2]) // 20))[1:]]
         self.q = posture.follow(self.q, steps)[-1]
-        self.log.append(round(pose[2] - here[2]))
+        if abs(go[2]) > 0.3 or np.hypot(*go[:2]) < 0.3:
+            self.log.append(round(pose[2] - here[2]))
         self.lowest = min(self.lowest, self.tip())
 
     # 그리퍼

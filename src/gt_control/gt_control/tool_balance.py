@@ -254,6 +254,7 @@ class Balance(Tilt):
     named_seen = ()           # 마지막으로 찾을 때 YOLO가 답한 [(윤곽, 이름, {이름: 확신도})]
     said_known = None         # 등록된 무게중심부터 잡는다고 알린 자리(mm). 다시 찾을 때마다 같은 말을 하지 않게
     shape = (720, 1280)
+    watch_path = False        # 가는 길을 지켜보다 멈추는 것(scene_scan)을 끈다. 너무 예민했다. 2026-12-29 사용자 결정: 깨끗한 작업장에서 돌린다
 
     def begin(self):
         self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []

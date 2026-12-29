@@ -278,6 +278,7 @@ class Scan(Shoot):
     space = None
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
+    watch_path = True         # 가는 길을 손목 카메라로 지켜보다 무언가 들어오면 멈춘다. 깨끗한 작업장에서 도는 흐름은 끈다
     last_depth = None
 
     def watch(self, start, left, limit, note):
@@ -346,9 +347,10 @@ class Scan(Shoot):
         here = path[0]
         for goal in corners_of(path):
             turn = np.abs(goal - here).max()
-            if turn > 0.05:
+            if turn > 0.05 and self.watch_path:
                 swept = [body(q, TOOL_BALLS) for q in between(here, goal, 6.0)]
                 self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
+            if turn > 0.05:
                 self.reach(goal, note)
             here = goal
         self.ahead = ()

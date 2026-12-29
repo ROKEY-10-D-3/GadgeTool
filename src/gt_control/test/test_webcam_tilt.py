@@ -284,3 +284,26 @@ def test_학습_자료는_원본과_YOLO_분할_라벨로_남음(tmp_path):
     assert (tmp_path / "images" / f"{stem}.jpg").exists()
     assert (tmp_path / "classes.txt").read_text().split() == ["spanner", "hammer"]
     assert len((tmp_path / "samples.csv").read_text().splitlines()) == 3
+
+
+def test_03_흐름은_가는_길을_지켜보다_멈추지_않음():
+    """2026-12-29 사용자 결정: '손이 지나갈 자리에 무언가 들어온 것 같습니다' 멈춤이 너무 예민해 03 흐름에서는 끈다. 다른 흐름은 그대로다."""
+    from gt_control import scene_scan as ss
+    assert ss.Scan.watch_path and not wt.SideBalance.watch_path and not wt.SideTilt.watch_path
+    f = SideSim(30, 0.04)
+    f.side_eye = FakeSide(f, -10.0)
+    seen = []
+    reach = f.reach
+    f.reach = lambda goal, note: (seen.append(len(f.ahead)), reach(goal, note))
+    f.run(1)
+    assert seen and not any(seen)
+
+
+def test_지도에서_보지_못한_곳은_본_물건만_볼_때_비었다고_봄():
+    from gt_control.space import Space
+    s = Space(TABLE, tp.HOME)
+    q = tp.look_pose()
+    assert s.room(q, seen_only=True)[0] > s.room(q)[0]                     # 처음에는 둘레만 비었다고 알아, 모르는 곳이 많다
+    s.solid[...] = True                                                     # 본 물건으로 가득 차면 seen_only라도 막힌다
+    s.refresh()
+    assert not s.clear([q], seen_only=True)

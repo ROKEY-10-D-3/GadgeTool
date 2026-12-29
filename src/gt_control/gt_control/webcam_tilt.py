@@ -276,6 +276,8 @@ class Side:
     view = None               # 보는 자리의 (관절각, 180도 돌리는 J6 이동량, 공구가 돌아간 각, TCP 자리, 잡았던 자리 위의 관절각,
                               # 바닥 가까이 옮기지 못하는 까닭 또는 ""). fits가 정한다
     away = None               # 보는 자리에 가 있는 동안, 놓치면 돌아올 잡았던 자리 위의 관절각
+    watch_path = False        # 가는 길을 지켜보다 멈추는 것(scene_scan)을 끈다. 그림자나 케이블에도 자주 멈췄다.
+                              # 2026-12-29 사용자 결정: 03 흐름은 깨끗한 작업장에서 돌린다. 본 물건은 지도(space)로 여전히 피한다
 
     def connect_gripper(self):
         super().connect_gripper()
@@ -358,8 +360,8 @@ class Side:
             if high is None or problem(high, self.table):
                 why.append(f"{where[:2]}: 보는 자리 위 {carry_z:.0f}mm로 팔이 닿지 않음")
                 continue
-            if not self.space.clear([high]):                 # 낮은 곳은 책상과 가까워 여유 검사 대신 view_sweep_blocked로 본다
-                why.append(f"{where[:2]}: 손목 카메라로 비어 있음을 보지 못함")
+            if not self.space.clear([high], seen_only=True):  # 낮은 곳은 책상과 가까워 여유 검사 대신 view_sweep_blocked로 본다
+                why.append(f"{where[:2]}: 보는 자리 위에 물건이 있음")
                 continue
             blocked = self.view_sweep_blocked(where, carry_z)
             if blocked and self.checking and "보이지 않음" in blocked:      # check는 run보다 낮은 데서 볼 때가 많다
@@ -373,7 +375,7 @@ class Side:
                 at, above = q + [0, 0, 0, 0, 0, first], high + [0, 0, 0, 0, 0, first]
                 if any(problem(v, self.table) for v in (at, at + [0, 0, 0, 0, 0, second], above)):
                     continue
-                if not self.space.clear(between(top, above)):
+                if not self.space.clear(between(top, above), seen_only=True):
                     why.append(f"{where[:2]}: 빈손으로 오갈 길에 여유가 없음")
                     break
                 return (at, second, first * way, where, top, self.slide_blocked(down, where), above, carry_z), ""
@@ -383,7 +385,8 @@ class Side:
 
     def slide_blocked(self, down, where):
         """잡은 공구를 HOVER만 띄운 채 보는 자리 아래까지 옆으로 옮길 수 있으면 "", 아니면 까닭.
-        팔이 그 직선을 따라갈 수 있는지와, 공구와 손끝이 쓸고 지나갈 띠가 손목 카메라에 다 보이고 LOWEST보다 높은 물건이 없는지 본다."""
+        팔이 그 직선을 따라갈 수 있는지와, 공구와 손끝이 쓸고 지나갈 띠에 손목 카메라로 본 LOWEST보다 높은 물건이 없는지 본다.
+        띠가 손목 카메라에 다 보이지 않아도 된다(깨끗한 작업장, 2026-12-29 사용자 결정)."""
         g = np.array(self.found.grasp.point, float)
         go = np.array(where[:2]) - g
         T, q = forward(down)[-1].copy(), down
@@ -406,10 +409,6 @@ class Side:
             cv2.circle(area, tuple(int(c) for c in np.round((g + s - lo) / CELL)), int(FINGER / CELL), 1, -1)   # 손끝. 손은 그보다 높다
         d = int(AROUND / CELL)
         area = cv2.dilate(area, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1,) * 2))
-        edge = max(cv2.findContours(area, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=len)[:, 0] * CELL + lo
-        px = np.array(self.project(K, np.c_[edge, np.full(len(edge), f.floor)]), float)
-        if (px < 0).any() or (px >= (shape[1], shape[0])).any():
-            return "바닥 가까이 옮길 길이 손목 카메라에 다 보이지 않음"
         at = np.int32(np.round((P[:, :2] - lo) / CELL))
         near = ((at >= 0) & (at < n)).all(1) & (P[:, 2] - f.floor > LOWEST)
         near[near] = area[at[near, 1], at[near, 0]] > 0
@@ -446,8 +445,7 @@ class Side:
         손목 카메라로 본 물건이 없으면 "", 있으면 까닭. 손목 카메라 지도(space)로 본다. 보는 자리는 손목 카메라 사진 한 장에는
         다 들어오지 않는다(2026-12-29 가상 시험). 손이 갈 자리가 비어 있는지는 view_pose가 따로 본다.
         carry_z를 주면 손이 그 높이에서 재는 높이로 내려올 기둥(손끝 둘레 FINGER + AROUND)도 본다. 재는 높이는 책상과 가까워
-        여유 검사(space.clear)를 쓰지 못하므로, 손목 카메라로 본 물건이 없고, 공구 끝과 손이 지나갈 곳의 책상 면보다 40mm 넘게 위는
-        비어 있음을 보았어야 한다."""
+        여유 검사(space.clear)를 쓰지 못하므로 손목 카메라로 본 물건만 본다. 보지 못한 곳은 비었다고 본다(깨끗한 작업장, 2026-12-29 사용자 결정)."""
         f, q = self.found, self.scene[2]
         flat = to_plane(f.outline, self.K, self.camera(q), f.floor + f.top)
         r = np.linalg.norm(flat - f.grasp.point, axis=1).max() + AROUND
@@ -468,11 +466,6 @@ class Side:
         i, ok = self.space.cells(col)
         if self.space.solid[tuple(i[ok].T)].any():
             return "손이 보는 높이로 내려갈 자리에 물건이 있음"
-        seen = np.r_[pts[np.hypot(*(pts[:, :2] - where[:2]).T) <= r - AROUND], col]   # 공구 끝이 실제로 지나갈 곳. 바깥 여유(AROUND)는 물건만 없으면 된다
-        seen = seen[seen[:, 2] > self.table + 40]
-        i, ok = self.space.cells(seen)
-        if not ok.all() or not self.space.free[tuple(i.T)].all():
-            return "공구가 돌 자리가 손목 카메라에 다 보이지 않음"
         return ""
 
     def on_tool(self, pts, flat):
@@ -513,7 +506,7 @@ class Side:
     def carry(self, goal, text):
         """관절 이동으로 CARRY(도/초)만큼 천천히. 들고 있으면 가는 동안 놓쳤는지도 본다."""
         path = between(self.robot.posj(), goal)
-        if not self.space.clear(path):
+        if not self.space.clear(path, seen_only=True):          # 본 물건만 피한다. 보지 못한 곳은 비었다고 본다
             raise Stop("웹캠 앞 보는 자리로 오가는 길에 여유가 부족해 멈췄습니다. 직접교시로 옮겨 주세요.")
         turn = float(np.abs(np.subtract(goal, self.robot.posj())).max())
 
