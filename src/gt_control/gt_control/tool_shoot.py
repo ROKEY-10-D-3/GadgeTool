@@ -26,9 +26,9 @@ from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CompressedImage
 
 from gt_control import settings
-from gt_control.auto_calib import follow_line, forward, mat_to_pose
-from gt_control.robot import OK_STATES, STATE_NAMES, Robot, Ros, Stop, pose_to_mat, tilt_deg
-from gt_control.ruler_hover import check_depth, start, wait_depth
+from gt_control.auto_calib import Rig, follow_line, forward, mat_to_pose
+from gt_control.robot import Robot, Ros, Stop, pose_to_mat, tilt_deg
+from gt_control.ruler_hover import HAND_HEIGHT, Hover, check_depth, start, wait_depth
 
 warnings.filterwarnings("ignore", message="Gimbal lock")
 log = get_logger("tool_shoot")
@@ -52,8 +52,7 @@ PUSH_LIMIT = 20.0             # 움직이는 중 이 힘(N)이 더 걸리면 멈
 WEB_LOST = 5.0                # 원격에서 브라우저 화면이 이만큼(초) 끊기면 멈춘다
 LOW_TIP = 100.0               # 손끝이 책상에서 이보다 낮아지는 자세는 쓰지 않는다(mm)
 MAX_SHIFT, MAX_JOINT, REACH = 280.0, 60.0, (250.0, 620.0)
-HAND_HEIGHT, HAND_RADIUS = 45.0, 150.0          # 가운데 둘레에 이보다 높은 것이 있으면 손으로 보고 멈춘다
-FLASH, FLASH_SUM, FLASH_BLANK = 2.0, 4.0, 0.5   # 쇠에 비친 빛: 하나의 넓이(cm2), 합친 넓이, 둘레에서 거리가 비어 있는 비율
+HAND_RADIUS = 150.0           # 가운데 둘레 이 거리 안에 HAND_HEIGHT보다 높은 것이 있으면 손으로 보고 멈춘다
 SHOULDER = (120.0, 280.0)     # 카메라에 보이는 로봇 어깨의 반지름과 옆 길이(mm)
 HALF = 164.0                  # 화면에 꼭 들어와야 하는 자리의 절반 길이
 
@@ -157,6 +156,7 @@ class Web:
 
 class Shoot:
     last_depth = None
+    state, fresh, flash = Rig.state, Rig.fresh, Hover.flash
 
     def __init__(self, cfg):
         self.cfg, self.pen, self.old, self.what = cfg, Pen(), None, ""
@@ -182,11 +182,6 @@ class Shoot:
             self.ros.close()
 
     # ---- 확인
-    def state(self):
-        s = self.robot.state()
-        if s not in OK_STATES:
-            raise Stop(f"로봇 상태가 '{STATE_NAMES.get(s, s)}'입니다. 티치펜던트를 확인하세요.")
-
     def load(self, max_tilt, min_tip):
         """지금 팔 상태를 읽고, 움직여도 되는지 본다."""
         self.state()
@@ -210,15 +205,6 @@ class Shoot:
         """카메라 자세 T에서 화면 한가운데에 보이는 책상 위의 점"""
         ray = T[:3, :3] @ np.linalg.inv(self.K) @ [640, 360, 1.0]
         return T[:3, 3] + ray * (self.table - T[2, 3]) / ray[2]
-
-    def fresh(self):
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 3:
-            t, bgr, dep = self.ros.frame()
-            if t > t0 + 0.15 and dep is not None:
-                return bgr, dep
-            time.sleep(0.02)
-        raise Stop("새 카메라 영상이 오지 않습니다.")
 
     def table_ok(self):
         """카메라로 잰 책상 높이가 설정과 맞는지. 캘리브레이션이나 table_z가 틀리면 여기서 걸린다."""
@@ -260,32 +246,6 @@ class Shoot:
                 (" 위" if px[1] < h / 3 else " 아래" if px[1] > h * 2 / 3 else "")
         self.what = f"손이나 물건이 보입니다 (화면 {where}, 카메라 앞 {q[2] / 10:.0f}cm). 치워 주세요. 카메라 선이면 묶어 주세요"
         return True
-
-    def flash(self, dep, pose, target, high):
-        """high의 점마다, 반짝이는 쇠 때문에 떠 보이는 가짜인지. 2026-12-24에 톱날이 책상 위인데 6~10cm 떠 보였다.
-        작고, 화면 가장자리에 닿지 않고, 둘레의 거리가 비어 있을 때만 가짜로 본다. 손은 크고 팔이 가장자리까지 이어진다."""
-        T, fake = pose_to_mat(pose) @ self.X, np.zeros(len(high), bool)
-        d = dep[:int(dep.shape[0] * 0.8)].astype(float)
-        h, w = d.shape
-        v, u = np.mgrid[0:h, 0:w]
-        ray = T[2, 0] * (u - self.K[0, 2]) / self.K[0, 0] + T[2, 1] * (v - self.K[1, 2]) / self.K[1, 1] + T[2, 2]
-        seen = d > 100
-        up = (seen & (T[2, 3] + ray * d > target[2] + HAND_HEIGHT)).astype(np.uint8)
-        _, label, stat, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(up, cv2.MORPH_CLOSE, np.ones((15, 15))))
-        q = (high - T[:3, 3]) @ T[:3, :3]
-        px = np.rint(q[:, :2] / q[:, 2:] * [self.K[0, 0], self.K[1, 1]] + [self.K[0, 2], self.K[1, 2]]).astype(int)
-        of, total = label[px[:, 1].clip(0, h - 1), px[:, 0].clip(0, w - 1)], 0.0
-        for k in np.unique(of[of > 0]):
-            x, y, bw, bh, n = stat[k]
-            area = n * (np.median(q[of == k, 2]) / self.K[0, 0]) ** 2 / 100
-            if area >= FLASH or x < 8 or y < 8 or x + bw > w - 8 or y + bh > h - 8:
-                continue
-            blob = label == k
-            around = (cv2.dilate(blob.astype(np.uint8), np.ones((13, 13))) > 0) & ~blob
-            if (~seen)[around].mean() >= FLASH_BLANK:
-                fake |= of == k
-                total += area
-        return fake if total < FLASH_SUM else np.zeros(len(high), bool)     # 여럿이면 조각난 손일 수 있다
 
     # ---- 화면
     def show(self, note, marks=(), draw=None):

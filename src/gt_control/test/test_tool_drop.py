@@ -9,7 +9,7 @@ from test_scene_scan import BENCH, TABLE, K
 from test_tool_hole import BODY, DROP, SHADE, WALL
 from test_tool_pick import Sim, hammer
 
-from gt_control import board_cycle, board_return, board_take, hang
+from gt_control import board_return, board_take, hang
 from gt_control.auto_calib import forward
 from gt_control.robot import Stop
 from gt_control.tool_pick import look_pose
@@ -196,16 +196,6 @@ def test_기울여_건_공구를_똑바로_빼지_않는다():
     take = board_take.Take(dict(table_z=0.0))
     with pytest.raises(Stop, match="기울여서 빼는 길"):
         take.setup("monkey_wrench", [8], LAYOUT1)
-
-
-def test_board_cycle도_느린_속도로_끼운다(monkeypatch):
-    seen = []
-    monkeypatch.setattr(board_return.Return, "follow", lambda self, path, note, speed=board_return.LINE: seen.append(speed))
-    p = object.__new__(board_cycle.PutBack)
-    p.held = 26.0
-    p.follow([], "이동: 막대를 따라 끼우기", board_return.SLOW)
-    p.follow([], "이동: 뒤로 빠지기")
-    assert seen == [board_return.SLOW, board_return.LINE]
 
 
 def test_옮긴_자리에서_홈으로_가는_길이_막히면_옮기지_않는다(monkeypatch):

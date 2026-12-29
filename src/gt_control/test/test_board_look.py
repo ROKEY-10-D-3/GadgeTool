@@ -76,7 +76,7 @@ def camera(monkeypatch, tmp_path):
     p.setup("hammer", [5, 6], SCENE, [("wrench", [8])])
     monkeypatch.setattr(bl.settings, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(scene_scan, "wait_depth", lambda rig, clock: clock())
-    monkeypatch.setitem(sys.modules, "gt_vision.hung_look", SimpleNamespace(measure=p.measure))
+    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=p.measure))
     return p
 
 

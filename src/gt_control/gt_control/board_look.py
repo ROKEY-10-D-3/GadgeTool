@@ -145,7 +145,7 @@ class Look(Take):
 
     def run(self):
         try:
-            from gt_vision.hung_look import measure
+            from gt_control.hung_look import measure
         except ImportError as e:
             raise Stop(f"걸린 공구를 재는 기능을 불러올 수 없습니다. {e}") from e
         self.folder = None

@@ -1,5 +1,4 @@
 """voice_command 토픽에서 자 고정, 놓기, 멈춤과 취소를 받는다. 마이크는 gt_voice의 listen만 듣는다."""
-import select
 import sys
 import termios
 import threading
@@ -9,7 +8,7 @@ from rclpy.logging import get_logger
 
 from gt_interfaces.msg import VoiceCommand
 from gt_voice.command import parse
-from gt_voice.ruler_voice import beep
+from gt_voice.ruler_voice import beep, typed
 
 log = get_logger("ruler_task")
 SETTLE = 3.0                  # 기다리기 시작하고 이 시간(초) 안에 온 hold는 팔이 움직일 때 한 말일 수 있어 버린다
@@ -68,14 +67,6 @@ class TopicEars:
     def alone(self):
         """음성 노드가 꺼져 있는지"""
         return self.node.count_publishers("voice_command") == 0
-
-
-def typed():
-    """기다리는 중에 터미널에 친 한 줄. 없으면 None"""
-    if select.select([sys.stdin], [], [], 0)[0]:
-        line = sys.stdin.readline()
-        return line.strip() if line else "q"
-    return None
 
 
 def wait_hold(ears, idle):

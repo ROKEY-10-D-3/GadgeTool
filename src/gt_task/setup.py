@@ -20,6 +20,7 @@ setup(
         'console_scripts': [
             'ruler_task = gt_task.ruler_task:cli',
             'tool_task = gt_task.tool_task:cli',
+            'board_cycle = gt_task.board_cycle:cli',
         ],
     },
 )

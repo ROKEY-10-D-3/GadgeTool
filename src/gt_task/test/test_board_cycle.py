@@ -6,9 +6,9 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 
-from gt_control import board_cycle as b, board_return, scene_scan
+from gt_control import board_return, scene_scan
 from gt_control.overview import Overview
-from gt_task import places
+from gt_task import board_cycle as b, places
 
 ROOT = Path(__file__).resolve().parents[3]
 CFG = dict(table_z=42.639, table_width=1., calibration=str(ROOT / "src/gt_bringup/config/T_gripper2camera.npy"))
@@ -274,3 +274,13 @@ def test_원격_화면을_쓰다_중단해도_연결을_닫음():
             assert rig.web.pub is rig.ros.node.create_publisher.return_value
             raise KeyboardInterrupt
     rig.close.assert_called_once_with()
+
+
+def test_느린_속도로_끼운다(monkeypatch):
+    seen = []
+    monkeypatch.setattr(board_return.Return, "follow", lambda self, path, note, speed=board_return.LINE: seen.append(speed))
+    p = object.__new__(b.PutBack)
+    p.held = 26.0
+    p.follow([], "이동: 막대를 따라 끼우기", board_return.SLOW)
+    p.follow([], "이동: 뒤로 빠지기")
+    assert seen == [board_return.SLOW, board_return.LINE]

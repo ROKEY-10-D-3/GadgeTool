@@ -30,7 +30,7 @@ def version(scene):
 
 
 class Board:
-    """사진 판정에는 gt_task나 DB가 필요 없다."""
+    """사진 판정에는 DB가 필요 없다."""
     def __init__(self, scene):
         self.scene, self.version = scene, version(scene)
         self.rack, self.sizes = hang.load(scene)
