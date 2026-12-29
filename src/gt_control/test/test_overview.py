@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from gt_control import overview as ov
+from gt_control import scene_scan
+from gt_control.posture import LIMIT
 from gt_control.robot import Stop
 from gt_control.tool_shoot import HOME, TCP_LENGTH
 
@@ -35,7 +37,7 @@ def test_후크와_아래까지_보여야_출발():
     s = Fake()
     steps = s.check("rack")
     C = s.camera(steps[0][1][-1])
-    assert np.allclose(C[:3, 3] - s.camera(HOME)[:3, 3], [0, 160, 40], atol=0.1)
+    assert np.allclose(steps[0][1][-1], ov.RACK)
     s.K[1, 2] -= 150                    # 뒤집힌 화면 위쪽에서 공구 아래가 잘린다
     with pytest.raises(Stop, match="후크"):
         s.run("rack")
@@ -57,26 +59,24 @@ def test_설치한_맵으로_후크를_확인(tmp_path, monkeypatch):
     Fake().check("rack")
 
 
-def test_한_번만_Enter를_누르고_입력이_끊기면_다음_이동은_안_함(tmp_path, monkeypatch):
+def test_시작할_때_한_번만_묻고_입력이_끊기면_움직이지_않음(tmp_path, monkeypatch):
     monkeypatch.setattr(ov.settings, "DATA_DIR", str(tmp_path))
     s = Fake()
     del s.ask
     r, w = os.pipe()
-    os.write(w, b"\n")                    # 묻기 전에 미리 누른 Enter
-    shown = []
-
-    def show(note):
-        shown.append(note)
-        if len(shown) == 2:                # 물은 뒤 한 번 누르고 입력이 끊긴다
-            assert not s.moves
-            os.write(w, b"\n")
-            os.close(w)
-    s.show = show
+    os.write(w, b"\n")                    # 묻기 전에 미리 누른 Enter는 버린다
+    s.show = lambda note: os.close(w)
     with os.fdopen(r) as stdin:
         monkeypatch.setattr(ov.sys, "stdin", stdin)
         with pytest.raises(Stop, match="입력"):
             s.run()
-    assert s.moves == ["이동: 책상"]
+    assert not s.moves
+
+
+def test_관절_한계를_넘는_자세는_고르지_않음():
+    assert (np.abs(ov.RACK) <= LIMIT - 30).all()
+    old = ("rack", (0, 160, 40), (80, -8))     # 5번 관절이 135.18도라 로봇이 거절했다
+    assert not scene_scan.Planner(Fake().X, [old]).todo
 
 
 @pytest.mark.parametrize("area, names", [("desk", ["책상"]), ("rack", ["걸이판"]), ("all", ["책상", "걸이판"])])
@@ -85,7 +85,7 @@ def test_고른_자리만_찍고_홈으로(area, names, tmp_path, monkeypatch):
     s = Fake()
     folder = Path(s.run(area))
     assert s.moves == ["이동: " + name for name in [*names, "홈포즈"]]
-    assert s.ask.call_count == len(s.moves) and np.allclose(s.q, HOME)
+    assert s.ask.call_count == 1 and np.allclose(s.q, HOME)
     views = json.loads((folder / "views.json").read_text())["views"]
     assert len(views) == len(names)
     if "책상" in names:

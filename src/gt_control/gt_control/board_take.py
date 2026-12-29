@@ -340,11 +340,16 @@ class Take(Return):
             raise
         check_quit()           # 마지막 busy()를 기다리는 동안 들어온 입력
 
+    go, begun = False, False      # go면 처음 한 번만 묻고 이어서 간다. 이동 중 q로 멈추는 것과 검사는 그대로다
+
     def ready_for(self, name, q):
-        if self.ask(f"  Enter = {name}, q = 여기서 멈춤: ", name) != "":
+        if self.go and self.begun:
+            log.info(name)
+        elif self.ask(f"  Enter = {name}, q = 여기서 멈춤: ", name) != "":
             if self.held is not None:
                 log.warning("공구를 쥔 채 멈췄습니다.")
             return False
+        self.begun = True
         if np.abs(self.robot.posj() - q).max() > 0.5:
             raise Stop(f"{name}: 기다리는 동안 팔이 움직였습니다.")
         self.check_held()

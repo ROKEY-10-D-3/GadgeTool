@@ -419,3 +419,25 @@ def test_뒤의_벽이_더_넓어도_걸이판을_고름():
     wall = np.c_[w[:, 0], np.full(20000, -710.0), w[:, 1]]
     found = ss.analyze(np.r_[bench, rack, wall], TABLE)["rack"]
     assert abs(found["lean"] - 12) < 1 and found["low"][0] > 330 and found["high"][0] < 850
+
+
+def test_한두_장만_막히면_계속_가고_잇따라_막히면_멈춤():
+    s = ss.Scan.__new__(ss.Scan)
+    s.last_depth, s.ahead, s.web = None, (1, 1), Mock()
+    s.blind = Mock(return_value=False)
+    s.pen = Mock(write=lambda img, *a: img)
+    s.blocked = lambda dep: dep == "막힘"
+    now, image, count = ss.time.monotonic(), np.zeros((72, 128, 3), np.uint8), iter(range(99))
+
+    def go(deps, same=False):
+        t = now + next(count) * 0.001
+        for dep in deps:
+            t = t if same else now + next(count) * 0.001
+            s.ros = Mock(frame=lambda: (t, image, dep))
+            s.show("이동: 시험")
+    s.last_depth = now
+    go(["막힘", "막힘", "비었음", "막힘", "막힘", "비었음"])
+    go(["막힘"] * 5, same=True)                  # 같은 화면을 여러 번 세지 않는다
+    s.hits = 0
+    with pytest.raises(ss.Blocked):
+        go(["막힘"] * 3)

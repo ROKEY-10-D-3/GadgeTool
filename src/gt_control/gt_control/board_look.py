@@ -168,12 +168,13 @@ def main():
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
     parser.add_argument("--pull", action="store_true", help="잰 뒤 공구를 빼서 책상에 놓기")
+    parser.add_argument("--go", action="store_true", help="처음 한 번만 묻고 이어서 가기")
     parser.add_argument("--spot", nargs=3, type=float, action="append", metavar=("X", "Y", "YAW"))
     a = parser.parse_args()
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Look(settings.load())
-    p.pull = a.pull
+    p.pull, p.go = a.pull, a.go
     p.remote = no_window()
     try:
         p.setup(a.tool, a.hooks, scene_dir(), read_hung(parser, a), a.spot or SPOT)

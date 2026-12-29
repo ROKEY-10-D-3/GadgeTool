@@ -26,6 +26,7 @@ from scipy.spatial.transform import Rotation
 from gt_control import settings
 from gt_control.auto_calib import forward, joints_for
 from gt_control.cloud_view import save_ply
+from gt_control.posture import LIMIT
 from gt_control.robot import Stop
 from gt_control.ruler_hover import check_depth, start, wait_depth
 from gt_control.space import AROUND, CABLE, MARGIN, NEAR, Space, TOOL_BALLS, between, body, inside
@@ -37,8 +38,10 @@ SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤�
 WAY_STEP = 6.0                # 지나갈 자리를 살필 관절각 간격(도)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
+AGAIN = 3                     # 이동 중 새 화면이 이만큼 잇따라 막혔을 때만 멈춘다(약 0.1초). 한 장만 깊이가 비는 헛경보를 거른다
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
 BEHIND = -600.0               # 이보다 뒤(-y)에 있는 넓은 면은 걸이판이 아니라 벽이다
+SPARE = 3.0                   # 관절 한계에서 이만큼 안쪽만 쓴다(도). 한계를 넘으면 로봇이 이동을 거절한다
 GOOD = (300.0, 900.0)         # 지도에 쓰는 깊이의 범위(mm). 멀수록 오차가 커진다
 
 # 찍을 자세: 묶음, 카메라 위치(홈포즈에서 옮기는 양 x, y, z mm), 보는 방향(-y로 기울기, +x로 기울기, 도)
@@ -73,7 +76,7 @@ def solve(C, X, q):
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     q = joints_for(C @ np.linalg.inv(X) @ np.linalg.inv(off), q)
-    if q is None or (np.abs(q - HOME) > MAX_TURN).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
+    if q is None or (np.abs(q - HOME) > MAX_TURN).any() or (np.abs(q) > LIMIT - SPARE).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
         return None
     return q
 
@@ -283,6 +286,8 @@ class Scan(Shoot):
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
     route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
     last_depth = None
+    max_tilt = 45             # 시작할 때 그리퍼가 이보다 기울어 있으면 움직이지 않는다(도)
+    seen_at, hits = None, 0   # 마지막으로 살핀 깊이의 시각과, 잇따라 막힌 장수
 
     def watch(self, start, left, limit, note):
         if not len(self.ahead):
@@ -303,7 +308,10 @@ class Scan(Shoot):
                 raise Stop(self.what)
             if len(self.ahead):
                 self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
-                if dep is not None and self.blocked(dep):
+                if dep is not None and t != self.seen_at:
+                    self.seen_at, self.hits = t, self.hits + 1 if self.blocked(dep) else 0
+                if self.hits >= AGAIN:
+                    self.hits = 0
                     raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
         img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
@@ -422,7 +430,7 @@ class Scan(Shoot):
 
     def begin(self, views=VIEWS):
         """움직이지 않고 첫 장을 찍어 지도를 만든다."""
-        self.load(max_tilt=45, min_tip=100)
+        self.load(max_tilt=self.max_tilt, min_tip=100)
         self.space = Space(self.table, self.q_now)
         self.planner = Planner(self.X, views)
         if self.only:
