@@ -6,6 +6,7 @@
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 단계마다 Enter를 기다린다
   ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
   ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4 --clear 1     받침 없이 책상에 누운 렌치(7mm)
+  ros2 run gt_control board_return check long_nose 8 --hung hammer 5 6     롱노즈는 한쪽 손잡이를 잡고, 벌어진 손잡이 사이를 후크에 얹는다
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다
 
 찾기와 집기는 tool_pick, 거는 길은 hang이 계산한다. 번호는 걸이판을 마주 봤을 때 왼쪽부터 센 후크다.
@@ -44,6 +45,7 @@ SURE = 0.5                    # YOLO 점수가 이보다 높아야 그 공구로
 
 
 class Return(Pick):
+    chosen = *Pick.chosen, "steps", "back", "wide"
     eyes = None               # YOLO. 없으면 구멍 크기만 보고 고른다
     from_head = TALL + GRIP
     up, camera_up, steps, lean, reached = None, True, None, 0.0, False   # up: 사람이 정한 높임값. None이면 공구에 맞춘다
@@ -53,13 +55,15 @@ class Return(Pick):
         self.kind = name.removesuffix("_small")              # YOLO는 크기를 가리지 않고 wrench로 부른다
         self.high = self.up                                  # 머리는 후크 위로 넘기지만, 구멍은 높이면 아래쪽이 후크 끝에 부딪힌다
         if self.high is None:
-            self.high = 0.0 if self.tool["way"] == "hole" else UP
+            self.high = UP if self.tool["way"] == "head" else 0.0
         if self.tool["way"] == "hole":                       # 렌치: 구멍 가운데가 거는 점이다
             self.from_head, self.hole = None, {"size": self.tool["hole"], "grip": self.tool["grip"], "thick": self.tool["thick"]}
         elif self.tool["way"] == "head":                     # 망치: 머리 밑면이 거는 점이다
             self.from_head, self.hole = TALL + GRIP, None
+        elif self.tool["way"] == "fork":                     # 롱노즈: 두 손잡이가 갈라진 곳이 거는 점이다
+            self.from_head, self.hole, self.pliers = None, None, True
         else:
-            raise Stop(f"{name}: 거는 방법({self.tool['way']})을 모릅니다. 망치(head)와 렌치(hole)만 됩니다.")
+            raise Stop(f"{name}: 거는 방법({self.tool['way']})을 모릅니다. 망치(head), 렌치(hole), 롱노즈(fork)만 됩니다.")
         log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
 
     def aim(self, dep, q):
@@ -73,6 +77,8 @@ class Return(Pick):
                 if self.found.hole:
                     x, y, d = self.found.hole
                     log.info(f"구멍: x {x:.0f}, y {y:.0f}, 지름 {d:.1f}mm (등록 {self.hole['size']:.1f}mm)")
+                if self.found.seat:
+                    log.info(f"후크가 지날 손잡이 사이: {self.found.seat.gap:.0f}mm")
                 if self.lean != hang.leans(self.tool, self.hooks)[0]:
                     log.warning(f"기울기를 {self.lean:.0f}도로 낮췄습니다. 더 기울이면 팔이 닿지 않습니다.")
                 return
@@ -105,6 +111,8 @@ class Return(Pick):
         """이 팔 자세로 집은 공구를 걸고 홈포즈까지 돌아올 수 있는지"""
         self.reached = True
         g, table = self.found.grasp, self.table
+        if self.found.seat:
+            return self.fits_fork(above, down)
         way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
         tool = {**self.tool, "width": g.width}
         if self.found.hole:                                  # 렌치: 구멍 가운데
@@ -117,6 +125,11 @@ class Return(Pick):
             return False
         real = dict(held)
         held["grip"] -= self.high                              # 머리가 실제보다 낮다고 보고 그만큼 높이 든다
+        return self.whole(held, real, above, camera_up)
+
+    def whole(self, held, real, above, camera_up):
+        """걸고 홈포즈까지 돌아오는 길을 찾아 둔다. held는 높여 들 공구, real은 실제 공구"""
+        g, table = self.found.grasp, self.table
         steps, how = hang.plan(held, self.hooks, self.rack, table, now=above, flips=(camera_up,), others=self.others, lean=self.lean)
         if steps is None:
             log.info(f"이 자세로는 걸 수 없습니다: {how}")
@@ -132,6 +145,20 @@ class Return(Pick):
         self.steps, self.back, self.wide = steps, back, wide
         log.info(f"걸기: {how}")
         return True
+
+    def fits_fork(self, above, down):
+        """한쪽 손잡이를 이 팔 자세로 집었을 때 벌어진 손잡이 사이를 후크에 얹을 수 있는지"""
+        g = self.found.grasp
+        tool = {**self.tool, "width": g.width, "grip": float(np.linalg.norm(np.subtract(g.point, self.found.seat.point)))}
+        held, camera_up = hang.carry_fork(down, self.found.seat, self.found.floor + tool["thick"] / 2, tool)
+        if camera_up != self.camera_up:
+            return False
+        fit = hang.fit(held, self.hooks)
+        if not fit.ok:
+            raise Stop(f"손잡이 사이가 좁아 후크를 넣을 여유가 모자랍니다({fit.why}mm).")
+        up = {**held, "hold": held["hold"].copy()}
+        up["hold"][1, 3] += self.high                          # --up만큼 높이 들어가서 놓는다
+        return self.whole(up, held, above, camera_up)
 
     def roomy(self, tool, steps, above, flip):
         """계획은 머리가 up만큼 낮다고 보고 세웠다. 실제 공구의 자리로도 걸이판, 후크, 책상에서 떨어져 있는지 본다."""
@@ -168,6 +195,16 @@ class Return(Pick):
         seconds = max(np.linalg.norm(np.diff(hand, axis=0), axis=1).sum() / LINE, np.abs(np.diff(path, axis=0)).sum(0).max() / SPEED) + 1.0
         self.watch(lambda: self.robot.start_spline(path[1:], seconds), self.left(path[-1]), seconds * 2 + 8, note)
 
+    def ask(self, text, note, draw=None):
+        """q나 ㅂ가 섞였으면 멈춤으로 보고, 모르는 글자면 다시 묻는다. 잘못 친 글자를 Enter로 여겨 움직이면 안 된다."""
+        while True:
+            answer = super().ask(text, note, draw)
+            if any(k in answer for k in QUIT):
+                return "q"
+            if answer in ("", "r"):
+                return answer
+            log.info("알아듣지 못한 글자입니다. Enter, r, q만 됩니다.")
+
     def part(self, *names):
         return [s.q for s in self.steps if s.name in names]
 
@@ -197,7 +234,8 @@ class Return(Pick):
         if self.ask("  Enter = 후크 앞으로, q = 여기서 멈춤: ", "후크 앞으로 갈까요") in QUIT:
             raise Stop("공구를 든 채 멈췄습니다. 손으로 받은 뒤 gripopen으로 여세요.")
         self.joint_to(front[-1], "이동: 후크 앞으로")
-        look = ("후크의 꺾인 끝이 구멍 한가운데를 향하는지 보세요." if self.hole else "머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요.")
+        look = ("후크의 꺾인 끝이 구멍 한가운데를 향하는지 보세요." if self.hole else
+                "후크 끝이 두 손잡이 사이 한가운데에 있고, 스프링보다 아래인지 보세요." if self.pliers else "머리 밑면이 두 후크보다 높고, 손잡이가 후크 사이에 있는지 보세요.")
         if self.ask(f"  {look} 맞으면 Enter = 걸기, q = 멈춤: ", "후크 앞") in QUIT:
             raise Stop("걸지 않고 멈췄습니다. 공구를 든 채입니다. 낮으면 --up을 늘리고, 높으면 줄여 다시 하세요.")
         last = front[-1:]
@@ -256,7 +294,8 @@ class Return(Pick):
             return False
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
-        self.back_to(look_pose(), "이동: 볼 자리로")
+        if not self.pliers:                                  # 롱노즈는 낮아서, 올라가면 깊이로 책상과 가리기 어렵다
+            self.back_to(look_pose(), "이동: 볼 자리로")
         _, dep, q = self.look("공구 찾는 중")
         if not self.search(dep, q):
             self.back_to(HOME, "이동: 홈포즈로")
@@ -273,9 +312,10 @@ def main():
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
-    parser.add_argument("--up", type=float, help=f"계산보다 높게 들어가는 거리(mm). 기본은 망치 {UP:.0f}, 렌치 0")
+    parser.add_argument("--up", type=float, help=f"계산보다 높게 들어가는 거리(mm). 기본은 망치 {UP:.0f}, 렌치와 롱노즈 0")
     parser.add_argument("--lowest", type=float, default=Pick.min_rise, help=f"책상에서 이만큼(mm) 솟은 것을 공구로 본다. 기본 {Pick.min_rise:.0f}. 받침 없이 렌치(7mm)를 찾으려면 4")
     parser.add_argument("--clear", type=float, default=Pick.clear, help=f"공구를 놓쳤을 때 손끝과 책상 사이(mm). 기본 {Pick.clear:.0f}")
+    parser.add_argument("--force", type=grip.parse_force, default=Pick.force, help=f"쥐는 힘(N), 3~40. 기본 {Pick.force}. 든 공구가 처지면 올린다")
     parser.add_argument("--scene", default=scene_dir(), type=scene_dir, help="scene.json과 hooks.json이 있는 폴더, 또는 layout1처럼 docs/scene 안의 배치 이름")
     parser.add_argument("--roi", type=lambda s: tuple(int(v) for v in s.split(",")), default=None)
     parser.add_argument("--web", action="store_true")
@@ -287,9 +327,11 @@ def main():
         parser.error("--roi는 1280x720 화면 안의 x,y,너비,높이입니다")
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
+    if hasattr(sys.stdin, "reconfigure"):                    # 한글을 지우다 깨진 글자가 와도 꺼지지 않게 한다
+        sys.stdin.reconfigure(errors="replace")
     p = Return(settings.load())
     p.roi, p.widen = roi, a.roi is None
-    p.up, p.clear, p.min_rise = a.up, a.clear, a.lowest
+    p.up, p.clear, p.min_rise, p.force = a.up, a.clear, a.lowest, a.force
     try:
         p.setup(a.tool, a.hooks, a.scene, read_hung(parser, a))
         if a.web or os.getenv("SSH_CONNECTION"):

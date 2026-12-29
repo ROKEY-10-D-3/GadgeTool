@@ -213,15 +213,15 @@ def choose(name, numbers, scene, hung=()):
     if name not in tools or not all(1 <= n <= len(order) for n in numbers):
         raise Stop(f"공구는 {', '.join(tools)}, 후크는 1~{len(order)}번입니다.")
     hooks = [order[n - 1] for n in sorted(numbers)]
-    if len(hooks) != (1 if tools[name]["way"] == "hole" else 2):
-        raise Stop("구멍에 끼우는 공구는 후크 하나, 머리를 얹는 공구는 두 개를 적으세요.")
+    if len(hooks) != (2 if tools[name]["way"] == "head" else 1):
+        raise Stop("구멍에 끼우거나 손잡이 사이로 거는 공구는 후크 하나, 머리를 얹는 공구는 두 개를 적으세요.")
     fit = hang.fit(tools[name], hooks)
     if not fit.ok:
         raise Stop(f"그 후크에는 걸 수 없습니다({fit.why}).")
     others = []
     for other, values in hung:
         nos = resolve(values)
-        if other not in tools or not all(1 <= n <= len(order) for n in nos) or len(nos) != (1 if tools[other]["way"] == "hole" else 2):
+        if other not in tools or not all(1 <= n <= len(order) for n in nos) or len(nos) != (2 if tools[other]["way"] == "head" else 1):
             raise Stop(f"걸려 있는 공구를 알 수 없습니다: {other} {values}")
         if nos & numbers:
             raise Stop(f"{min(nos & numbers)}번 후크에는 이미 {other}가 걸려 있습니다.")
