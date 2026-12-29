@@ -9,6 +9,11 @@
   --center 22              미리 아는 무게중심(가운데에서 화살표 쪽으로 mm). 계산에는 쓰지 않고, 끝난 뒤 비교만 한다
   --webcam                 webcam_tilt처럼 옆 웹캠으로도 기울기를 본다. 웹캠으로 끝이 바닥에 닿았으면 그곳은 계산에서 빼고,
                            토크와 웹캠(또는 저울 무게)으로 균형이 확인되면 거기서 끝낸다
+  --no-ask                 등록된 공구인지 가리지 않는다(시험용)
+
+처음 잡기 전에 등록된 공구인지 가른다(tool_known). YOLO가 답한 종류와 손목 카메라로 잰 길이, 폭이 맞는 등록 공구가 없으면
+"공구 등록을 진행할까요?"를 묻고, y일 때만 잡는다. 크기가 맞는 등록 공구가 있으면 들어서 무게까지 견준다. 무게도 같으면 끝내고,
+다르면 새로 등록할지 다시 묻는다. 같은 스패너라도 재질과 무게가 다르면 다른 공구로 본다.
 
 한 곳을 잡아 들고 재는 순서는 tool_tilt와 같다. 잴 때마다 무게중심을 '잡은 곳 + 기우는 힘 / 무게'로 어림하고, 아직 잡아 보지 않은 쪽으로
 20~40mm 옮긴다. 무게중심의 양쪽을 다 잡아 보았고 그 근처도 잡아 보았으면 끝낸다.
@@ -38,6 +43,7 @@ from rclpy.logging import get_logger
 from gt_control import grip, settings, torque_log
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
+from gt_control.tool_known import identify, kind_of, ko, load, weight_ok
 from gt_control.tool_pick import WHOLE, Dropped, find, grip_options
 from gt_control.tool_shoot import Web
 from gt_control.tool_tilt import LIFT, LIGHT, MIN_MOMENT, SMALL, STRAY, Point, Tilt
@@ -52,6 +58,7 @@ SLACK = 15.0                  # 정한 자리에서 이만큼(mm) 안의 폭이 
 HOP = 15.0                    # 놓친 곳에서 이만큼(mm)은 떨어져 잡는다
 FAR = 70.0                    # 놓친 곳을 건너뛸 때도 이미 잰 곳에서 이보다(mm) 멀리 가지 않는다
 SHOTS = 3                     # 윤곽을 찾는 횟수. 합쳐서 빠진 곳을 메운다
+YES = ("y", "yes", "ㅛ")
 TRIES = 7                     # 놓친 것까지 합쳐 잡아 보는 횟수의 끝
 LEVEL, AGREE = 3.0, 8.0       # 도. 웹캠 기울기가 LEVEL보다 작으면 수평, 두 번 잰 것이 AGREE보다 다르면 믿지 않는다. webcam_tilt의 TILTED, AGREE와 같다. 임시값
 TOUCH = 3.0                   # 도. 끝이 바닥에 닿는 각보다 이만큼 덜 기울어도 닿은 것으로 본다. 웹캠 오차를 감안한 임시값
@@ -217,10 +224,13 @@ class Balance(Tilt):
     now_doing = ""            # 화면에 보여 주는 지금 하는 일
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
     moved_by = 0.0            # 지금 본 윤곽의 가운데가, 처음 본 윤곽의 가운데에서 화살표 쪽으로 떨어진 거리(mm)
+    named_seen = ()           # 마지막으로 찾을 때 YOLO가 답한 [(윤곽, 이름, {이름: 확신도})]
+    shape = (720, 1280)
 
     def begin(self):
         self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []
         self.calls, self.grounded, self.settled = {}, [], None
+        self.match, self.end_now = None, False               # 등록된 공구인지(tool_known.Match). 무게로 확인하면 지운다
         return super().begin()
 
     def spot(self, f, axis):
@@ -229,10 +239,13 @@ class Balance(Tilt):
 
     def look(self, text):
         shot = super().look(text)
+        self.shape = shot[0].shape
         if self.eyes:                                        # 찍을 때마다 다른 곳이 빠지므로 여러 번 찾아 합친다
-            lines = list(self.outlines)
+            lines, named = list(self.outlines), self.eyes.named()
             for _ in range(SHOTS - 1):
                 lines += self.eyes.outlines(time.time(), self.show)
+                named += self.eyes.named()
+            self.named_seen = named
             masks = [cv2.fillPoly(np.zeros(shot[1].shape, np.uint8), [np.int32(v)], 1) for v in lines]
             self.outlines = [v for _, v in merge(masks, [1.0] * len(masks))]
         return shot
@@ -382,6 +395,9 @@ class Balance(Tilt):
         g = self.found.grasp
         if self.first is None:
             self.first = self.widths(self.found, self.watching)
+            if not self.recognize():
+                self.done = True
+                return False, "등록하지 않기로 해 잡지 않음"
         self.axis, self.middle, self.verdict, at = g.handle_deg, self.found.middle, None, self.offset()
         self.heads.append(g.head)
         self.sizes.append((g.length, self.moved_by))
@@ -409,6 +425,8 @@ class Balance(Tilt):
             self.write_row(self.moments[-1], c, win)
             if hasattr(self, "save_captures"):
                 self.save_captures([f"판단: {self.called(at)}", "성공: 웹캠으로 수평" if win else f"까닭: {c.why}"])
+            if self.match is not None and self.match.state == "known" and c.state != "grounded":
+                self.check_weight(top / 9.80665e-3, c.state == "balanced")
         n = None
         if self.side_eye and self.moments:
             n = climb([(p, self.calls[p.offset]) for p in self.moments], self.fell, self.barred)
@@ -419,16 +437,63 @@ class Balance(Tilt):
             n = decide(self.moments, self.fell, self.barred, self.grounded)
         self.next = n
         self.goal, self.done = n.goal, n.goal is None
+        if self.end_now:
+            self.goal, self.done = None, True
         log.info(f"지금까지 어림한 무게중심: 가운데에서 화살표 쪽으로 {n.center:+.0f}mm, 느껴진 무게 {n.weight / 9.80665e-3:.0f}g. "
                  + ("끝났습니다." if self.done else f"다음에는 {n.goal:+.0f}mm를 잡습니다."))
         ok = v is not None and v.why in ("", SMALL)
         return ok, f"가운데에서 {at:+.0f}mm, 모멘트 {v.moment:+.3f}Nm" if ok else why
+
+    def recognize(self):
+        """처음 잡기 전에 등록된 공구인지 가른다. 등록되지 않았으면 등록을 진행할지 묻는다. 계속하면 True"""
+        if not getattr(self.options, "ask", False):             # parse가 늘 채운다. 시험의 가짜는 묻지 않는다
+            return True
+        items, bad = load()
+        for name, why in bad:
+            log.warning(f"등록된 공구 파일 {name}을 읽지 못해 빼고 봅니다: {why}")
+        score = kind_of(self.found.outline, self.named_seen, self.shape) if self.named_seen else {}
+        self.match = m = identify(score, self.found.grasp.length, float(np.max(self.first[1])), items)
+        log.info(f"공구 판단: {m.why}")
+        if m.state == "known":
+            return True
+        if self.ask("  등록되지 않은 공구입니다. 공구 등록을 진행할까요? (y = 진행, Enter = 끝내기): ", "공구 등록을 진행할까요?") in YES:
+            log.info("공구 등록을 진행합니다. 옮겨 잡으며 무게중심을 찾습니다.")
+            return True
+        log.info("등록하지 않기로 해 공구를 잡지 않고 끝냅니다.")
+        return False
+
+    def check_weight(self, felt, level):
+        """크기가 같은 등록 공구와 무게를 견준다. 같으면 무게중심 찾기를 끝내고, 다르면 새로 등록할지 묻는다. 공구를 내려놓은 뒤에 부른다.
+        felt: 지금까지 가장 무겁게 느낀 무게(g). 기울어 끝이 바닥에 닿으면 덜 느껴지므로, 가벼울 때는 수평(level)일 때만 다르다고 본다.
+        가상 시험에서 무게중심에서 30mm 떨어져 잡았을 때 290g 공구가 256g으로 느껴졌다."""
+        item = self.match.item
+        same = weight_ok(item, felt)
+        if same is False and not level and felt < float(item["weight_g"]):
+            log.info(f"느낀 무게 {felt:.0f}g가 {item['id']}의 등록 무게 {float(item['weight_g']):.0f}g보다 가볍지만, 기울어 끝이 바닥에 닿았을 수 있어 "
+                     "다음 곳에서 다시 견줍니다.")
+            return
+        m, self.match = self.match, None
+        if same is None:
+            log.info(f"{item['id']}에 등록된 무게가 없어 크기로만 같은 공구로 봅니다. 무게중심 찾기를 끝냅니다.")
+            self.end_now = True
+        elif same:
+            log.info(f"등록된 {ko(m.kind)} {item['id']}입니다(느낀 무게 {felt:.0f}g, 등록 {float(item['weight_g']):.0f}g). 무게중심 찾기를 끝냅니다.")
+            self.end_now = True
+        else:
+            log.info(f"모양은 {item['id']}와 같지만 무게가 다릅니다(느낀 무게 {felt:.0f}g, 등록 {float(item['weight_g']):.0f}g).")
+            if self.ask("  다른 공구로 보입니다. 새로 등록할까요? (y = 진행, Enter = 끝내기): ", "새로 등록할까요?") in YES:
+                log.info("공구 등록을 진행합니다. 옮겨 잡으며 무게중심을 찾습니다.")
+            else:
+                log.info("등록하지 않기로 해 끝냅니다.")
+                self.end_now = True
 
     def run(self, _=None):
         begun = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
             super().run(TRIES)
         finally:                                             # 중간에 멈춰도 잰 것은 남긴다
+            if getattr(self, "match", None) is not None and self.match.state == "known" and self.moments:
+                log.info(f"{self.match.item['id']}와 무게로 같은 공구인지 끝내 확인하지 못했습니다.")
             if getattr(self, "moments", None):
                 self.finish(begun)
             elif getattr(self, "lost", None):
@@ -490,6 +555,7 @@ def parse(argv=None):
     grip_options(p)
     p.add_argument("--no-yolo", action="store_true", help="윤곽도 깊이로만 찾는다")
     p.add_argument("--webcam", action="store_true", help="옆 웹캠으로 처진 쪽을 보고 그쪽으로 옮겨 잡는다")
+    p.add_argument("--no-ask", dest="ask", action="store_false", help="등록된 공구인지 가리지 않고 바로 무게중심을 찾는다(시험용)")
     p.add_argument("--note", default="")
     p.add_argument("--web", action="store_true")
     a = p.parse_args(argv)

@@ -1,0 +1,55 @@
+import json
+
+import numpy as np
+import pytest
+
+from gt_control import tool_known as tk
+
+SPANNER = dict(id="wrench_01", kind="wrench", length_mm=206, width_mm=24, weight_g=285)
+BIG = dict(id="wrench_02", kind="wrench", length_mm=250, width_mm=30, weight_g=410)
+
+
+def box(x0, y0, x1, y1):
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+
+
+def test_겹친_윤곽의_이름을_찍은_횟수로_평균냄():
+    named = [(box(100, 100, 300, 140), "wrench", {"wrench": 0.9}),
+             (box(105, 100, 300, 140), "wrench", {"wrench": 0.7, "monkey_wrench": 0.6}),
+             (box(500, 100, 600, 140), "hammer", {"hammer": 0.95})]       # 다른 공구
+    score = tk.kind_of(box(100, 100, 300, 140), named, (720, 1280))
+    assert list(score) == ["wrench", "monkey_wrench"]
+    assert score["wrench"] == pytest.approx(0.8) and score["monkey_wrench"] == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("score, length, width, state, item", [
+    ({"wrench": 0.8}, 208, 23, "known", "wrench_01"),
+    ({"wrench": 0.8}, 230, 24, "new", None),                   # 같은 스패너 종류지만 길이가 다르다
+    ({"wrench": 0.8}, 249, 31, "known", "wrench_02"),
+    ({"monkey_wrench": 0.9}, 206, 24, "new", None),            # 크기는 같아도 종류가 다르다
+    ({"wrench": 0.4}, 206, 24, "unsure", None),                # 확신이 낮다
+    ({}, 206, 24, "unsure", None),                             # YOLO가 못 찾았다
+])
+def test_종류와_크기로_가름(score, length, width, state, item):
+    m = tk.identify(score, length, width, [SPANNER, BIG])
+    assert m.state == state and (m.item or {}).get("id") == item
+
+
+def test_모를_때도_크기가_같은_등록_공구를_알려줌():
+    assert "wrench_01" in tk.identify({}, 206, 24, [SPANNER]).why
+
+
+@pytest.mark.parametrize("felt, same", [(285, True), (305, True), (320, False), (240, False)])
+def test_무게는_10퍼센트_또는_15g까지_같음(felt, same):
+    assert tk.weight_ok(SPANNER, felt) is same
+    assert tk.weight_ok(dict(SPANNER, weight_g=100), 114) is True         # 작으면 15g까지
+    assert tk.weight_ok(dict(SPANNER, weight_g=None), felt) is None
+
+
+def test_등록_파일을_읽고_망가진_것은_따로_알림(tmp_path):
+    (tmp_path / "wrench_01.json").write_text(json.dumps(dict(SPANNER, id=None)))
+    (tmp_path / "bad.json").write_text("{")
+    (tmp_path / "note.txt").write_text("x")
+    items, bad = tk.load(str(tmp_path))
+    assert [i["id"] for i in items] == ["wrench_01"] and [b[0] for b in bad] == ["bad.json"]
+    assert tk.load(str(tmp_path / "없음")) == ([], [])

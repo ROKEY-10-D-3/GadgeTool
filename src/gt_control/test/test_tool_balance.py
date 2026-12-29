@@ -427,3 +427,48 @@ def test_놓친_곳은_건너뛰고_손가락이_못_들어가는_곳_앞에서_
     n = tb.climb(judged((0, 0.03, 285, -6.0)), lost=[10])
     assert n.goal >= 10 + tb.HOP - 1e-6
     assert tb.climb(judged((0, 0.03, 285, -6.0)), walls=[10]).goal is None
+
+
+def asking(f, monkeypatch, items=(), match=None):
+    """등록된 공구인지 묻는 흐름을 켠 가상 작업. match를 주면 크기 판단을 그것으로 바꾼다(크기 판단은 test_tool_known에서 본다)."""
+    f.options.ask, f.asked = True, []
+    monkeypatch.setattr(tb, "load", lambda: (list(items), []))
+    if match is not None:
+        monkeypatch.setattr(tb, "identify", lambda *a: match)
+    ask = f.ask
+    f.ask = lambda text, note, *a: (f.asked.append(note), ask(text, note, *a))[1]
+    return f
+
+
+def test_등록되지_않은_공구는_물어보고_아니라면_잡지_않음(tmp_path, monkeypatch):
+    f = asking(BalanceSim(30, answers=["", "", ""]), monkeypatch)
+    f.run()
+    assert "공구 등록을 진행할까요?" in f.asked and f.spots == [] and not list(tmp_path.glob("*-balance-*"))
+    assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_등록하겠다고_하면_무게중심을_찾음(tmp_path, monkeypatch):
+    f = asking(BalanceSim(30, answers=["", "", "y"] + [""] * 9), monkeypatch)
+    f.run()
+    meta, _ = summary(tmp_path)
+    assert len(f.spots) >= 2 and abs(meta["center_mm"] - 30) < 12
+
+
+ITEM = dict(id="wrench_01", kind="wrench", length_mm=190, width_mm=24)
+
+
+@pytest.mark.parametrize("weight, friction, answer, fewest, most", [
+    (290, np.inf, None, 1, 1),                      # 무게가 같으면 한 번 들고 끝낸다
+    (420, 0.05, "", 2, 2),                          # 처음엔 기울어 가벼워 넘기고, 수평인 곳에서 다르다고 묻는다. 아니라면 끝낸다
+    (420, 0.05, "y", 3, tb.TRIES),                  # 새로 등록하면 이어서 찾는다
+    (290, 0.05, None, 2, tb.TRIES)])                # 기울어 가볍게 느껴져도 다르다고 하지 않고, 다음 곳에서 맞으면 끝낸다
+def test_크기가_같은_등록_공구는_무게로_확인(tmp_path, monkeypatch, weight, friction, answer, fewest, most):
+    item = dict(ITEM, weight_g=weight)
+    known = tb.identify.__globals__["Match"]("known", "wrench", 0.9, item, "크기가 같음")
+    f = asking(BalanceSim(30, friction=friction, answers=["", "", ""] + ([answer] if answer is not None else []) + [""] * 9),   # 둘레, 첫 집기, 두 번째 집기 다음에 묻는다
+               monkeypatch, [item], known)
+    f.run()
+    assert "공구 등록을 진행할까요?" not in f.asked
+    assert ("새로 등록할까요?" in f.asked) == (answer is not None)
+    assert fewest <= len(f.spots) <= most and np.abs(f.q - tp.HOME).max() < 0.1
+    assert f.match is None                          # 무게로 확인을 마쳤다
