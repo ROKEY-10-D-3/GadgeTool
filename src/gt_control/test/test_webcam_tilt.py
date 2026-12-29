@@ -186,10 +186,34 @@ def test_보는_자리에서_들고_돌리고_빈손도_같은_자리에서_돌�
         spin(goal, text, speed)
     f.spin = record
     f.run(1)
-    assert [("180도" in t, held) for t, *_, held in spins] == [(True, True), (False, True), (True, False), (False, False)]
+    turns = [(t.split(":")[1].split("(")[0].strip(), held) for t, *_, held in spins]
+    want = ["웹캠 앞에서 손목 돌리기", "손목 180도 돌리기", "손목 되돌리기", "손목 되돌리기 전 자세로"]
+    assert turns == [(t, True) for t in want] + [(t, False) for t in want]
     assert all(abs(z - f.view[3][2]) < 1 for _, z, *_ in spins)            # 바닥에서 돌리지 않고 모두 보는 자리에서
+    assert abs(f.view[3][2] - f.z - wt.VIEW_LIFT) < 1                       # 보는 자리에서도 잡은 높이 + 40mm만 들어 잰다
+    assert all(speed == wt.FLOOR_SPIN for *_, speed, _ in spins)            # 낮게 들었으니 천천히 돈다
     assert not any("옆모습" in t or "원래 방향" in t for t, *_ in spins)
     assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_바닥_길이_막히면_높이_옮긴_뒤_40mm로_내려와_잼(tmp_path, monkeypatch):
+    """2026-12-29 14:21 실기처럼 바닥 길에 물건이 있으면, 옮기는 높이로 올라가 보는 자리 위로 옮긴 뒤 잡은 높이 + 40mm로 내려와 잰다."""
+    monkeypatch.setattr(SideSim, "slide_blocked", lambda self, down, where: "바닥 가까이 옮길 길에 다른 물건이 있음")
+    f = SideSim(30, 0.04)
+    f.side_eye = FakeSide(f, -10.0)
+    lines, line = [], f.line
+
+    def record(z, text):
+        lines.append((text, round(float(z)), f.held is not None))
+        line(z, text)
+    f.line = record
+    f.run(1)
+    at, carry_z = round(f.view[3][2]), round(f.view[7])
+    held = [(t.split(":")[1].split("(")[0].strip(), z) for t, z, h in lines if h]
+    assert held[0] == ("들기", round(f.z + wt.HOVER))                       # 먼저 3mm만 띄운다
+    assert held[1:4] == [("옮기는 높이로 똑바로 올리기", carry_z), (f"잡은 높이 + {wt.VIEW_LIFT:.0f}mm로 내려가기", at), ("옮기는 높이로 올라가기", carry_z)]
+    assert carry_z - at > 100 and abs(at - f.z - wt.VIEW_LIFT) < 1
+    assert len(f.frames) == 2 and np.abs(f.q - tp.HOME).max() < 0.1
 
 
 def test_바닥에서_돌릴_때는_낮은_물건도_막음():
