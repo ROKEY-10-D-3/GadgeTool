@@ -101,6 +101,6 @@ def test_모르는_공구와_비율(ros):
 
 def test_공구_이름은_공통_표에_있음():
     from gt_bringup.fakes import TOOLS
-    from gt_vision.tools_pub import TOOLS as SEEN
+    from gt_bringup.tools_pub import TOOLS as SEEN
     from gt_voice.tools import NAMES
     assert set(TOOLS) | SEEN <= set(NAMES)

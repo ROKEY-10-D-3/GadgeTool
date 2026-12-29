@@ -5,7 +5,7 @@
   ros2 run gt_control board_return check hammer 2 3     찾아서 걸 때까지의 길을 계산해 보여 준다. 로봇은 움직이지 않는다
   ros2 run gt_control board_return run hammer 2 3       집어서 건다. 처음 한 번 Enter를 기다린다
   ros2 run gt_control board_return check wrench 8 --scene layout1     렌치는 구멍을 후크 하나에 끼운다. 1차 배치(docs/scene/layout1)의 8번, 망치(5+6번) 아래
-  ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4 --clear 1     받침 없이 책상에 누운 렌치(7mm)
+  ros2 run gt_control board_return check wrench 8 --scene layout1 --lowest 4     받침 없이 책상에 누운 렌치(7mm)
   ros2 run gt_control board_return run monkey_wrench 8 --scene layout1 --hung hammer 5 6     몽키(PLAY TOOL)의 물방울 구멍. 전에 맞춘 자리(hooks.json의 nudge)에 묻지 않고 바로 끼운다
   맨 끝에 --tune을 붙이면 후크 앞에서 두 번 멈춰 1mm씩 맞춘다. 다른 후크에 처음 걸 때 쓴다. 맞춘 자리가 없는 물방울 구멍 공구는 늘 이렇게 한다
   이미 걸려 있는 공구는 --hung wrench 1처럼 모두 적는다. --roi, --web은 tool_pick과 같다

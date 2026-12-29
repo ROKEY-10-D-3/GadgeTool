@@ -284,3 +284,12 @@ def test_느린_속도로_끼운다(monkeypatch):
     p.follow([], "이동: 막대를 따라 끼우기", board_return.SLOW)
     p.follow([], "이동: 뒤로 빠지기")
     assert seen == [board_return.SLOW, board_return.LINE]
+
+
+def test_확인_뒤_치수_파일이_바뀌면_멈춤(tmp_path):
+    for name in ("scene.json", "hooks.json", "tools.json"):
+        (tmp_path / name).write_bytes((ROOT / "docs/scene" / name).read_bytes())
+    board = b.Board(tmp_path)
+    (tmp_path / "tools.json").write_text("{}")
+    with pytest.raises(b.Stop):
+        board.verify()

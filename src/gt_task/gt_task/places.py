@@ -218,12 +218,12 @@ class Places:
         ways = [{"tool": t, "id": i, "pair": "+".join(ids), "margin": m, "way": w} for t in NAMES for ids, m, w in b.choices(t) for i in ids]
         # 공구 치수의 원본은 tools.json이고 DB는 복사본이다. 작은 렌치(wrench_small)는 wrench에 small_hole처럼 적는다
         sizes = [{"tool": t, "size": {**b.sizes.get(t, {}), **{f"small_{k}": v for k, v in b.sizes.get(t + "_small", {}).items()}}} for t in NAMES]
+        gone = dict.fromkeys({k for r in sizes for k in r["size"]})             # 치수 항목만 비운다. 사람이 Tool에 넣은 다른 값은 그대로 둔다
         for label, key in (("Tool", "name"), ("Hook", "id"), ("Rack", "name"), ("Place", "name"), ("Hole", "id")):      # 제약은 따로 보내야 한다
             self.graph.run((f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE", {}))
         self.graph.run(
             ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": list(NAMES)}),
-            # 이름만 남기고 새로 적어 파일에서 뺀 치수가 남지 않게 한다. db/tools.cypher에 속성을 더하면 여기에도 적는다
-            ("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t = {name: t.name, kind: t.kind, ko: t.ko} SET t += r.size", {"rows": sizes}),
+            ("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t += $gone SET t += r.size", {"rows": sizes, "gone": gone}),
             ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n, r.first_hole = 0, r += $facts",
              {"scan": b.scan, "n": b.rack.n.tolist(), "facts": b.facts}),
             *rename,

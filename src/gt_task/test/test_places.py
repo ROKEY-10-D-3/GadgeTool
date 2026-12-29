@@ -124,12 +124,12 @@ def test_맞추기를_되풀이해도_번호와_자리가_남음(places):
     assert set(after["homes"]["hammer"]) == {LEFT, RIGHT}
 
 
-def test_파일에서_뺀_치수는_DB에서도_지움(places):
-    places.graph.run(("MATCH (t:Tool {name: 'hammer'}) SET t.ko = '망치', t.old = 1", {}))
+def test_공구에_없는_치수는_지우고_손으로_넣은_값은_남김(places):
+    places.graph.run(("MATCH (t:Tool {name: 'hammer'}) SET t.ko = '망치', t.hole = 1, t.memo = '메모'", {}))
     for _ in range(2):
         places.sync()
         [[[row]]] = places.graph.run(("MATCH (t:Tool {name: 'hammer'}) RETURN properties(t)", {}))
-        assert row == {"name": "hammer", "ko": "망치", **BOARD.sizes["hammer"]}
+        assert row == {"name": "hammer", "ko": "망치", "memo": "메모", **BOARD.sizes["hammer"]}
 
 
 def test_자리를_정하고_걸_준비를_확인함(places):

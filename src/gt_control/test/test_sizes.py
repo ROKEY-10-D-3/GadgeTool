@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gt_control import board_cycle, hang, hook_find
+from gt_control import hang, hook_find
 
 SCENE = Path(__file__).resolve().parents[3] / "docs/scene"
 
@@ -30,11 +30,6 @@ def test_치수가_없으면_이유를_알려_줌(tmp_path):
         shutil.copy(SCENE / name, tmp_path)
     with pytest.raises(FileNotFoundError, match="tools.json"):
         hang.load(tmp_path)
-    shutil.copy(SCENE / "tools.json", tmp_path)
-    board = board_cycle.Board(tmp_path)
-    (tmp_path / "tools.json").write_text("{}")
-    with pytest.raises(board_cycle.Stop):
-        board.verify()
 
 
 @pytest.mark.parametrize("file", [SCENE / "hooks.json", Path(__file__).parent / "scene/hooks.json"])

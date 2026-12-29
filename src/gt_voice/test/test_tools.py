@@ -18,5 +18,5 @@ def test_작업에_쓰는_공구도_이름표에_있음():
 
 
 def test_DB의_공구_속성은_places가_남기는_것뿐():
-    """gt_task.places의 sync는 name, kind, ko만 남기고 치수를 새로 적는다."""
+    """이름은 여기서, 치수는 gt_task.places의 sync가 tools.json에서 넣는다."""
     assert set(re.findall(r'\bt\.(\w+) =', CYPHER)) <= {'name', 'kind', 'ko'}
