@@ -21,11 +21,21 @@ ros2 run gt_control scene_scan run
 
 `Esc`(원격이면 `Ctrl+C`)로 언제든 멈춘다.
 
-일부만 다시 찍어 지난 스캔에 합칠 때는 자세 번호를 고른다. 11~20번이 걸이판, 21~23번이 걸이판의 오른쪽 위다.
+`check`와 `run`에 `--area desk`(책상 1~10번), `--area rack`(걸이판 11~23번), `--area all`(기본)을 붙여 구역을 고른다. `--only`와 함께 쓸 수 없다.
+
+일부만 다시 찍어 지난 스캔에 합칠 때는 자세 번호를 고른다. 21~23번이 걸이판의 오른쪽 위다.
 
 ```bash
 ros2 run gt_control scene_scan run --only 21,22,23 --with ~/gadgetool_data/scene_날짜_시각
 ```
+
+## 책상과 걸이판을 한 장씩 찍기
+
+`ros2 run gt_control overview check`는 첫 화면으로 길을 계산한다. [맵](scene/README.md)의 후크 8자리와 그 아래 200mm가 화면에 다 들어오지 않으면 멈춘다. `check`와 `run` 모두 위와 같이 `--area`로 고른다.
+
+`ros2 run gt_control overview run`은 책상 → 걸이판 → 홈포즈로 갈 때마다 Enter를 기다린다. 그리퍼는 움직이지 않는다. **실기 미확인.**
+
+`Overview.run(area="all")`은 원본 사진, 깊이, `views.json`이 든 폴더를 돌려준다. 걸이판 사진은 `upright(image)`로 바로 세우고, 깊이를 읽을 때는 `original_pixel(x, y, image.shape)`로 원본 좌표를 구한다.
 
 ## 실시간 3D 보기
 

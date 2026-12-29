@@ -364,6 +364,39 @@ def test_같은_면에_떨어져_있는_것은_빼고_가장_큰_덩어리만_�
     assert not keep[:len(person)].any() and keep[len(person):].mean() > 0.98
 
 
+def test_구역을_자세_번호로_고름(monkeypatch):
+    scan = Mock()
+    monkeypatch.setattr(ss, "Scan", Mock(return_value=scan))
+    monkeypatch.setattr(ss.settings, "load", dict)
+    monkeypatch.setattr(ss, "signal", Mock())
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    for what in ("check", "run"):
+        for args, want in [([], ()), (["--area", "all"], ()), (["--area", "desk"], tuple(range(1, 11))),
+                           (["--area", "rack"], tuple(range(11, 24))), (["--only", "2,11"], (2, 11))]:
+            monkeypatch.setattr(ss.sys, "argv", ["scene_scan", what, *args])
+            ss.main()
+            assert scan.only == want
+        monkeypatch.setattr(ss.sys, "argv", ["scene_scan", what, "--area", "all", "--only", "2"])
+        with pytest.raises(SystemExit, match="2"):
+            ss.main()
+
+
+def test_걸이판만_고르면_첫_화면을_저장하지_않음(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.close = Mock()
+    monkeypatch.setattr(ss, "Scan", Mock(return_value=f))
+    monkeypatch.setattr(ss.settings, "load", dict)
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ss, "signal", Mock())
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.setattr(ss.sys, "argv", ["scene_scan", "run", "--area", "rack"])
+    ss.main()
+    with open(f"{f.folder}/views.json") as file:
+        views = json.load(file)["views"]
+    rack = [C for group, C in ss.camera_poses(X) if group == "rack"]
+    assert views and all(any(np.allclose(v["camera"], C, atol=0.05) for C in rack) for v in views)
+
+
 def test_고른_자세만_찍어_지난_스캔에_합침(tmp_path, monkeypatch):
     monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path / "a"))
     first = Fake(WORLD)

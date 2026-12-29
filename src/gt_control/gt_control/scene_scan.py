@@ -55,12 +55,12 @@ VIEWS = [("bench", (0, 0, 0), (0, 0)), ("bench", (0, 0, 60), (0, 0)),
          ("rack", (0, 100, 130), (75, 12)), ("rack", (0, 100, 130), (80, 0)), ("rack", (0, 60, 180), (80, 0))]
 
 
-def camera_poses(X):
+def camera_poses(X, views=VIEWS):
     """[(묶음, 카메라 4x4)]. X는 TCP에서 본 카메라."""
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     home, out = forward(HOME)[-1] @ off @ X, []
-    for group, shift, (side, front) in VIEWS:
+    for group, shift, (side, front) in views:
         C = np.eye(4)
         C[:3, :3] = Rotation.from_euler("xy", [-side, -front], degrees=True).as_matrix() @ home[:3, :3]
         C[:3, 3] = home[:3, 3] + shift
@@ -81,12 +81,13 @@ def solve(C, X, q):
 class Planner:
     """아직 안 찍은 자세 가운데, 지금 지도에서 안전하게 갈 수 있는 가장 가까운 것을 고른다."""
 
-    def __init__(self, X):
+    def __init__(self, X, views=VIEWS):
         self.todo = []
-        for i, (group, C) in enumerate(camera_poses(X), 1):
+        (_, home), *poses = camera_poses(X, [VIEWS[0], *views])
+        for i, (group, C) in enumerate(poses, 1):
             q = None
             for f in np.linspace(0, 1, 6):                   # 홈포즈에서 조금씩 옮겨 가며 푼다
-                q = solve(mix(camera_poses(X)[0][1], C, f), X, HOME if q is None else q)
+                q = solve(mix(home, C, f), X, HOME if q is None else q)
                 if q is None:
                     break
             if q is None:
@@ -277,6 +278,7 @@ class Blocked(Stop):
 class Scan(Shoot):
     """연결, 상태 확인, 이동 감시, 화면은 tool_shoot의 것을 쓴다."""
     space = None
+    area = "all"
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
     route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
@@ -418,11 +420,11 @@ class Scan(Shoot):
             raise Stop("찍는 동안 팔이 움직였습니다.")
         return bgr, np.asarray(dep).astype(np.uint16), q
 
-    def begin(self):
+    def begin(self, views=VIEWS):
         """움직이지 않고 첫 장을 찍어 지도를 만든다."""
         self.load(max_tilt=45, min_tip=100)
         self.space = Space(self.table, self.q_now)
-        self.planner = Planner(self.X)
+        self.planner = Planner(self.X, views)
         if self.only:
             self.planner.todo = [v for v in self.planner.todo if v[0] in self.only]
         self.shots = [self.look("첫 화면 확인")]
@@ -466,6 +468,8 @@ class Scan(Shoot):
             return
         self.folder = os.path.join(settings.DATA_DIR, time.strftime("scene_%m%d_%H%M%S"))
         os.makedirs(self.folder)
+        if self.area == "rack":
+            self.shots.clear()                               # 첫 화면은 길을 확인할 때만 쓴다
         if self.before:                                       # 지난 사진은 결과에만 쓴다. 길이 비었는지는 지금 본 것으로만 판단한다
             with open(f"{self.before}/views.json") as f:
                 self.shots += [(cv2.imread(f"{self.before}/{v['name']}.png"), cv2.imread(f"{self.before}/{v['name']}_depth.png", -1),
@@ -496,6 +500,8 @@ class Scan(Shoot):
             self.travel(between(here, HOME), "이동: 홈포즈로")
         else:
             log.warning("홈포즈까지의 길에 여유가 부족해 이 자리에 멈춰 있습니다. 직접교시로 옮겨 주세요.")
+        if not os.path.isfile(f"{self.folder}/views.json"):
+            raise Stop("고른 자세에서 찍은 사진이 없습니다.")
         log.info("다 찍었습니다. 이제 로봇은 움직이지 않습니다.")
         calc(self.folder)
 
@@ -509,14 +515,20 @@ def main():
         sys.exit(__doc__)
     for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨 터미널이 닫혀도 정지 명령을 보내고 끝나게
         signal.signal(k, signal.default_int_handler)
-    more = argparse.ArgumentParser()
-    more.add_argument("--only", type=lambda t: tuple(int(v) for v in t.split(",")), default=())
+    more = argparse.ArgumentParser(prog="scene_scan", allow_abbrev=False)
+    pick = more.add_mutually_exclusive_group()
+    pick.add_argument("--only", type=lambda t: tuple(int(v) for v in t.split(",")), default=())
+    pick.add_argument("--area", choices=("desk", "rack", "all"))
     more.add_argument("--with", dest="before", type=os.path.expanduser, default="")
-    more = more.parse_known_args(sys.argv[2:])[0]
+    more.add_argument("--web", action="store_true")
+    more = more.parse_args(sys.argv[2:])
+    if more.area in ("desk", "rack"):
+        group = "bench" if more.area == "desk" else "rack"
+        more.only = tuple(i for i, view in enumerate(VIEWS, 1) if view[0] == group)
     if more.before and not os.path.exists(f"{more.before}/views.json"):
         raise Stop(f"지난 스캔이 없습니다: {more.before}")
     s = Scan(settings.load())
-    s.only, s.before = more.only, more.before
+    s.area, s.only, s.before = more.area or "all", more.only, more.before
     try:
         if "--web" in sys.argv or os.getenv("SSH_CONNECTION"):
             s.web = Web()
