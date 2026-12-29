@@ -37,6 +37,16 @@ def test_애매하면_되물음():
     assert p.understand("망치 7번에 걸어놔", ALIASES, {1, 2, 3})[1].startswith("7번 후크는 없어요")
 
 
+def test_몽키_걸기():
+    black, blue = "monkey_wrench", "monkey_wrench_blue"
+    aliases = {"몽키": {black, blue}, "검은몽키": {black}, "파란몽키": {blue}}
+    for text in ("몽키 걸어줘", "몽키 2번에 걸어줘"):
+        kind, ask, nos = p.understand(text, aliases, {2})
+        assert kind == "ask" and not nos and "검은 몽키" in ask and "파란 몽키" in ask
+    assert p.understand("파란 몽키 걸어줘", aliases, {2}) == ("return", blue, [])
+    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("home", black, [2])
+
+
 def test_23번이_진짜_있으면_23번이다():
     assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("home", "hammer", [23])
 

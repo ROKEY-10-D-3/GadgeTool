@@ -7,12 +7,13 @@ import time
 from collections import deque
 from contextvars import ContextVar
 
-from gt_voice.advice import Advisor
-from gt_voice.command import parse, stop_action
+from gt_voice.advice import Advisor, tool_names
+from gt_voice.command import parse, stop_action, with_labels
 from gt_voice.tool_db import ToolDB, ToolDBError
 from rclpy.logging import get_logger
 
-TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
+TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "검은 몽키",
+         "monkey_wrench_blue": "파란 몽키", "pliers": "플라이어",
          "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 READY = ("waiting", "listening", "transcribing", "typed")
 log = get_logger("ui_voice")
@@ -33,10 +34,6 @@ class Keys:
     def __init__(self):
         self.generation, self.publishing = object(), threading.RLock()
         self.inputs, self.muted = queue.Queue(), False
-
-    @staticmethod
-    def is_stop(text):
-        return stop_action(text) == "stop"
 
     def press(self, text="", request=None):
         self.inputs.put((request or self.generation, text))
@@ -240,7 +237,7 @@ class Voice:
             aliases = ToolDB().tool_aliases()
         except ToolDBError:
             aliases = {}
-        return aliases or {label: {name} for name, label in TOOLS.items()}
+        return with_labels(aliases) if aliases else tool_names(TOOLS)
 
     def talk(self):
         """시동어 없이 바로 듣기"""

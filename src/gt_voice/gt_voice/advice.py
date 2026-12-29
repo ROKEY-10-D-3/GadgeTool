@@ -9,7 +9,7 @@ import re
 import time
 from typing import NamedTuple
 
-from gt_voice.command import Result
+from gt_voice.command import ALIASES, Result, distinct_name
 from gt_voice.tool_db import ToolDBError
 
 CUT = '자르기'
@@ -26,7 +26,7 @@ JOBS = {
 }
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
 LABELS = {'cutter': '커터칼', 'scissors': '가위', 'saw': '톱', 'ruler': '자',
-          'hammer': '망치', 'screwdriver': '드라이버', 'monkey_wrench': '몽키렌치',
+          'hammer': '망치', 'screwdriver': '드라이버', 'monkey_wrench': '몽키', 'monkey_wrench_blue': '파란 몽키',
           'wrench': '렌치', 'file': '쇠줄', 'square': '직각자', 'pliers': '플라이어'}
 # "자를 잡아줘"의 "자를"은 쇠자다. 뒤에 "거야, 건데"처럼 하겠다는 말이 와야 자르기로 본다
 CUTTING = re.compile('[자짜]를(?:거(?:야|예요|에요|니까|라|임|다|$)|꺼(?:야|예요|에요|니까|$)|건데|껀데|게(?!시)|께|래|려고|려는|수있)'
@@ -37,6 +37,27 @@ _WITHOUT = re.compile('자(?:는|가|도)?(?:없|안쓰|안대)')
 YES = {'응', '네', '넵', '예', '어', '그래', '맞아', '맞아요', '좋아', '좋아요', '오케이', '줘', '주세요', '그거줘', '가져다줘', '부탁해'}
 RULER_YES = YES | {'있어', '있어요', '대고자를거야', '자있어', '자가있어', '자있어요', '자가있어요'}
 _NO = re.compile('(?:아니|아니야|아니요|아니오|아뇨|틀렸어|자[가는]?없어요?|없어|없어요|안대)+')
+
+
+def tool_names(labels):
+    names = {}
+    for tool, label in labels.items():
+        for name in ALIASES.get(tool, (label,)):
+            names.setdefault(name.replace(' ', ''), set()).add(tool)
+    return names
+
+
+NAMES = tool_names(LABELS)
+VARIANTS = tool_names(ALIASES)
+
+
+def choice_names(tools):
+    names = {}
+    for tool in tools:
+        label = LABELS.get(tool, tool)
+        matches = NAMES.get(label.replace(' ', ''), set())
+        names[tool] = distinct_name(tool, NAMES) if len(matches.intersection(tools)) > 1 else label
+    return names
 
 
 class Seen(NamedTuple):
@@ -102,19 +123,24 @@ class Advisor:
                     return self.recommend(action, job[1], ruler_in(whole))
             if kind == 'choice':
                 options = known.pop('options')
-                chosen = [t for t, nos in options.items() if whole in (LABELS.get(t, t), '몽키' if t == 'monkey_wrench' else t)
+                matches = NAMES.get(whole, set())
+                chosen = [t for t, nos in options.items() if t in matches
                           or any(whole in (f'{n}번', f'{n}번거') for n in nos)]
                 if len(chosen) == 1:
                     tool = chosen[0]
                     return self.recommend(**known, confirmed={tool: options[tool]})
-                if whole in YES or re.fullmatch(r'\d+번거?', whole) or chosen:
+                if chosen:
+                    names = ', '.join(choice_names(chosen).values())
+                    options = {t: options[t] for t in chosen}       # 방금 말한 이름 안에서만 다시 고른다
+                    return self.ask(f'{names} 중 어느 것을 드릴까요?', 'choice', options=options, **known)
+                if whole in YES or re.fullmatch(r'\d+번거?', whole):
                     return self.ask('공구 이름이나 번호 하나를 말해 주세요.', 'choice', options=options, **known)
                 kind = ''
             if kind in ('job', 'condition'):
                 if kind == 'condition' and (whole in RULER_YES or _NO.fullmatch(whole)):
                     there = {**known['there'], known['tool']: whole in RULER_YES}
                     return self.recommend(known['action'], known['material'], there)
-                if kind == 'job' and whole in YES:
+                if kind == 'job' and (whole in YES or known['confirmed'].keys() & VARIANTS.get(whole, set())):
                     return self.recommend(**known)
                 if _NO.fullmatch(whole):
                     return Result(ask='필요한 공구를 말해 주세요.')
@@ -157,7 +183,7 @@ class Advisor:
                             action=action, material=material, there=there, tool=missing)
         if not tools:
             return Result(ask='맞는 공구를 찾지 못했어요.')
-        names = {t: '몽키' if t == 'monkey_wrench' else LABELS.get(t, t) for t in tools}
+        names = choice_names(tools)
         hung, notes = {}, []
         for row in rows:
             tool = row['tool']

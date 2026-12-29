@@ -18,15 +18,15 @@ import time
 import urllib.error
 import urllib.request
 
-import numpy as np
 from rclpy.logging import get_logger
 
 from gt_control import hang
+from gt_voice.command import distinct_names
 
 log = get_logger("places")
 SCENE = os.environ.get("GT_SCENE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
-NAMES = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "몽키", "pliers": "플라이어",
-         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
+NAMES = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "검은 몽키", "monkey_wrench_blue": "파란 몽키",
+         "pliers": "플라이어", "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
 
 
@@ -71,18 +71,21 @@ def understand(text, aliases, known):
         rest = rest[:number.start()] + rest[number.end():]
         if not _HOME.fullmatch(rest) or not tools:
             return None
+    elif not _HANG.fullmatch(rest):
+        return None
+    if len(tools) > 1:
+        if any(len(plain[f]) > 1 for f in found):
+            return "ask", f"{distinct_names(tools, plain)} 중 어느 것을 걸까요?", []
+        return "ask", "공구 하나씩 말해 주세요.", []
+    if number:
         digits = re.findall("[0-9]+", "".join(KOREAN.get(c, c) for c in re.sub("이랑", " ", number.group())))
         nos = list(dict.fromkeys(n for d in digits for n in split(d, known)))
-        if len(tools) > 1:
-            return "ask", "공구 하나씩 말해 주세요.", []
         missing = [n for n in nos if n not in known]
         if missing:
             return "ask", f"{missing[0]}번 후크는 없어요. 있는 번호는 {', '.join(map(str, sorted(known)))}번이에요.", []
         return "home", tools.pop(), nos
-    if not _HANG.fullmatch(rest):
-        return None
-    if len(tools) != 1:
-        return "ask", "어떤 공구를 걸까요?" if not tools else "공구 하나씩 말해 주세요.", []
+    if not tools:
+        return "ask", "어떤 공구를 걸까요?", []
     return "return", tools.pop(), []
 
 

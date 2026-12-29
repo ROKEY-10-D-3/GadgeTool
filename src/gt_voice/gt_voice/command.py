@@ -3,6 +3,11 @@
 import re
 from typing import NamedTuple
 
+# 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
+ALIASES = {
+    'monkey_wrench': ('검은 몽키', '몽키', '몽키렌치', '몽키스패너'),
+    'monkey_wrench_blue': ('파란 몽키', '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
+}
 DELIVER_WORDS = {
     '줘', '줘요', '주세요', '줄래', '줄래요', '주라', '달라', '가져와', '가져와줘',
     '가져다', '가져다줘', '가져다주세요', '갖다', '갖다줘', '갖다주세요',
@@ -33,6 +38,26 @@ class Result(NamedTuple):
     say: str = ''  # 명령과 함께 알려 줄 까닭
 
 
+def with_labels(aliases):
+    """갱신 전 DB에도 있는 공구만 화면의 색 이름으로 부를 수 있게 한다."""
+    tools = set().union(*aliases.values())
+    labels = {names[0].replace(' ', ''): {t} for t, names in ALIASES.items() if t in tools}
+    return {**labels, **aliases}
+
+
+def distinct_name(tool, aliases):
+    """그 공구만 가리키는 짧은 별명. 공통 이름 앞은 띄어 읽는다."""
+    name = min((a for a, targets in aliases.items() if targets == {tool}), key=len, default=tool)
+    for a, targets in aliases.items():
+        if len(targets) > 1 and tool in targets and name.endswith(a):
+            return name[:-len(a)].rstrip() + ' ' + a
+    return name
+
+
+def distinct_names(tools, aliases):
+    return ', '.join(distinct_name(tool, aliases) for tool in sorted(tools))
+
+
 def parse(text, aliases):
     """aliases는 {별명: 공구 이름 집합}. 공구 전달(deliver), 자 고정(hold), 놓기(release)를 해석한다."""
     whole = re.sub(r'[\W_]', '', text)
@@ -49,6 +74,7 @@ def parse(text, aliases):
 
     rest = re.sub(r'[^\w\s]', ' ', text)
     if aliases:
+        aliases = with_labels(aliases)
         # 긴 별명부터 찾고("커터칼" 먼저, "칼" 나중) 띄어 써도("커터 칼") 찾는다
         names = sorted(aliases, key=len, reverse=True)
         pattern = '|'.join(r'\s*'.join(map(re.escape, name)) for name in names)
@@ -67,7 +93,8 @@ def parse(text, aliases):
     tools = set().union(*(aliases[name] for name in found))
 
     if len(tools) > 1:
-        return Result(ask=f'{", ".join(dict.fromkeys(found))} 중 어느 것을 드릴까요?')
+        names = distinct_names(tools, aliases) if any(len(aliases[a]) > 1 for a in found) else ', '.join(dict.fromkeys(found))
+        return Result(ask=f'{names} 중 어느 것을 드릴까요?')
     if not tools:
         if wants:
             return Result(ask='어떤 공구를 드릴까요?')
