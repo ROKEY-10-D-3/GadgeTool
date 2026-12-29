@@ -92,9 +92,10 @@ def widest_contact(x, wide, y, s, h):
     return float(good[np.argmin(np.abs(good - mid))])
 
 
-def plan(outline, ratio=None, tops=None):
+def plan(outline, ratio=None, tops=None, hole=None, grip=None):
     """윤곽 -> Grasp. ratio를 모르면(None) 머리 바로 옆 손잡이를, 머리가 없는 공구는 가운데를 잡는다.
-    tops(공구 윗면의 점들: x, y, 바닥에서의 높이)를 주면 ratio 대신, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다."""
+    tops(공구 윗면의 점들: x, y, 바닥에서의 높이)를 주면 ratio 대신, 가운데 근처에서 손끝 면이 넓게 닿는 곳을 잡는다.
+    hole(구멍 가운데 x, y)과 grip(mm)을 주면 구멍 쪽을 머리로 보고, 구멍 가운데에서 grip만큼 떨어진 손잡이를 잡는다(렌치)."""
     P = np.asarray(outline, float).reshape(-1, 2)
     if len(P) < 3 or ratio is not None and not 0 < ratio < 1:
         raise CannotGrasp("윤곽이나 비율이 잘못되었습니다")
@@ -112,11 +113,20 @@ def plan(outline, ratio=None, tops=None):
     n = max(len(x) // 4, 1)
     left, right = wide[:n].mean(), wide[-n:].mean()
     known = max(left, right) >= HEAD * min(left, right)
-    if known and left > right:                         # 머리가 늘 +x 쪽에 오게 뒤집는다
+    if hole is not None:                               # 구멍이 있는 쪽을 머리로 본다. 렌치는 양 끝 폭이 비슷하다
+        a = np.radians(deg)
+        known, flip = True, (np.asarray(hole, float) - mid) @ [np.cos(a), np.sin(a)] < 0
+        if flip:
+            deg += 180
+            x, wide, y = _profile(P, mid, deg)
+    elif known and left > right:                       # 머리가 늘 +x 쪽에 오게 뒤집는다
         deg += 180
         x, wide, y = _profile(P, mid, deg)
     length = float(x[-1] - x[0] + PX)
-    if tops is not None:
+    if hole is not None:
+        a = np.radians(deg)
+        ratio = (x[-1] - ((np.asarray(hole, float) - mid) @ [np.cos(a), np.sin(a)] - grip)) / length
+    elif tops is not None:
         a = np.radians(deg)
         ratio = (x[-1] - widest_contact(x, wide, y, (tops[:, :2] - mid) @ [np.cos(a), np.sin(a)], tops[:, 2])) / length
     elif not known and ratio is not None and abs(ratio - 0.5) > 0.05:

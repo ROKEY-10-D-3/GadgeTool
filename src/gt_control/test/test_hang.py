@@ -49,7 +49,7 @@ def test_막대를_따라_들어가고_마지막에_막대에_얹힘(name, hooks
             else:
                 assert y - high > h.OVER - 1
     assert P[-1][1] == pytest.approx(h.ROD / 2 - (tool["hole"] / 2 if tool["way"] == "hole" else 0))
-    assert len(spots) <= 7                                                # 멈추는 곳이 많지 않다
+    assert len(spots) <= 9                                                # 멈추는 곳이 많지 않다. 휜 끝이 45도라 망치는 막대를 따라 두 번 더 꺾는다
 
 
 @pytest.mark.parametrize("name, hooks", CASES)

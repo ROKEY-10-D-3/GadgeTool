@@ -236,9 +236,12 @@ def prepare(name, numbers, at, head, scene, now=HOME, rest=0.0, hung=()):
     return moves, f"여유 ±{margin:.1f}mm, {how}"
 
 
-def scene_dir():
+def scene_dir(name=""):
+    """docs/scene 폴더. name이 layout1처럼 그 안의 배치 이름이면 그 폴더"""
+    if name and os.path.isdir(name):
+        return name
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
-    return here if os.path.isdir(here) else "docs/scene"
+    return os.path.join(here if os.path.isdir(here) else "docs/scene", name)
 
 
 def hung_option(parser):
