@@ -309,7 +309,8 @@ def plan(tool, hooks, rack, table, now=HOME, flips=(True, False), others=(), lea
                 spots = lean_points(tool, hooks, rack, before, lean) if lean else [(k, p, 0.0) for k, p in points(tool, hooks, rack, before)]
                 names, stops, tools = [], [], []
                 for (_, a, tilt), (name, b, to) in zip(spots, spots[1:]):
-                    for t in np.linspace(0, 1, max(2, int(np.linalg.norm(b - a) / 4) + 1))[1:]:
+                    # 제자리에서 기울기만 바뀔 때도 1.5도마다 나눈다. 한 칸에 크게 돌면 그 순간 관절이 빨라진다
+                    for t in np.linspace(0, 1, max(2, int(max(np.linalg.norm(b - a) / 4, abs(to - tilt) / 1.5)) + 1))[1:]:
                         F, T = hand(a + (b - a) * t, tool, rack, angle, flip, tilt + (to - tilt) * t)
                         names, stops, tools = names + [name], stops + [F], tools + [T]
                 last = stops[-1]
