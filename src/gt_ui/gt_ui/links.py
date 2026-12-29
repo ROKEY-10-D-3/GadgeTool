@@ -122,6 +122,9 @@ class FakeLink(Link):
     def listeners(self):
         return 1
 
+    def health(self):
+        return []
+
     def topics(self):
         return []
 
@@ -223,6 +226,19 @@ class RosLink(Link):
     def bridge(self):
         """로봇 노트북과 이어졌는지. lan_bridge만 task_state를 랜으로 보낸다."""
         return any(info.node_name == "lan_bridge" for info in self.node.get_publishers_info_by_topic("task_state"))
+
+    def health(self):
+        """꺼지면 화면이 비는 것들과 켜는 법(docs/network.md). 켜졌는지는 온 자료로 본다."""
+        run, now = "로봇 PC에서: ros2 run gt_bringup ", time.monotonic()
+        rows = [("로봇 PC와 명령 주고받기", "말한 명령을 보내고 작업 상태를 받아요", self.bridge(), run + "lan_bridge")] if self.lan else []
+        rows += [
+            ("카메라", "로봇 손목 카메라 화면", self.camera_ok(), run + "camera_share" if self.lan else "로봇 PC에서 카메라를 켜세요"),
+            ("로봇 자세와 실시간 3D", "3D에 로봇을 그려요", self.node.count_publishers("scan/robot") > 0,
+             run + "cloud_share" if self.lan else "로봇 PC에서: GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share"),
+            ("공구 인식", "카메라에 보이는 공구 이름과 윤곽", self.seen_tools() is not None, "docs/tool_model.md의 인식 노드"),
+            ("공구 작업", "켜져 있으면 명령을 받아 로봇이 움직여요", now - self.tasks.get("tool_task", (-9.0,))[0] < 3,
+             "로봇 PC에서: ros2 run gt_task tool_task")]
+        return [{"name": name, "why": why, "ok": ok, "fix": fix} for name, why, ok, fix in rows]
 
     def topics(self):
         return [{"name": "음성 노드", "ok": self.node.count_publishers("voice_command") > 1},

@@ -124,3 +124,5 @@ for (const [name, label] of Object.entries(tools)) {
   };
   $("tools").append(button);
 }
+const first = { "#board": "see-board", "#space": "see-space" }[location.hash];      // 개발 화면에서 바로 열 때
+if (first) $(first).click();

@@ -2,11 +2,11 @@
 import { $, notice } from "./common.js";
 import { SHAPES } from "./tools.js";
 
-const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단위도 mm다
+export const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단위도 mm다
 const HANG = { hammer: 36, monkey_wrench: 38, monkey_wrench_blue: 38, wrench: 34 };       // 걸린 그림에서 후크에 닿는 높이. 나머지는 위쪽 끝
 const TURNED = { wrench: "rotate(180 50 86)" };      // tools.js의 그림과 달리 구멍 쪽을 위로 건다
 const KIND = { bent: "휜 후크", straight: "곧은 후크" };
-const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];
+export const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];
 const told = (nos) => `${nos.join(", ")}번`;
 const when = (t) => t ? new Date(t * 1000).toLocaleString("ko", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
@@ -20,6 +20,13 @@ function gap(row, left) {
 function nearest(event) {
   const point = new DOMPoint(event.clientX, event.clientY).matrixTransform($("front").getScreenCTM().inverse());
   return gap(Math.round(point.y / PITCH), Math.floor(point.x / PITCH));
+}
+
+// spots는 걸린 후크들의 자리
+export function figure(name, spots, look) {
+  if (!spots.length) return "";
+  const x = spots.reduce((sum, p) => sum + p[0], 0) / spots.length;
+  return `<g class="${look}" transform="translate(${x - 55} ${spots[0][1] - (HANG[name] || 12) * 1.1}) scale(1.1)"><g transform="${TURNED[name] || ""}">${SHAPES[name] || ""}</g></g>`;
 }
 
 export function board(send, write) {
@@ -38,14 +45,8 @@ export function board(send, write) {
   const nos = (ids) => ids.map((id) => byId(id)?.no).filter(Boolean).sort((a, b) => a - b);
   const home = (name) => now.homes?.[name] || [];
   const hanging = (name) => now.hooks.filter((h) => h.tools.some((t) => t.tool === name)).map((h) => h.id);
+  const spots = (ids) => ids.map(byId).filter(Boolean).map(at);
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
-
-  function figure(name, ids, look) {
-    const spots = ids.map(byId).filter(Boolean).map(at);
-    if (!spots.length) return "";
-    const x = spots.reduce((sum, p) => sum + p[0], 0) / spots.length;
-    return `<g class="${look}" transform="translate(${x - 55} ${spots[0][1] - (HANG[name] || 12) * 1.1}) scale(1.1)"><g transform="${TURNED[name] || ""}">${SHAPES[name] || ""}</g></g>`;
-  }
 
   const spot = (h) => `${h.row}행 ${h.cols.join("-")}열`;
   const describe = (h) => spot(h) + " " + KIND[h.kind];
@@ -178,7 +179,7 @@ export function board(send, write) {
     let out = '<rect class="sheet" x="-18" y="-18" width="514" height="514" rx="4"/>';
     for (let row = 0; row < 20; row++) for (let col = 0; col < 20; col++) out += `<circle class="pin" cx="${col * PITCH}" cy="${row * PITCH}" r="3.4"/>`;
     if (draft) return editing(out);
-    for (const name of Object.keys(now.homes)) if (!same(home(name), hanging(name))) out += figure(name, home(name), "home");
+    for (const name of Object.keys(now.homes)) if (!same(home(name), hanging(name))) out += figure(name, spots(home(name)), "home");
     const stacked = now.hooks.filter((h) => h.tools.length > 1);
     $("layers").textContent = stacked.map((h) => `${h.no}번  ${layers(h)}`).join("\n");
     const ahead = new Set(stacked.flatMap((h) => h.tools.filter((t) => t.depth).map((t) => t.tool)));
@@ -187,7 +188,7 @@ export function board(send, write) {
       if (!Object.hasOwn(SHAPES, name)) continue;
       const back = stacked.some((h) => h.tools.some((t) => t.tool === name && !t.depth));
       const look = ahead.has(name) ? "hung ahead" : back ? "hung back" : "hung";
-      out += `<g data-tool="${name}" transform="translate(${back ? -16 : 0} 0)">${figure(name, hanging(name), look)}</g>`;
+      out += `<g data-tool="${name}" transform="translate(${back ? -16 : 0} 0)">${figure(name, spots(hanging(name)), look)}</g>`;
     }
     for (const hook of now.hooks) {
       const [x, y] = at(hook);

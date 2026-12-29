@@ -304,7 +304,7 @@ def test_pages(site):
             return urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers)).status
         except urllib.error.HTTPError as error:
             return error.code
-    assert [get(p) for p in ("/", "/admin", "/setup", "/static/admin.js")] == [200] * 4
+    assert [get(p) for p in ("/", "/talk", "/admin", "/setup", "/static/admin.js", "/static/dev.js")] == [200] * 6
     assert get("/admin", Host="192.168.1.32:8100") == 403 and get("/", Host="192.168.1.32:8100") == 200
 
 
@@ -482,3 +482,20 @@ def test_space_parts(monkeypatch):
                                        send_text=messages.put, send_bytes=messages.put))
     asyncio.run(work())
     read.assert_called_once_with(Path("parts.npz"))
+
+
+def test_개발_화면은_꺼진_것과_대화를_함께_받음(site):
+    _, desk, port = site
+    desk.turn("글", "망치 줘", "command", "알아들음")
+    desk.say("info", "보냄")
+
+    async def work(ws, ask):
+        first, again = [json.loads(await ws.recv()) for _ in range(1)][0], None
+        while not again:
+            data = json.loads(await asyncio.wait_for(ws.recv(), 3))
+            again = data if data["type"] == "state" else None
+        return first, again
+    first, again = talk(port, "/ws/user", work)
+    assert first["turns"][-1]["answer"] == "알아들음" and first["events"][-1]["text"] == "보냄"
+    assert not again["turns"] and not again["events"]                     # 같은 것을 두 번 보내지 않는다
+    assert first["health"][0]["name"] == "DB" and not first["health"][0]["ok"] and first["health"][0]["fix"]

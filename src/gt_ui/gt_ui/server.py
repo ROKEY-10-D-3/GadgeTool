@@ -7,13 +7,14 @@
   ... --no-mic             마이크를 쓰지 않고 글과 버튼만 받는다
   ... --lan                다른 기기에서도 사용자 화면을 연다
 
-사용자 화면은 http://localhost:8100, 관리자 화면은 http://localhost:8100/admin 이다.
+개발 화면은 http://localhost:8100, 음성·3D 화면은 /talk, 관리자 화면은 http://localhost:8100/admin 이다.
 관리자 화면은 --lan을 줘도 서버를 켠 노트북에서만 열린다(docs/ui.md).
 """
 import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from gt_control import grip, settings
 from gt_control.robot import STATE_NAMES, Stop
@@ -46,6 +47,10 @@ LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
 EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 화면에 그대로 보여 줄 실패
 log = get_logger("ui")
+NO_ADMIN = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>로봇 직접 조작</title><link rel="stylesheet" href="/static/common.css">
+<main style="max-width:640px;margin:12vh auto;padding:0 20px"><h1>여기서는 로봇을 직접 조작할 수 없어요</h1>
+<p style="margin:16px 0">관절을 움직이거나 그리퍼를 여닫는 화면이에요. 로봇과 바로 연결된 로봇 PC에서 <code>bin/gt-ui --robot real</code>로 켰을 때만 열려요.</p>
+<a href="/">← 개발 화면</a></main></html>"""
 
 
 class ShelfDesk:
@@ -201,9 +206,16 @@ class Desk:
                 "task": task, "task_kind": kind, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
                 "seen": self.link.seen_tools()}
 
-    def user(self, after):
+    def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
-                "shelf": self.shelf.now}
+                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "health": self.health()}
+
+    def health(self):
+        shelf = self.shelf.now
+        rows = [{"name": "DB", "why": "걸이판과 공구 기록", "ok": shelf["ok"], "note": shelf.get("note", ""), "fix": "로봇 PC와 랜선이 이어졌는지, .env의 주소가 맞는지 보세요"}]
+        if self.mode in ("real", "virtual"):
+            rows.append({"name": "로봇", "why": "관절각과 상태를 읽어요", "ok": self.now is not None, "fix": "로봇 PC에서 roboton을 켜세요"})
+        return rows + self.link.health()
 
     def full(self, after):
         now = self.now or {}
@@ -334,6 +346,16 @@ def is_local(connection):
     return connection.client is not None and connection.client.host in LOCAL and host in HERE
 
 
+def code():
+    """지금 켜진 코드의 브랜치와 커밋. 고친 것이 남아 있으면 그것도 알린다."""
+    def git(*words):
+        return subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), *words], capture_output=True, text=True, timeout=3, check=True).stdout.strip()
+    try:
+        return f"{git('branch', '--show-current') or '브랜치 없음'} {git('rev-parse', '--short', 'HEAD')}" + (" + 커밋 안 한 수정" if git("status", "--porcelain", "-uno") else "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def static_dir():
     near = Path(__file__).resolve().parent.parent / "static"            # 소스에서 바로 켤 때
     if near.is_dir():
@@ -374,6 +396,7 @@ def edit(shelf, message):
 
 
 def make_app(desk):
+    version = code()                                          # 켠 뒤에 브랜치를 바꿔도 켤 때의 것을 보인다
     app, pages = FastAPI(docs_url=None, redoc_url=None, openapi_url=None), static_dir()
 
     @app.middleware("http")
@@ -384,14 +407,18 @@ def make_app(desk):
 
     @app.get("/")
     async def user_page():
-        return FileResponse(pages / "user.html")
+        return FileResponse(pages / "dev.html")
+
+    @app.get("/talk")
+    async def talk_page():
+        return FileResponse(pages / "talk.html")
 
     @app.get("/admin")
     async def admin_page(request: Request):
         if not is_local(request):
             raise HTTPException(403, "관리자 화면은 서버를 켠 노트북에서만 열립니다. http://localhost:8100/admin")
         if desk.robot is None:
-            raise HTTPException(404, "로봇을 직접 움직이는 관리자 화면은 로봇 노트북에서 켠 서버에서만 열립니다.")
+            return HTMLResponse(NO_ADMIN, 404)
         return FileResponse(pages / "admin.html")
 
     @app.get("/camera")
@@ -470,13 +497,14 @@ def make_app(desk):
         if not same_site(socket.headers):
             return await socket.close(1008)
 
-        sent = {"id": 0}
+        sent = {"turns": 0, "events": 0}
 
         def state():
-            data = desk.user(sent["id"])
+            data = desk.user(sent["turns"], sent["events"])
             data["local"] = is_local(socket)
-            if data["turns"]:
-                sent["id"] = data["turns"][-1]["id"]
+            for name in sent:                                # 둘을 따로 세야 그 사이에 생긴 것을 빠뜨리지 않는다
+                if data[name]:
+                    sent[name] = data[name][-1]["id"]
             return data
 
         def handle(message):
@@ -596,7 +624,7 @@ def make_app(desk):
 
     @app.get("/setup")
     async def setup():
-        return {"tools": TOOLS, "steps": STEPS, "far": FAR, "turn": TURN,
+        return {"code": version, "tools": TOOLS, "steps": STEPS, "far": FAR, "turn": TURN,
                 "width": grip.MAX_WIDTH, "force": [grip.MIN_FORCE, grip.MAX_FORCE, grip.FORCE]}
 
     graph.mount(app, desk, same_site)
