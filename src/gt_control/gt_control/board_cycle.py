@@ -211,7 +211,7 @@ class ReturnPlan(Return):
         ways = candidates(*point, yaw + 90, self.table, q, (0,), got[0] - TIP - self.table, ABOVE)
         rods = hang.rods(self.rack)
         for self.lean in hang.leans(self.tool, self.hooks):
-            for self.camera_up in (True, False):
+            for self.camera_up in (False, True):
                 for _, _, above, down, why in ways:
                     if why or not self.can_hang(above, down, center, self.tool):
                         continue
