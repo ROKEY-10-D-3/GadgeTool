@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""
+처음 보는 공구를 몇 번 옮겨 잡아 무게중심을 찾는다. 공구 이름, 무게, 모양을 미리 몰라도 된다. 로봇이 움직인다.
+
+  python3 -m gt_control.tool_balance check --tool spanner                처음 잡을 곳만 본다. 로봇은 움직이지 않는다
+  robot-run python3 -m gt_control.tool_balance run --tool spanner        가운데 근처부터 잡아 본다. 옮길 때마다 Enter를 눌러야 움직인다
+  --weight-g 290           저울로 잰 무게. 계산에는 쓰지 않고, 느껴진 무게가 맞았는지 비교만 한다
+  --center 22              미리 아는 무게중심(가운데에서 화살표 쪽으로 mm). 계산에는 쓰지 않고, 끝난 뒤 비교만 한다
+
+한 곳을 잡아 들고 재는 순서는 tool_tilt와 같다. 잴 때마다 무게중심을 '잡은 곳 + 기우는 힘 / 무게'로 어림하고, 아직 잡아 보지 않은 쪽으로
+20~40mm 옮긴다. 무게중심의 양쪽을 다 잡아 보았고 그 근처도 잡아 보았으면 끝낸다.
+공구 끝이 바닥에 닿으면 무게가 덜 느껴지고 기우는 힘도 작아져, 한 곳만 재면 균형이 맞은 것으로 잘못 볼 수 있다. 그래서 여러 곳의
+무게를 견주어, 가장 무겁게 느껴진 곳들만 계산에 쓴다.
+놓치면 그 자리를 건너뛰어 너머를 잡는다. 너머가 너무 멀거나 잡을 수 없으면 앞쪽을 잡는다.
+윤곽은 찍을 때마다 끝이 빠질 수 있어, 처음 본 폭의 모양에 맞춰 보고 같은 자리를 같은 숫자로 센다. 결과는 가장 길게 찾은 윤곽의 가운데가 기준이다.
+결과는 docs/devlog/files/날짜-시각-balance-이름/ 에 남는다. 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import sys
+import time
+from datetime import datetime
+from typing import NamedTuple
+
+import cv2
+import numpy as np
+from gt_vision.grasp import FACE, PLENTY, SOFT, SPARE, WIDEST, _profile, to_plane
+from gt_vision.tool_outline import merge
+from rclpy.logging import get_logger
+
+from gt_control import grip, settings, torque_log
+from gt_control.robot import Stop
+from gt_control.ruler_hover import note, start
+from gt_control.tool_pick import WHOLE, Dropped, find, grip_options
+from gt_control.tool_shoot import Web
+from gt_control.tool_tilt import MIN_MOMENT, SMALL, STRAY, Point, Tilt
+
+log = get_logger("tool_balance")
+
+STEP = 20.0, 40.0             # 한 번에 옮기는 거리의 처음과 끝(mm)
+NEAR = 8.0                    # 이만큼(mm) 안이면 같은 자리로 본다
+FULL = 0.9                    # 가장 무겁게 느껴진 곳의 이 배수를 넘어야, 공구가 온전히 들린 것으로 본다. 가상 시험으로 정한 임시값
+INWARD = 0.025                # Nm. 맨 끝에서 잰 모멘트가 이만큼 안쪽을 가리키면 그 너머는 보지 않아도 된다. 임시값
+SLACK = 15.0                  # 정한 자리에서 이만큼(mm) 안의 폭이 고른 곳을 잡는다
+HOP = 15.0                    # 놓친 곳에서 이만큼(mm)은 떨어져 잡는다
+FAR = 70.0                    # 놓친 곳을 건너뛸 때도 이미 잰 곳에서 이보다(mm) 멀리 가지 않는다
+SHOTS = 3                     # 윤곽을 찾는 횟수. 합쳐서 빠진 곳을 메운다
+TRIES = 7                     # 놓친 것까지 합쳐 잡아 보는 횟수의 끝
+
+
+class Next(NamedTuple):
+    goal: float               # 다음에 잡을 곳. 가운데에서 화살표 쪽으로 mm. 다 했으면 None
+    center: float             # 지금까지 어림한 무게중심
+    weight: float             # N. 온전히 들린 곳들의 평균 무게
+    checked: tuple            # 무게중심의 (화살표 반대쪽, 화살표 쪽)을 잡아 보았는지
+
+
+def decide(points, lost=(), walls=()):
+    """잰 곳들(Point), 놓친 곳들(mm), 손가락이 들어가지 않는 곳들(mm)로 다음에 잡을 곳을 정한다."""
+    top = max(p.weight for p in points)
+    free = [p for p in points if p.weight >= FULL * top]
+    weight = float(np.mean([p.weight for p in free]))
+    center = float(np.mean([p.offset + p.moment / weight * 1000 for p in free]))
+    checked, goals = [], []
+    for end, way in zip((min(points), max(points)), (-1, 1)):
+        ok = way * (end.offset - center) >= NEAR
+        if end.weight == top and way * end.moment > -INWARD:
+            ok = False                                       # 맨 끝이 가장 무거웠으면 그 너머가 더 무거울 수 있다
+        checked.append(ok)
+        goals.append(None if ok else beyond(end.offset, way, center, lost, walls))
+    order = (1, 0) if points[-1].moment >= 0 else (0, 1)     # 방금 무거웠던 쪽부터 본다
+    goal = next((goals[k] for k in order if goals[k] is not None), None)
+    if goal is None and all(checked) and min(abs(v - center) for v in [*(p.offset for p in points), *lost, *walls]) > NEAR:
+        goal = center
+    return Next(goal, center, weight, tuple(checked))
+
+
+def beyond(end, way, center, lost, walls):
+    """맨 끝에서 잰 곳(end)의 바깥쪽에서 다음에 잡을 곳. 더 잡을 곳이 없으면 None"""
+    def far(v):
+        return way * (v - end)
+    goal = end + way * float(np.clip(far(center), *STEP))
+    slipped = sorted((v for v in lost if far(v) > 0), key=far)
+    for v in slipped:                                        # 가까운 곳부터 차례로 건너뛴다
+        if abs(goal - v) < HOP:
+            goal = v + way * HOP
+    wall = min((far(v) for v in walls if far(v) > 0), default=np.inf)
+    if far(goal) < wall and (far(goal) <= FAR or not slipped):
+        return goal
+    front = min([wall, *map(far, slipped)]) / 2              # 너머로 못 가면 그 앞을 잡는다
+    return None if front < NEAR else end + way * front
+
+
+def slide(profile, first):
+    """폭의 모양 profile(가로 위치, 폭)이 처음 본 first보다 얼마나 밀려 있는지(mm). 끝이 빠져 있어도 남은 모양으로 맞춘다."""
+    x = np.arange(first[0][0] - 45, first[0][-1] + 45, 1.0)
+    want = np.interp(x, *first, left=0, right=0)
+    moves = np.arange(-40, 40.5, 0.5)
+    cost = [np.minimum(np.abs(np.interp(x - m, *profile, left=0, right=0) - want), 8.0).mean() + 0.002 * abs(m) for m in moves]
+    return float(moves[np.argmin(cost)])
+
+
+class Balance(Tilt):
+    """공구 하나를 옮겨 잡으며 잰다. 한 곳을 재는 순서는 Tilt와 같다."""
+    axis = middle = goal = verdict = next = first = None
+    now_doing = ""            # 화면에 보여 주는 지금 하는 일
+    wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
+    moved_by = 0.0            # 지금 본 윤곽의 가운데가, 처음 본 윤곽의 가운데에서 화살표 쪽으로 떨어진 거리(mm)
+
+    def begin(self):
+        self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []
+        return super().begin()
+
+    def spot(self, f, axis):
+        a = np.radians(axis)
+        return float(np.subtract(f.grasp.point, f.middle) @ [np.cos(a), np.sin(a)])
+
+    def look(self, text):
+        shot = super().look(text)
+        if self.eyes:                                        # 찍을 때마다 다른 곳이 빠지므로 여러 번 찾아 합친다
+            lines = list(self.outlines)
+            for _ in range(SHOTS - 1):
+                lines += self.eyes.outlines(time.time(), self.show)
+            masks = [cv2.fillPoly(np.zeros(shot[1].shape, np.uint8), [np.int32(v)], 1) for v in lines]
+            self.outlines = [v for _, v in merge(masks, [1.0] * len(masks))]
+        return shot
+
+    def widths(self, f, q):
+        """윤곽의 (화살표 쪽 위치, 폭). 위치는 그 윤곽의 가운데에서 잰다."""
+        flat = to_plane(f.outline, self.K, self.camera(q), f.floor + f.top)
+        return _profile(flat, np.array(f.middle), f.grasp.handle_deg)[:2]
+
+    def find(self, dep, q):
+        """처음에는 가운데 근처의 넓게 닿는 곳. 그 뒤로는 goal 가까이의 넓게 닿는 곳. 처음의 화살표 쪽과 가운데를 끝까지 기준으로 쓴다."""
+        def look(at=None, within=None):
+            return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines, at=at, within=within)
+        if self.axis is None:
+            return self.start_spot(look(), look, q)
+        whole = look((0.0, self.axis), (-1000.0, 1000.0))
+        x, wide = self.widths(whole, q)
+        self.moved_by = m = slide((x, wide), self.first)
+        goal = self.goal or 0.0
+        slack = NEAR if not self.moments or self.next and goal == self.next.center else SLACK
+        low, high = goal - slack, goal + slack
+        for v in [*self.fell, *(p.offset for p in self.moments)]:   # 놓쳤거나 이미 잰 곳으로 되돌아가지 않는다
+            if v < goal:
+                low = max(low, min(goal, v + NEAR))
+            else:
+                high = min(high, max(goal, v - NEAR))
+        spot = self.even_spot((x + m, wide), goal, low, high)
+        f = look((spot - m, self.axis), (max(low, spot - 3) - m - 0.5, min(high, spot + 3) - m + 0.5))
+        a = np.radians(f.grasp.handle_deg)
+        return f._replace(middle=tuple(np.array(f.middle) - m * np.array([np.cos(a), np.sin(a)])))
+
+    def even_spot(self, profile, goal, low, high):
+        """low~high에서 폭이 고르면서 goal에 가까운 곳(mm). 없으면 goal.
+        폭이 바뀌는 턱을 물면 들 때 가는 쪽으로 밀려난다. 2026-12-28에 +9, 0mm에서 폭이 3.7, 7.0mm 줄며 놓쳤다."""
+        x, wide = profile
+        spots = np.arange(max(low, x[0] + FACE / 2), min(high, x[-1] - FACE / 2) + 1e-6, 1.0)
+        on = [wide[np.abs(x - v) <= FACE / 2] for v in spots]
+        cost = [max(np.ptp(w), SOFT) + 0.05 * abs(v - goal) if w.max() + 2 * SPARE <= WIDEST else np.inf for v, w in zip(spots, on)]
+        return float(spots[np.argmin(cost)]) if len(cost) and min(cost) < np.inf else goal
+
+    def start_spot(self, f, look, q):
+        """처음 잡을 곳. 가운데에서 넓은 쪽으로 HOP 안의 폭이 고른 곳이다. f: 넓게 닿는 곳. 거기를 못 잡으면 f를 잡는다."""
+        x, wide = profile = self.widths(f, q)
+        self.wide_side = 1 if (x * wide).sum() >= 0 else -1      # 넓은 쪽이 대체로 무겁다. 재고 나면 센서 값을 따른다
+        c = self.even_spot(profile, 0.0, *sorted((0.0, self.wide_side * HOP)))
+        try:
+            return look((c, f.grasp.handle_deg), (c - 3, c + 3))
+        except Stop:
+            return f
+
+    def next_blind(self):
+        """아직 한 번도 못 쟀을 때 다음에 잡을 곳(mm). 넓은 쪽으로 HOP씩 옮기고, 더 갈 수 없으면 반대쪽으로 옮긴다. 다 해 봤으면 None"""
+        tried = [at for at, _ in self.lost]
+        for way in (self.wide_side, -self.wide_side):
+            goal = max([way * v for v in tried], default=0.0) + HOP
+            wall = min([way * v for v in self.barred if way * v > 0], default=np.inf)
+            end = max(way * self.first[0][0], way * self.first[0][-1]) - FACE / 2 if self.first else np.inf
+            if goal < min(wall, end) and goal <= FAR:
+                return way * goal
+        return None
+
+    def check_held(self):
+        """놓치면 무엇을 하다 놓쳤는지 log.txt에도 남긴다. 완전히 빠지지 않아 멈출 때는 폭이 얼마나 변했는지 다른 곳에 남지 않는다."""
+        try:
+            super().check_held()
+        except Dropped as e:
+            log.info(f"{e} 하던 일: {self.now_doing}")
+            note(f"{e} 하던 일: {self.now_doing}")
+            raise
+
+    def watch(self, go, left, limit, text):
+        self.now_doing = text
+        return super().watch(go, left, limit, text)
+
+    def show(self, text, marks=(), draw=None):
+        self.now_doing = text
+        return super().show(text, marks, draw)
+
+    def aim_near(self, dep, q):
+        """정한 자리에 손가락이 못 들어가면 덜 옮긴 자리로 바꾼다. 공구는 보이는데 그 자리만 안 될 때(머리가 너무 넓을 때 등)만 바꾼다."""
+        while True:
+            try:
+                return super().aim(dep, q)
+            except Stop as e:
+                self.path = None
+                if self.goal is None or "지나갈 자리" in str(e):
+                    raise                                    # 둘레의 물건은 치우면 되고, 윤곽이 덜 잡혀 그렇게 보였으면 다시 찍으면 된다
+                bad, self.goal = self.goal, self.moments[-1].offset if self.moments else self.lost[-1][0]
+                try:
+                    self.find(dep, q)
+                except Stop:
+                    self.goal = bad
+                    raise e
+                log.info(f"{bad:+.0f}mm는 잡을 수 없습니다: {e}")
+                self.barred.append(bad)
+                if self.moments:
+                    self.next = decide(self.moments, self.fell, self.barred)
+                self.goal = self.next.goal if self.moments else self.next_blind()
+                if self.goal is None or min(abs(self.goal - v) for v in self.barred) < 1:
+                    self.done, self.goal = True, None
+                    raise Stop("더 잡아 볼 수 있는 자리가 없습니다. Enter를 누르면 지금까지 잰 것으로 끝냅니다")
+
+    def aim(self, dep, q):
+        self.aim_near(dep, q)
+        f = self.found
+        if self.axis is not None:
+            far = np.linalg.norm(np.subtract(f.middle, self.middle))
+            turned = abs((f.grasp.handle_deg - self.axis + 180) % 360 - 180)
+            if far > STRAY[0] or turned > STRAY[1]:
+                self.path = None
+                raise Stop(f"공구가 앞에 잡은 뒤로 많이 옮겨졌습니다({far:.0f}mm, {turned:.0f}도). 있던 자리와 방향으로 되돌리거나, 끝내고 처음부터 하세요.")
+        log.info(f"{len(self.moments) + len(self.lost) + 1}번째 잡기: 가운데에서 화살표 쪽으로 {self.offset():+.0f}mm")
+        if f.grasp.area < PLENTY:
+            log.warning(f"손끝이 닿는 넓이가 {f.grasp.area:.0f}mm2로 좁게 계산돼 미끄러질 수 있습니다({PLENTY:.0f} 이상을 권합니다).")
+
+    def once(self):
+        g = self.found.grasp
+        if self.first is None:
+            self.first = self.widths(self.found, self.watching)
+        self.axis, self.middle, self.verdict, at = g.handle_deg, self.found.middle, None, self.offset()
+        self.heads.append(g.head)
+        self.sizes.append((g.length, self.moved_by))
+        _, why = super().once()
+        v = self.verdict
+        if v is None or v.why not in ("", SMALL):
+            self.lost.append((at, v.why if v else why))
+            if v is None:
+                self.fell.append(at)
+            if not self.moments:
+                self.goal = self.next_blind()
+                self.done = self.goal is None
+                log.info("놓치지 않고 잡을 곳을 찾지 못했습니다." if self.done else f"다음에는 {self.goal:+.0f}mm를 잡습니다.")
+                return False, why
+        else:
+            self.moments.append(Point(at, v.moment, v.limit, v.weight))
+        self.next = n = decide(self.moments, self.fell, self.barred)
+        self.goal, self.done = n.goal, n.goal is None
+        log.info(f"지금까지 어림한 무게중심: 가운데에서 화살표 쪽으로 {n.center:+.0f}mm, 느껴진 무게 {n.weight / 9.80665e-3:.0f}g. "
+                 + ("끝났습니다." if self.done else f"다음에는 {n.goal:+.0f}mm를 잡습니다."))
+        ok = v is not None and v.why in ("", SMALL)
+        return ok, f"가운데에서 {at:+.0f}mm, 모멘트 {v.moment:+.3f}Nm" if ok else why
+
+    def run(self, _=None):
+        begun = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            super().run(TRIES)
+        finally:                                             # 중간에 멈춰도 잰 것은 남긴다
+            if getattr(self, "moments", None):
+                self.finish(begun)
+            elif getattr(self, "lost", None):
+                log.info("한 번도 재지 못해 무게중심을 어림하지 못했습니다.")
+
+    def finish(self, begun):
+        o, base = self.options, max(self.sizes)[1]            # 가장 길게 찾은 윤곽의 가운데를 0으로 고쳐 적는다
+        moments = [p._replace(offset=p.offset - base) for p in self.moments]
+        n = decide(moments, [v - base for v in self.fell], [v - base for v in self.barred])
+        lost = [f"{at - base:+.0f} mm: {why}" for at, why in self.lost]
+        side = "머리" if all(self.heads) else "화살표"
+        grams, error = n.weight / 9.80665e-3, MIN_MOMENT / n.weight * 1000
+        where = f"가운데에서 {side} {'쪽' if n.center >= 0 else '반대쪽'}으로 {abs(n.center):.0f} mm (오차 약 ±{error:.0f} mm)"
+        sure = n.goal is None and all(n.checked)
+        said = []
+        if not sure:
+            missing = [name for name, ok in zip((f"{side} 반대쪽", f"{side} 쪽"), n.checked) if not ok]
+            said.append(f"확인이 끝나지 않은 어림값입니다. 잡아 보지 못한 곳: {', '.join(missing) or '무게중심 근처'}.")
+        if o.weight_g:
+            said.append(f"느껴진 무게 {grams:.0f} g, 저울 {o.weight_g:g} g. 차이 {grams - o.weight_g:+.0f} g")
+        if o.center is not None:
+            said.append(f"미리 아는 무게중심 {o.center:+.0f} mm. 차이 {n.center - o.center:+.0f} mm")
+        name = f"balance-{o.tool or 'tool'}"
+        folder = torque_log.OUT / f"{begun.replace(':', '').replace(' ', '-')}-{name}"
+        folder.mkdir()
+        meta = dict(name=name, time=begun, commit=torque_log.commit(), tool=o.tool, weight_g=o.weight_g, known_mm=o.center, note=o.note,
+                    force=self.force, clear=self.clear, head=side == "머리", center_mm=n.center, error_mm=error, felt_g=grams, sure=sure,
+                    points=[p._asdict() for p in moments], lost=lost, barred=[v - base for v in self.barred], lengths=self.sizes, said=said)
+        (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        top = max(p.weight for p in moments)
+        lines = [f"# 옮겨 잡아 무게중심 찾기: {name}", "", f"- 시각: {begun}", "- 확인 방법: **실기**. 관절 토크만 썼다.",
+                 f"- 커밋: {meta['commit']}", f"- 공구: {o.tool or '적지 않음'}, 쥐는 힘 {self.force:g} N, 바닥 여유 {self.clear:g} mm",
+                 f"- 메모: {o.note or '-'}", "", "## 결과", "", f"- **무게중심{'' if sure else ' 어림값'}: {where}**",
+                 f"- 느껴진 무게: {grams:.0f} g", *(f"- {s}" for s in said), "",
+                 f"가운데에서 {side} 쪽이 +다. 잡은 차례대로 적었고, 자세한 기록은 바로 뒤 시각의 `tilt` 폴더에 있다.", "",
+                 "| 잡은 곳 (mm) | 모멘트 (Nm) | 느껴진 무게 (g) | 계산에 썼는지 |", "|---|---|---|---|",
+                 *(f"| {p.offset:+.0f} | {p.moment:+.3f} | {p.weight / 9.80665e-3:.0f} | {'예' if p.weight >= FULL * top else '아니오 (끝이 바닥에 닿은 듯)'} |" for p in moments),
+                 *(f"\n재지 못한 곳 {s}" for s in lost)]
+        (folder / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for s in said:
+            log.info(s)
+        log.info(f"무게중심{'' if sure else ' 어림값'}: {where}. 저장: {folder}")
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(prog="tool_balance", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("what", choices=("check", "run"))
+    p.add_argument("--tool", default="", help="기록에 적을 이름. 영문, 숫자, -만")
+    p.add_argument("--weight-g", type=float, help="저울로 잰 무게(g). 비교만 한다")
+    p.add_argument("--center", type=float, metavar="MM", help="미리 아는 무게중심(가운데에서 화살표 쪽으로 mm). 비교만 한다")
+    grip_options(p)
+    p.add_argument("--no-yolo", action="store_true", help="윤곽도 깊이로만 찾는다")
+    p.add_argument("--note", default="")
+    p.add_argument("--web", action="store_true")
+    a = p.parse_args(argv)
+    if not re.fullmatch(r"[A-Za-z0-9-]*", a.tool):
+        p.error("--tool에는 영문, 숫자, -만 쓸 수 있습니다")
+    if a.weight_g is not None and not 0 < a.weight_g < 3000:
+        p.error("--weight-g는 0보다 크고 3000보다 작아야 합니다")
+    a.heavy = None                                           # 잡는 곳마다 무거운 쪽이 달라져 비교하지 않는다
+    return a
+
+
+def main():
+    a = parse()
+    if not torque_log.OUT.is_dir():
+        raise Stop(f"{torque_log.OUT} 폴더가 없습니다. 저장소 맨 위 폴더에서 실행하세요.")
+    for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨도 정지 명령을 보내고 끝나게
+        signal.signal(k, signal.default_int_handler)
+    b = Balance(settings.load())
+    b.options, b.roi, b.force, b.clear, b.yolo = a, WHOLE, a.force, a.clear, not a.no_yolo
+    try:
+        if a.web or os.getenv("SSH_CONNECTION"):
+            b.web = Web()
+        b.check() if a.what == "check" else b.run()
+    except grip.GripError as e:
+        raise Stop(str(e))
+    finally:
+        b.close()
+
+
+def cli():
+    start(main)
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

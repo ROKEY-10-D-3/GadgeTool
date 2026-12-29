@@ -83,6 +83,34 @@ def test_손끝보다_낮은_공구는_닿을_자리가_없다고_거절():
         plan(STICK, tops=tops(STICK, lambda x: 3))
 
 
+@pytest.mark.parametrize('deg', [0, 75, 200])
+def test_정한_쪽으로_넓게_닿는_데까지만_감(deg):
+    t = tops(WRENCH, lambda x: 17 if x < 100 else 6)
+    P, up = place(WRENCH, deg), np.c_[place(t[:, :2], deg), t[:, 2]]
+    way = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+    where = lambda g: (np.array(g.point) - (400, 50)) @ way - 95      # 길이의 가운데가 95
+    assert abs(where(plan(P, tops=up, at=(-40, deg))) + 40) < 2
+    assert -30 < where(plan(P, tops=up, at=(40, deg))) < 10          # 목은 낮아서 손잡이 끝까지만 간다
+    g = plan(P, tops=up, at=(-40, deg + 180))                         # 기준 방향이 반대면 반대쪽을 잡고 그 방향을 지킨다
+    assert where(g) > -30 and abs((g.handle_deg - deg) % 360 - 180) < 2 and not g.head
+
+
+@pytest.mark.parametrize('deg', [0, 70, 200])
+def test_정한_사이에서만_넓게_닿는_곳을_고름(deg):
+    """가운데(150)에서 머리 쪽 80~120은 망치 손잡이, 125부터는 넓은 머리다."""
+    up = tops(HAMMER, lambda x: 25)
+    P, up = place(HAMMER, deg), np.c_[place(up[:, :2], deg), up[:, 2]]
+    a = np.radians(deg)
+
+    def where(g):
+        return (np.array(g.point) - place(np.array([[150, 0]], float), deg)[0]) @ [np.cos(a), np.sin(a)]
+    for goal, within in ((-40, (-55, -25)), (60, (45, 75)), (60, (62, 75)), (150, (-20, 100))):
+        got = where(plan(P, tops=up, at=(goal, deg), within=within))
+        assert within[0] - 1.5 <= got <= within[1] + 1.5 and abs(got - np.clip(goal, *within)) < 3
+    with pytest.raises(CannotGrasp):
+        plan(P, tops=up, at=(148, deg), within=(145, 155))
+
+
 def test_폭으로_잡았는지_판단():
     g = plan(HAMMER)
     assert holding(29, g) and not holding(g.close_to, g) and not holding(60, g)
