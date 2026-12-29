@@ -212,6 +212,52 @@ def test_바닥_여유를_줄이면_그만큼_깊게_물고_놓쳐도_닿지_않
     assert deep[0] - tip_length(21.5, 1.0) - TABLE == pytest.approx(0.5)
 
 
+@pytest.mark.parametrize("cls", ["pick", "tilt"])
+@pytest.mark.parametrize("argv, want", [([], (20, 3.0)), (["--force", "30", "--clear", "0.5"], (30, 0.5))])
+def test_힘과_바닥_여유가_그리퍼까지_전해짐(cls, argv, want, monkeypatch, tmp_path):
+    from gt_control import tool_tilt as tt
+    module, name = (tp, "Pick") if cls == "pick" else (tt, "Tilt")
+    forces, made = [], []
+
+    class Robot(getattr(module, name)):
+        def __init__(self, _):
+            self.rg = self
+            made.append(self)
+
+        def check_ready(self):
+            return 0
+
+        def move(self, width, force):
+            forces.append(force)
+
+        def wait(self):
+            return 0
+
+        def width(self):
+            return 0.0
+
+        def run(self, times):
+            self.fingers(10)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(module, name, Robot)
+    monkeypatch.setattr(tp.settings, "load", dict)
+    monkeypatch.setattr(tt.torque_log, "OUT", tmp_path)
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+    monkeypatch.setattr("sys.argv", ["x", "run", *argv])
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    module.main()
+    assert (forces[0], made[0].clear) == want
+
+
+@pytest.mark.parametrize("argv", [["--force", "50"], ["--clear", "0"], ["--clear", "11"], ["--clear", "nan"], ["--clear", "a"]])
+def test_잘못된_힘과_여유는_거절(argv, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["tool_pick", "run", *argv])
+    with pytest.raises(SystemExit):
+        tp.main()
+
+
 def test_얇으면_바닥_가까이까지_내려가고_너무_얇으면_거절():
     assert grip_height(42.6, 1.0, 24, 14, 40)[2] is False
     z, tip, raised = grip_height(42.6, 1.0, 24, 14, 11)      # 2026-12-28에 미끄러진 몽키스패너
@@ -235,7 +281,7 @@ def test_헛집으면_잡음_신호가_켜져도_들지_않음(cls, monkeypatch,
     f = type("F", (Misses, Sim, tt.Tilt) if cls == "tilt" else (Misses, Sim), {"connect_torque": lambda self: None})(
         [BENCH, *hammer()], ["", ""])
     f.run(1)
-    assert f.log == ([-150, 60, -60, 150] if cls == "tilt" else [-150, 150])
+    assert f.log == ([-150, 150] if cls == "tilt" else [-150, 150])
 
 
 def test_손끝이_내려오는_길이는_OnRobot_도면과_같음():
@@ -260,6 +306,31 @@ def test_바닥_높이가_설정과_다르면_움직이지_않음():
     f = Sim([box((450, 0, TABLE + 20 - 100), (1400, 1400, 200)), *hammer(floor=TABLE + 20)], ["", "q"])
     f.run(1)
     assert f.log == [] and f.path is None
+
+
+def drawn(f, x0, x1, half, at=SPOT, deg=30.0):
+    """바닥의 공구 좌표 네모(길이 방향 x0~x1, 폭 2*half)를 화면의 윤곽으로"""
+    a = np.radians(deg)
+    P = np.array([[x0, -half], [x1, -half], [x1, half], [x0, half]], float) @ np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]]) + at
+    return f.project(f.camera(f.q), np.c_[P, np.full(4, TABLE + 20.0)])
+
+
+def test_화면_윤곽이_있으면_그것을_쓰고_높이는_깊이로_정함():
+    f = Sim([BENCH, *hammer()])
+    dep = f.look("")[1]
+    f.outlines = [drawn(f, -95, 95, 14)]
+    got = f.find(dep, f.q)
+    assert got.by_eye and abs(got.grasp.length - 190) < 6 and abs(got.top - 24) < 3
+    f.outlines = []
+    assert not f.find(dep, f.q).by_eye
+
+
+@pytest.mark.parametrize("line", ["납작한 것", "상자 밖"])
+def test_공구가_아닌_화면_윤곽은_버리고_깊이로_찾음(line):
+    f = Sim([BENCH, *hammer()])
+    f.outlines = [drawn(f, -60, 60, 10, at=SPOT + [0, 130])] if line == "납작한 것" else [np.array([[1200, 100], [1270, 100], [1270, 400], [1200, 400]])]
+    got = f.find(f.look("")[1], f.q)
+    assert not got.by_eye and np.hypot(*np.subtract(got.middle, SPOT)) < 5
 
 
 def test_찾은_뒤_옮기면_다시_찾음():
@@ -310,3 +381,62 @@ def test_팔의_케이블이_가까이_보여도_멀어지는_길은_감():
     assert not s.clear(between(start, away))
     s.stand(start)
     assert s.clear(between(start, away)) and not s.clear(between(start, closer))
+
+
+def at_pixel(f, x, y):
+    """화면의 (x, y)에 보이는 바닥의 자리"""
+    T = f.camera(f.q)
+    way = T[:3, :3] @ np.linalg.inv(f.K) @ [x, y, 1]
+    return (T[:3, 3] + way * (TABLE - T[2, 3]) / way[2])[:2]
+
+
+@pytest.mark.parametrize("by_eye", [True, False])
+def test_상자가_없으면_화면_가장자리의_공구도_찾음(by_eye):
+    f = Sim([])
+    f.q = tp.look_pose()
+    at = at_pixel(f, 1080, 360)                              # 전에는 노란 상자의 오른쪽 끝(1120)에 걸렸다
+    f.world = [BENCH, *hammer(at, 0)]
+    dep = f.look("")[1]
+    f.outlines = [drawn(f, -95, 95, 14, at, 0)] if by_eye else []
+    with pytest.raises(Stop, match="노란 상자 밖"):
+        f.find(dep, f.q)
+    f.roi = tp.WHOLE
+    got = f.find(dep, f.q)
+    assert got.by_eye == by_eye and np.hypot(*np.subtract(got.middle, at)) < 6 and abs(got.floor - TABLE) < 2
+
+
+@pytest.mark.parametrize("by_eye", [True, False])
+def test_상자가_없어도_가장자리의_큰_물건보다_가운데의_공구가_먼저임(by_eye):
+    f = Sim([])
+    f.q = tp.look_pose()
+    side, f.roi = at_pixel(f, 1200, 360), tp.WHOLE
+    f.world = [BENCH, *hammer(), box((*side, TABLE + 20), (60, 260, 40))]
+    dep = f.look("")[1]
+    f.outlines = [drawn(f, -30, 30, 130, side, 0), drawn(f, -95, 95, 14)] if by_eye else []
+    got = f.find(dep, f.q)
+    assert got.by_eye == by_eye and np.hypot(*np.subtract(got.middle, SPOT)) < 5
+
+
+def test_화면에_공구의_가운데를_흰_점으로_그림():
+    f = Sim([])
+    f.q, f.roi, f.world = tp.look_pose(), tp.WHOLE, [BENCH, *hammer()]
+    f.shots = [f.look("")]
+    _, dep, q = f.shots[0]
+    f.aim(dep, q)
+    f.found = f.found._replace(middle=tuple(np.add(f.found.middle, (20, 0))))      # 잡을 점과 겹치지 않게
+    img = f.paint(np.zeros((720, 1280, 3), np.uint8))
+    want = f.project(f.camera(q), np.array([[*f.found.middle, f.found.floor + f.found.top]]))[0]
+    white = np.argwhere((img == 255).all(-1))[:, ::-1]
+    assert len(white) > 40 and np.linalg.norm(white.mean(0) - want) < 2
+
+
+def test_상자가_없으면_노란_선을_그리지_않고_잘린_공구는_멈춤():
+    f = Sim([])
+    f.q, f.marks, f.roi = tp.look_pose(), (), tp.WHOLE
+    img = np.zeros((720, 1280, 3), np.uint8)
+    assert not f.paint(img.copy()).any()
+    f.roi = tp.ROI
+    assert f.paint(img.copy()).any()
+    f.roi, f.world = tp.WHOLE, [BENCH, *hammer(at_pixel(f, 1270, 360), 0)]
+    with pytest.raises(Stop, match="화면 밖"):
+        f.find(f.look("")[1], f.q)
