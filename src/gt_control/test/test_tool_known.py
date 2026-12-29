@@ -53,3 +53,17 @@ def test_등록_파일을_읽고_망가진_것은_따로_알림(tmp_path):
     items, bad = tk.load(str(tmp_path))
     assert [i["id"] for i in items] == ["wrench_01"] and [b[0] for b in bad] == ["bad.json"]
     assert tk.load(str(tmp_path / "없음")) == ([], [])
+
+
+def test_다음_이름은_비어_있는_번호이고_덮어쓰지_않음(tmp_path):
+    folder = str(tmp_path)
+    assert tk.next_id("wrench", [], folder) == "wrench_01"
+    tk.save_item(dict(SPANNER), folder)
+    (tmp_path / "wrench_02.json").write_text("{")                      # 망가진 파일의 이름도 피한다
+    items, _ = tk.load(folder)
+    assert tk.next_id("wrench", items, folder) == "wrench_03"
+    with pytest.raises(FileExistsError):
+        tk.save_item(dict(SPANNER), folder)
+    with pytest.raises(ValueError):
+        tk.save_item(dict(SPANNER, id="스패너"), folder)
+    assert json.loads((tmp_path / "wrench_01.json").read_text())["weight_g"] == 285

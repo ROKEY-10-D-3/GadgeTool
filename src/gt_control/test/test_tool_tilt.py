@@ -37,7 +37,12 @@ class TiltSim(tt.Tilt, Sim):
 
     def move(self, width, force):
         super().move(width, force)
-        self.taken = self.q[5]
+        self.taken, self.taken_q = self.q[5], self.q.copy()
+
+    def heading(self):
+        """들고 있는 공구가 지금 위에서 보아 향한 각(도). 잡은 뒤 손이 돈 만큼 공구도 돈다. J1이 돌아도 돈다(웹캠 앞으로 옮길 때)."""
+        a, b = (tt.forward(q)[-1][:2, 0] for q in (self.taken_q, self.q))
+        return self.deg + np.degrees(np.arctan2(a[0] * b[1] - a[1] * b[0], a @ b))
 
     def torque(self):
         self.reads += 1
@@ -49,7 +54,7 @@ class TiltSim(tt.Tilt, Sim):
                 weight -= (abs(moment) - self.friction) / 0.1
                 moment = np.sign(moment) * self.friction
             out[4] += self.stick                             # 공구를 든 동안 J5에만 생기는 마찰 오차
-            a = np.radians(self.deg - (self.q[5] - self.taken))    # 손이 아래를 보므로 J6이 +로 돌면 위에서 보아 시계 방향이다
+            a = np.radians(self.heading())
             at = np.append(np.array(self.posx()[:2]) / 1000, 0.1)
             out += felt(self.q, weight, at + moment / weight * np.array([np.cos(a), np.sin(a), 0]))
         return out

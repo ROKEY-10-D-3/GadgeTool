@@ -9,6 +9,7 @@ from test_tool_pick import SPOT, hammer
 from test_tool_tilt import G, TiltSim, felt, quick  # noqa: F401
 
 from gt_control import tool_balance as tb
+from gt_control import tool_known
 from gt_control import tool_pick as tp
 from gt_control.tool_tilt import Point
 
@@ -41,7 +42,7 @@ class BalanceSim(tb.Balance, TiltSim):
                 arm = (LONG[1] - x if moment > 0 else x - LONG[0]) / 1000
                 weight -= (abs(moment) - self.friction) / arm
                 moment = np.sign(moment) * self.friction
-            a = np.radians(self.deg - (self.q[5] - self.taken))
+            a = np.radians(self.heading())
             at = np.append(np.array(self.posx()[:2]) / 1000, 0.1)
             out += felt(self.q, weight, at + moment / weight * np.array([np.cos(a), np.sin(a), 0]))
         return out
@@ -472,3 +473,24 @@ def test_크기가_같은_등록_공구는_무게로_확인(tmp_path, monkeypatc
     assert ("새로 등록할까요?" in f.asked) == (answer is not None)
     assert fewest <= len(f.spots) <= most and np.abs(f.q - tp.HOME).max() < 0.1
     assert f.match is None                          # 무게로 확인을 마쳤다
+
+
+@pytest.mark.parametrize("name, saved", [("", "new_01"), ("my-spanner", "my-spanner"), ("나쁜 이름", "new_01")])   # YOLO가 못 보면 --tool 이름(new)이 종류
+def test_등록하면_끝난_뒤_이름을_묻고_파일로_남김(tmp_path, monkeypatch, name, saved):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = asking(BalanceSim(30, answers=["", "", "y"] + [""] * 12), monkeypatch)
+    real = f.ask
+    f.ask = lambda text, note, *a: name if note == "등록 이름" else real(text, note, *a)
+    f.run()
+    item = json.loads((tmp_path / "tools" / f"{saved}.json").read_text(encoding="utf-8"))
+    meta, _ = summary(tmp_path)
+    assert item["center_mm"] == round(meta["center_mm"], 1) and item["sure"] and not item["in_db"]
+    assert abs(item["weight_g"] - 290) < 60 and item["center_toward"] == "head" and item["from_head_mm"] > 0
+    assert item["record"].endswith("-balance-new") and item["force_n"] == f.force
+
+
+def test_묻지_않으면_등록_파일을_남기지_않음(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool_known, "ITEMS", str(tmp_path / "tools"))
+    f = BalanceSim(30)
+    f.run()
+    assert not (tmp_path / "tools").exists()

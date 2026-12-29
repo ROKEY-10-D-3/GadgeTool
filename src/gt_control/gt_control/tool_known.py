@@ -10,6 +10,7 @@
 """
 import json
 import os
+import re
 from typing import NamedTuple
 
 import cv2
@@ -35,9 +36,9 @@ class Match(NamedTuple):
     why: str
 
 
-def load(folder=ITEMS):
+def load(folder=None):
     """등록된 공구들. 읽지 못한 파일은 (파일 이름, 까닭)으로 따로 돌려준다."""
-    items, bad = [], []
+    folder, items, bad = folder or ITEMS, [], []
     if not os.path.isdir(folder):
         return items, bad
     for name in sorted(os.listdir(folder)):
@@ -51,6 +52,32 @@ def load(folder=ITEMS):
         except (OSError, ValueError, KeyError, TypeError) as e:
             bad.append((name, str(e)))
     return items, bad
+
+
+def next_id(kind, items, folder=None):
+    """kind_01, kind_02처럼 비어 있는 다음 이름. 읽지 못한 파일의 이름도 피한다."""
+    folder = folder or ITEMS
+    used = {i["id"] for i in items} | ({n[:-5] for n in os.listdir(folder)} if os.path.isdir(folder) else set())
+    k = 1
+    while f"{kind}_{k:02d}" in used:
+        k += 1
+    return f"{kind}_{k:02d}"
+
+
+def good_id(text):
+    return bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", text))
+
+
+def save_item(item, folder=None):
+    """한 자루를 folder/id.json으로 남긴다. 같은 이름이 있으면 덮어쓰지 않고 FileExistsError. 남긴 경로."""
+    folder = folder or ITEMS
+    if not good_id(item["id"]):
+        raise ValueError(f"이름에는 영문 소문자, 숫자, _, -만 쓸 수 있습니다: {item['id']}")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, item["id"] + ".json")
+    with open(path, "x", encoding="utf-8") as f:                 # "x": 있으면 실패한다
+        f.write(json.dumps(item, ensure_ascii=False, indent=2) + "\n")
+    return path
 
 
 def kind_of(outline, named, shape):

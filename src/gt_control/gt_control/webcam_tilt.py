@@ -26,8 +26,10 @@ from gt_vision.webcam_tool import SHORT, tilt, turn_to_side
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings, torque_log
+from gt_control.auto_calib import TCP_LENGTH, forward, joints_for
 from gt_control.posture import LIMIT, problem
 from gt_control.robot import Stop
+from gt_control.space import between
 from gt_control.ruler_hover import start
 from gt_control.tool_balance import Balance
 from gt_control.tool_pick import LOWEST, WHOLE
@@ -41,6 +43,12 @@ log = get_logger("webcam_tilt")
 SHOTS, ENOUGH = 7, 4          # 찍는 장수와, 그 가운데 공구를 찾아야 하는 장수
 FLOOR_SPIN = 15.0             # 바닥 가까이에서 손목을 돌리는 속도(도/초). 끝이 바닥에 스쳐도 손끝에서 돌지 않게 공중(30)보다 느리게. 임시값
 HOVER = 3.0                   # 옆모습 쪽으로 돌리기 전에 띄우는 높이(mm). 2026-12-29 바닥에 댄 채 돌리다 손끝에서 돌아가 놓쳤다
+VIEWS = ((600.0, 0.0, 200.0), (550.0, 0.0, 200.0), (500.0, 0.0, 220.0), (450.0, 0.0, 250.0))
+                              # 웹캠 앞 보는 자리 후보. TCP의 (x, y, z) mm, 베이스 기준. 앞의 것부터, 팔이 닿고 손목을 돌릴 수 있고
+                              # 손목 카메라로 비어 있음을 본 곳을 쓴다. 비우면 잡은 자리 위에서 잰다. 임시값
+                              # 12-28 웹캠 보정으로 계산하면 앞의 것일수록 공구가 화면 아래쪽에 보여 뒤가 흰 판이다(600, 200: 약 637, 260).
+                              # 잡은 자리 위에서 재면 빈손 사진에 놓은 공구가 찍혀 윤곽이 두 개가 합쳐졌다(2026-12-29 12:23)
+CARRY = 10.0                  # 공구를 들고 보는 자리로 오가는 관절 속도(도/초)
 NEAR = 60.0                   # 잡은 곳에서 이보다 먼(픽셀) 것은 다른 공구로 본다
 CLOSE_UP = 180                # 기록으로 남기는 사진의 절반 크기(픽셀). 공개 저장소에 올리므로 사람이 있는 둘레는 자른다
 TILTED, AGREE = 3.0, 8.0      # 기울기가 이보다 작으면(도) 수평으로 보고, 두 번 잰 것이 이보다 다르면 믿지 않는다
@@ -257,6 +265,7 @@ class Side:
     side_eye = None
     turns = None              # J6을 돌릴 두 이동량. 앞의 것은 잡은 채 바닥에서, 뒤의 것(180도)은 들고 공중에서 돈다
     floor_turned = 0.0        # 이번에 공구를 바닥에서 돌린 각(도, 위에서 보아 반시계가 +). 공구는 그 방향 그대로 놓인다
+    view = None               # 보는 자리의 (관절각, 180도 돌리는 J6 이동량, 공구가 돌아간 각, TCP 자리). fits가 정한다
 
     def connect_gripper(self):
         super().connect_gripper()
@@ -311,9 +320,69 @@ class Side:
                 except Exception as e:                       # 기록을 못 해도 멈춘 까닭을 가리지 않는다
                     log.warning(f"실패한 기록을 남기지 못했습니다: {e}")
 
+    def view_pose(self, down):
+        """웹캠 앞 보는 자리(VIEWS 가운데 하나)의 관절각. 잡을 때와 같은 손목 방향으로 옮긴 뒤, 옆모습이 보이게 J6만 돌린다.
+        ((관절각, 180도 돌리는 J6 이동량, 위에서 보아 공구가 돌아간 각, TCP 자리), "") 또는 (None, 까닭)"""
+        why = []
+        for where in VIEWS:
+            T = forward(down)[-1].copy()
+            T[:3, 3] = np.array(where) - T[:3, 2] * TCP_LENGTH   # 손끝이 where에 오는 플랜지 자리
+            q = joints_for(T, down)
+            if q is None:
+                why.append(f"{where[:2]}: 팔이 닿지 않음")
+                continue
+            if not self.space.clear([q]):
+                why.append(f"{where[:2]}: 손목 카메라로 비어 있음을 보지 못함")
+                continue
+            if not self.in_webcam(where):
+                why.append(f"{where[:2]}: 웹캠 화면 밖")
+                continue
+            plans, way = side_turns(q, self.side_eye.turn(self.found.grasp.handle_deg, *where[:2]))
+            for first, second in plans:
+                at = q + [0, 0, 0, 0, 0, first]
+                if not any(problem(v, self.table) for v in (at, at + [0, 0, 0, 0, 0, second])):
+                    return (at, second, first * way, where), ""
+            why.append(f"{where[:2]}: 손목을 돌릴 수 없음")
+        return None, "웹캠 앞 보는 자리로 갈 수 없습니다(" + ", ".join(why) + ")."
+
+    def in_webcam(self, where, half=120.0):
+        """보는 자리에 든 공구의 가운데와 양 끝(좌우 half mm)이 웹캠 화면 안에 드는지. 웹캠 보정이 없으면(시험) True"""
+        cam = getattr(self.side_eye, "webcam", None)
+        if cam is None:
+            return True
+        x, y, z = where
+        try:
+            uv = np.asarray(cam.to_pixel(np.array([[x, y - half], [x, y], [x, y + half]]), z - TIP), float)
+        except BadCalibration:
+            return False
+        w, h = cam.size
+        return bool(np.isfinite(uv).all() and (uv[:, 0] > 0).all() and (uv[:, 0] < w).all() and (uv[:, 1] > 0).all() and (uv[:, 1] < h).all())
+
+    def carry(self, goal, text):
+        """관절 이동으로 CARRY(도/초)만큼 천천히. 들고 있으면 가는 동안 놓쳤는지도 본다."""
+        path = between(self.robot.posj(), goal)
+        if not self.space.clear(path):
+            raise Stop("웹캠 앞 보는 자리로 오가는 길에 여유가 부족해 멈췄습니다. 직접교시로 옮겨 주세요.")
+        turn = float(np.abs(np.subtract(goal, self.robot.posj())).max())
+
+        def left():
+            self.check_held()
+            return float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0
+        self.watch(lambda: self.robot.start_joint(goal, CARRY), left, turn / CARRY * 2 + 8, text)
+
     def fits(self, above, down):
-        """옆모습이 보이게 돌리고 또 180도 돌릴 수 있으면 그 이동량을 정해 둔다."""
+        """옆모습이 보이게 돌리고 또 180도 돌릴 수 있으면 그 이동량을 정해 둔다.
+        VIEW가 있으면 바닥에서 돌리지 않고 웹캠 앞 보는 자리로 옮겨 거기서 돌린다."""
         g = self.found.grasp
+        if VIEWS:
+            got, why = self.view_pose(down)
+            self.view, self.no_turn = got, why
+            if got is None:
+                return False
+            self.turns, self.yawed = (0.0, got[1]), got[2]
+            log.info(f"잡고 그 자리에서 높이 {got[3][2]:.0f}mm로 들어 웹캠 앞 {got[3][:2]}로 옮기고, 손목을 {self.yawed:+.0f}도 돌려 옆모습을 보인 뒤 "
+                     "잽니다. 빈손 사진도 같은 자리에서 찍습니다.")
+            return True
         plans, way = side_turns(down, self.side_eye.turn(g.handle_deg, *g.point))
         for first, second in plans:
             low, high = min(0, first, first + second), max(0, first, first + second)
@@ -352,8 +421,15 @@ class Side:
 
     def both(self, rows, key):
         """옆모습이 웹캠에 보이는 방향에서 재고, 거기서 180도 돌려 또 재고, 처음으로 되돌아온다.
-        공구는 들기 전에 바닥에서 돌려 두었고, 그 방향 그대로 놓았으므로 빈손도 같은 자세에서 잰다."""
+        VIEW가 있으면 그 자리에서 똑바로 올라가 웹캠 앞 보는 자리로 옮겨 재고, 같은 길로 돌아와 원래 높이로 내려간다.
+        들고 잴 때와 빈손으로 잴 때 같은 관절각이라 토크도 웹캠 사진도 그대로 견줄 수 있고, 빈손 사진에 놓은 공구가 찍히지 않는다.
+        VIEW가 없으면 공구는 들기 전에 바닥에서 돌려 두었고, 그 방향 그대로 놓았으므로 빈손도 같은 자세에서 잰다."""
         self.rows = rows                                     # 도중에 놓쳐도 그때까지 잰 것을 남긴다
+        if self.view is not None:
+            low = self.robot.posx()[2]
+            self.line(max(self.view[3][2], low), "이동: 보는 높이로 똑바로 올리기")   # 낮게 옮기다 다른 공구에 닿지 않게
+            up = self.robot.posj()
+            self.carry(self.view[0], "이동: 웹캠 앞 보는 자리로" + (" (공구를 들고 천천히)" if key == "held" else " (빈손)"))
         here, second = self.robot.posj(), self.turns[1]
         for turned, by in (("", 0.0), (TURNED, second)):
             if turned:
@@ -364,6 +440,9 @@ class Side:
             elif turned in self.frames:                      # 들고 찍은 것과 같은 자세의 빈손 사진
                 self.backs[turned] = self.side_eye.grab(*self.frames[turned]["at"])
         self.spin(here, "이동: 손목 되돌리기")
+        if self.view is not None:
+            self.carry(up, "이동: 잡았던 자리 위로 돌아가기")
+            self.line(low, "이동: 원래 높이로 내려가기")
 
     def webcam_angles(self):
         """돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도, 화살표 쪽이 올라가면 +). 못 쟀으면 None"""

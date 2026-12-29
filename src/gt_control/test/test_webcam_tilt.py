@@ -47,9 +47,7 @@ class FakeSide:
 
     def grab(self, x, y, z, heading):
         """찍는 순간의 실제 방향을 기억해 둔다. 빈손일 때도 불린다."""
-        true = self.sim.deg + tt.forward(self.sim.q)[-1][:2, 0] @ [0, 0]
-        a, b = (tt.forward(q)[-1][:2, 0] for q in (np.r_[self.sim.q[:5], self.sim.taken], self.sim.q))
-        true += np.degrees(np.arctan2(a[0] * b[1] - a[1] * b[0], a @ b))
+        true = self.sim.heading()
         if self.sim.held is not None:
             self.seen.append(((true + 180) % 360 - 180, (heading - true + 180) % 360 - 180))
         return dict(true=true, at=(x, y, z, heading))

@@ -14,6 +14,8 @@
 처음 잡기 전에 등록된 공구인지 가른다(tool_known). YOLO가 답한 종류와 손목 카메라로 잰 길이, 폭이 맞는 등록 공구가 없으면
 "공구 등록을 진행할까요?"를 묻고, y일 때만 잡는다. 크기가 맞는 등록 공구가 있으면 들어서 무게까지 견준다. 무게도 같으면 끝내고,
 다르면 새로 등록할지 다시 묻는다. 같은 스패너라도 재질과 무게가 다르면 다른 공구로 본다.
+등록하기로 했으면 끝나고 홈포즈로 돌아온 뒤 이름을 묻고(Enter = wrench_01처럼 다음 번호), 길이, 폭, 무게, 무게중심, 쥐는 힘과
+기록 위치를 ~/gadgetool_data/tools/이름.json에 남긴다. 다음 실행부터 이 파일로 같은 공구를 알아본다. DB에는 아직 넣지 않는다.
 
 한 곳을 잡아 들고 재는 순서는 tool_tilt와 같다. 잴 때마다 무게중심을 '잡은 곳 + 기우는 힘 / 무게'로 어림하고, 아직 잡아 보지 않은 쪽으로
 20~40mm 옮긴다. 무게중심의 양쪽을 다 잡아 보았고 그 근처도 잡아 보았으면 끝낸다.
@@ -43,7 +45,7 @@ from rclpy.logging import get_logger
 from gt_control import grip, settings, torque_log
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
-from gt_control.tool_known import identify, kind_of, ko, load, weight_ok
+from gt_control.tool_known import good_id, identify, kind_of, ko, load, next_id, save_item, weight_ok
 from gt_control.tool_pick import WHOLE, Dropped, find, grip_options
 from gt_control.tool_shoot import Web
 from gt_control.tool_tilt import LIFT, LIGHT, MIN_MOMENT, SMALL, STRAY, Point, Tilt
@@ -231,6 +233,7 @@ class Balance(Tilt):
         self.moments, self.lost, self.fell, self.barred, self.heads, self.sizes = [], [], [], [], [], []
         self.calls, self.grounded, self.settled = {}, [], None
         self.match, self.end_now = None, False               # 등록된 공구인지(tool_known.Match). 무게로 확인하면 지운다
+        self.registering, self.kind, self.kind_conf, self.ended_ok = False, "", 0.0, False
         return super().begin()
 
     def spot(self, f, axis):
@@ -453,11 +456,13 @@ class Balance(Tilt):
             log.warning(f"등록된 공구 파일 {name}을 읽지 못해 빼고 봅니다: {why}")
         score = kind_of(self.found.outline, self.named_seen, self.shape) if self.named_seen else {}
         self.match = m = identify(score, self.found.grasp.length, float(np.max(self.first[1])), items)
+        self.kind, self.kind_conf = m.kind, m.conf
         log.info(f"공구 판단: {m.why}")
         if m.state == "known":
             return True
         if self.ask("  등록되지 않은 공구입니다. 공구 등록을 진행할까요? (y = 진행, Enter = 끝내기): ", "공구 등록을 진행할까요?") in YES:
             log.info("공구 등록을 진행합니다. 옮겨 잡으며 무게중심을 찾습니다.")
+            self.registering = True
             return True
         log.info("등록하지 않기로 해 공구를 잡지 않고 끝냅니다.")
         return False
@@ -483,6 +488,7 @@ class Balance(Tilt):
             log.info(f"모양은 {item['id']}와 같지만 무게가 다릅니다(느낀 무게 {felt:.0f}g, 등록 {float(item['weight_g']):.0f}g).")
             if self.ask("  다른 공구로 보입니다. 새로 등록할까요? (y = 진행, Enter = 끝내기): ", "새로 등록할까요?") in YES:
                 log.info("공구 등록을 진행합니다. 옮겨 잡으며 무게중심을 찾습니다.")
+                self.registering = True
             else:
                 log.info("등록하지 않기로 해 끝냅니다.")
                 self.end_now = True
@@ -491,6 +497,7 @@ class Balance(Tilt):
         begun = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
             super().run(TRIES)
+            self.ended_ok = True                             # 멈추거나 Ctrl+C로 끝났으면 등록을 묻지 않는다
         finally:                                             # 중간에 멈춰도 잰 것은 남긴다
             if getattr(self, "match", None) is not None and self.match.state == "known" and self.moments:
                 log.info(f"{self.match.item['id']}와 무게로 같은 공구인지 끝내 확인하지 못했습니다.")
@@ -544,6 +551,43 @@ class Balance(Tilt):
         for s in said:
             log.info(s)
         log.info(f"무게중심{'' if sure else ' 어림값'}: {where}. 저장: {folder}")
+        if self.registering and getattr(self, "ended_ok", False):
+            self.register(dict(center_mm=n.center, error_mm=error, weight_g=grams, sure=sure, head=side == "머리",
+                               length_mm=max(self.sizes)[0], record=folder))
+
+    def register(self, got):
+        """등록 파일(tool_known.ITEMS/이름.json)을 남긴다. 로봇이 홈포즈로 돌아온 뒤에 묻는다. DB에는 아직 넣지 않는다."""
+        if not got["sure"] and self.ask("  확인이 끝나지 않은 어림값입니다. 그래도 등록할까요? (y = 등록, Enter = 등록 안 함): ",
+                                        "그래도 등록할까요?") not in YES:
+            log.info("등록 파일을 남기지 않았습니다. 무게중심 기록은 위 폴더에 있습니다.")
+            return
+        items, _ = load()
+        kind = self.kind or re.sub(r"[^a-z0-9]+", "_", self.options.tool.lower()).strip("_") or "tool"
+        default = next_id(kind, items)
+        name = self.ask(f"  등록 이름 (Enter = {default}, 영문 소문자·숫자·_·-): ", "등록 이름") or default
+        if not good_id(name) or name in {i["id"] for i in items}:
+            log.info(f"'{name}'은 쓸 수 없거나 이미 있는 이름이라 {default}로 등록합니다.")
+            name = default
+        try:
+            record = str(got["record"].relative_to(torque_log.OUT.parents[2]))
+        except ValueError:
+            record = str(got["record"])
+        r1 = lambda v: round(float(v), 1)                     # noqa: E731
+        item = dict(id=name, kind=kind, yolo_conf=round(self.kind_conf, 3), registered=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    commit=torque_log.commit(), length_mm=r1(got["length_mm"]), width_mm=r1(np.max(self.first[1])),
+                    weight_g=r1(got["weight_g"]), center_mm=r1(got["center_mm"]), center_toward="head" if got["head"] else "arrow",
+                    from_head_mm=r1(got["length_mm"] / 2 - got["center_mm"]) if got["head"] else None,
+                    error_mm=r1(got["error_mm"]), sure=got["sure"], force_n=self.force, clear_mm=self.clear, record=record,
+                    captures=os.path.join(settings.DATA_DIR, "webcam_captures") if self.side_eye else None,
+                    dataset=os.path.join(settings.DATA_DIR, "webcam_dataset") if self.side_eye else None,
+                    in_db=False, yolo_trained=False, note=self.options.note)
+        try:
+            path = save_item(item)
+        except (OSError, ValueError) as e:
+            log.error(f"등록 파일을 남기지 못했습니다: {e}")
+            return
+        log.info(f"등록했습니다: {name} ({ko(kind)}, 길이 {item['length_mm']:.0f}mm, 폭 {item['width_mm']:.0f}mm, 무게 {item['weight_g']:.0f}g). "
+                 f"파일: {path}. 다음부터 같은 공구로 알아봅니다. DB에는 아직 넣지 않았습니다.")
 
 
 def parse(argv=None):
