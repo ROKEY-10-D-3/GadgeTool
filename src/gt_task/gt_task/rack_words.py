@@ -14,7 +14,8 @@ _KEEP = re.compile(f"(?:{_SMALL}|상태|상황|모습|이대로|대로)*(?:저�
 _SAVED = "저장(?:한|해둔|해놓은|된)?(?:거|것|상태|때)?|아까|그때"
 _DIFF = re.compile(f"(?:{_SMALL}|{_SAVED}|하고|이랑|랑|과|와|상태|뭐)*(?:비교{_PLEASE}|(?:달라진|바뀐|다른)(?:거|것|데|점)(?:이|가)?(?:있어요?|뭐야|{_SEE})?"
                    f"|(?:달라졌|바뀌었|바꼈)(?:어요?|나요?|는지{_SEE}))")
-_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
+_DONE = "(?:(?:작업|일)[이은]?다?)?끝났(?:어요?|으니까?)"
+_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
 _WHERE = re.compile("(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
 
 
@@ -97,7 +98,7 @@ def understand(text, aliases, known):
         return "save", []
     if _DIFF.fullmatch(whole) and (rack or saved):
         return "diff", []
-    if _TIDY.fullmatch(whole):
+    if _TIDY.fullmatch(whole) and "가위" not in whole and not re.search(r"[?？]\W*$", text):   # 가, 위는 조사로도 읽힌다
         return "tidy", "saved" if saved else "home"
     if _LOOK.fullmatch(whole) and (rack or re.search("걸려|걸린|걸렸", whole)):
         return "list", []
@@ -261,7 +262,7 @@ def tidy(state, board, target):
             why = "저장한 곳이 지금 정해 둔 자리와 달라요"
         else:
             ok, _, way, _ = board.fit(tool, ids)
-            if not ok or board.sizes[way]["way"] != "head":  # board_return이 거는 것은 아직 머리를 얹는 공구뿐이다
+            if not ok or board.sizes[way]["way"] not in ("head", "hole"):
                 why = "아직 로봇이 걸 줄 몰라요"
         out.append({"tool": tool, "to": ids, "why": why})
     for t in [*now, *(r["tool"] for r in state["lying"])]:

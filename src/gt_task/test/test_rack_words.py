@@ -3,7 +3,7 @@ import time
 from pathlib import Path
 
 import pytest
-from gt_task import rack_words as r
+from gt_task import places, rack_words as r
 from gt_task.places import EMPTY, FULL, UNKNOWN, Board
 
 BOARD = Board(Path(__file__).resolve().parents[2] / "gt_control/test/scene")
@@ -24,15 +24,25 @@ def rack(*hooks, homes=None, lying=()):
     ("지금 거치대 상태를 저장해놔", ("save", [])), ("이대로 기억해 놔", ("save", [])),
     ("저장한 거랑 비교해줘", ("diff", [])), ("거치대 뭐 바뀌었어?", ("diff", [])),
     ("정리해줘", ("tidy", "home")), ("공구 전부 제자리에 정리해줘", ("tidy", "home")), ("아까 상태대로 정리해줘", ("tidy", "saved")),
+    ("다 끝났어 정리해줘", ("tidy", "home")), ("작업 끝났어, 정리해 줘", ("tidy", "home")),
+    ("작업은 다 끝났어, 정리해줘", ("tidy", "home")), ("일 다 끝났어 정리해줘", ("tidy", "home")), ("작업 끝났으니 정리해줘", ("tidy", "home")),
+    ("이제 정리해", ("tidy", "home")), ("공구 정리해줘", ("tidy", "home")),
     ("망치 어디 있어?", ("where", "hammer")), ("커터칼 어디 있는지 알려줘", ("where", "cutter"))])
 def test_알아듣는_말(text, want):
     assert r.understand(text, ALIASES, {1, 2, 3}) == want
 
 
 @pytest.mark.parametrize("text", ["망치 줘", "망치 걸어놔", "커터칼 정리해줘", "망치 2번에 걸어놔", "봐봐", "오늘 회의 정리해줘", "멈춰", "이거 자를 거야",
-                                  "정리하지 마", "2번 후크 보지 마", "뭐 있어", "", "뭐가" * 100])
+                                  "다 끝났어 가위 정리해줘", "정리하지 마", "정리 안 해도 돼", "정리해야 하나?", "이제 정리해?", "다 끝났어, 이제 정리해?!",
+                                  "2번 후크 보지 마", "뭐 있어", "", "뭐가" * 100])
 def test_다른_말은_넘김(text):
     assert r.understand(text, ALIASES, {1, 2, 3}) is None
+
+
+def test_공구를_말하면_그것만_반납():
+    text = "망치 정리해줘"
+    assert r.understand(text, ALIASES, {1, 2, 3}) is None
+    assert places.understand(text, ALIASES, {1, 2, 3}) == ("return", "hammer", [])
 
 
 def test_없는_번호():
@@ -65,9 +75,9 @@ def test_정리할_것():
     homes = {"hammer": [B, C], "wrench": [A]}
     state = rack((UNKNOWN, []), (EMPTY, []), (EMPTY, []), homes=homes, lying=["wrench", "cutter"])
     steps = r.tidy(state, BOARD, homes)
-    assert [(s["tool"], bool(s["why"])) for s in steps] == [("hammer", False), ("wrench", True), ("cutter", True)]
+    assert [(s["tool"], bool(s["why"])) for s in steps] == [("hammer", False), ("wrench", False), ("cutter", True)]
     text, tool = r.tidy_words(state, steps)
-    assert tool == "hammer" and "2, 3번에 걸까요?" in text and "렌치는 직접" in text and "커터칼은 직접" in text
+    assert tool == "hammer" and "2, 3번에 걸까요?" in text and "다음은 렌치" in text and "커터칼은 직접" in text
     for hook in (EMPTY, ["wrench"]), (FULL, []):                                    # 자리가 비지 않았으면 묻지 않는다
         now = rack((EMPTY, []), (FULL, hook[1]), (EMPTY, []), homes=homes)
         assert r.tidy_words(now, r.tidy(now, BOARD, {"hammer": [B, C]}))[1] == ""
@@ -76,6 +86,12 @@ def test_정리할_것():
     done = rack((FULL, ["wrench"]), (FULL, ["hammer"]), (FULL, ["hammer"]), homes=homes)
     assert r.tidy_words(done, r.tidy(done, BOARD, homes)) == ("모두 제자리에 있어요.", "")
     assert "정해 둔 자리가 아직" in r.tidy_words(rack(), [])[0]
+
+
+def test_치수가_없으면_직접_정리():
+    state = rack((EMPTY, []), homes={"saw": [A]})
+    text, tool = r.tidy_words(state, r.tidy(state, BOARD, state["homes"]))
+    assert not tool and "톱은 직접 정리해 주세요" in text
 
 
 def test_확인하지_못한_후크는_공구를_본_때로_말함():
