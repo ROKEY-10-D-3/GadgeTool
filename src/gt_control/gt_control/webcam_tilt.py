@@ -87,6 +87,36 @@ def held_outline(held, empty, grip, scale):
     return cv2.convexHull(points.astype(np.int32))[:, 0].astype(float), ""
 
 
+def save_sample(folder, img, outline, name, info):
+    """들린 공구의 옆모습 학습 자료를 남긴다. images/에 그리지 않은 원본, labels/에 YOLO 분할 라벨(번호 x1 y1 x2 y2 ..., 0~1),
+    classes.txt에 번호마다의 이름, samples.csv에 잰 값. 윤곽은 빈손 사진과의 차이로 찾은 볼록 껍질이라 실제 모양보다 조금 크다.
+    사람이 찍힐 수 있어 저장소에는 넣지 않는다. 학습에 쓰기 전에 사람이 맞는 것만 고른다. 남긴 파일 이름(확장자 없이)."""
+    os.makedirs(os.path.join(folder, "images"), exist_ok=True)
+    os.makedirs(os.path.join(folder, "labels"), exist_ok=True)
+    names_file = os.path.join(folder, "classes.txt")
+    names = open(names_file, encoding="utf-8").read().split() if os.path.exists(names_file) else []
+    name = name or "tool"
+    if name not in names:
+        names.append(name)
+        with open(names_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(names) + "\n")
+    stem = datetime.now().strftime("%m%d_%H%M%S_%f")[:-3] + f"_{name}"
+    h, w = img.shape[:2]
+    cv2.imwrite(os.path.join(folder, "images", stem + ".jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    xy = np.clip(np.asarray(outline, float) / [w, h], 0, 1)
+    with open(os.path.join(folder, "labels", stem + ".txt"), "w") as f:
+        f.write(f"{names.index(name)} " + " ".join(f"{v:.5f}" for v in xy.ravel()) + "\n")
+    table = os.path.join(folder, "samples.csv")
+    row = dict(file=stem, tool=name, **info)
+    new = not os.path.exists(table)
+    with open(table, "a", newline="", encoding="utf-8") as f:
+        out = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            out.writeheader()
+        out.writerow(row)
+    return stem
+
+
 def lean(deg):
     """웹캠으로 본 기울기를 사람이 읽을 글로. +면 화살표 쪽이 올라간 것이다."""
     if abs(deg) < TILTED:
@@ -366,6 +396,16 @@ class Side:
             self.captures[turned] = got["full"]
             if got["outline"] is not None:
                 eye.drawn = got["outline"].astype(np.int32)
+            if deg is not None and got["how"] == "빈손 사진과 비교":      # 사람이 표시하지 않아도 되는 옆모습 학습 자료
+                try:
+                    x, y, z, heading = self.frames[turned]["at"]
+                    stem = save_sample(os.path.join(settings.DATA_DIR, "webcam_dataset"), self.frames[turned]["img"], got["outline"],
+                                       self.options.tool, dict(time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), degrees=round(deg, 2),
+                                                               turned=bool(turned), grip_mm=round(self.offset(), 1), x=round(x, 1),
+                                                               y=round(y, 1), z=round(z, 1), heading=round(heading, 1)))
+                    log.info(f"학습 자료를 남겼습니다: webcam_dataset/images/{stem}.jpg")
+                except Exception as e:                       # 자료를 못 남겨도 재기는 계속한다
+                    log.warning(f"학습 자료를 남기지 못했습니다: {e}")
             name = "180도 돌린 뒤: " if turned else "돌리기 전: "
             lines.append(name + (lean(deg) + f" ({got['how']})" if deg is not None else f"못 잼 ({why})"))
             log.info(f"웹캠으로 본 기울기({name[:-2]}): " + (f"{deg:+.1f}도 (화살표 쪽이 올라가면 +, {got['how']})" if deg is not None else f"못 잼, {why}"))

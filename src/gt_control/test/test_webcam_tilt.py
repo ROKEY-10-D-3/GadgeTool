@@ -251,3 +251,15 @@ def test_빈손_사진과의_차이로_들린_공구의_윤곽을_찾음():
     assert wt.held_outline(empty, empty, (640, 400), 2.0)[0] is None
     bright = np.clip(held.astype(int) + 90, 0, 255).astype(np.uint8)    # 조명이 크게 바뀌면 믿지 않는다
     assert "너무 많이" in wt.held_outline(bright, empty, (640, 400), 2.0)[1]
+
+
+def test_학습_자료는_원본과_YOLO_분할_라벨로_남음(tmp_path):
+    img = np.full((720, 1280, 3), 200, np.uint8)
+    outline = np.array([[340.0, 380], [940, 360], [940, 400], [340, 420]])
+    stem = wt.save_sample(str(tmp_path), img, outline, "spanner", dict(degrees=-4.2))
+    wt.save_sample(str(tmp_path), img, outline, "hammer", dict(degrees=1.0))
+    label = (tmp_path / "labels" / f"{stem}.txt").read_text().split()
+    assert label[0] == "0" and len(label) == 9 and float(label[1]) == pytest.approx(340 / 1280, abs=1e-4)
+    assert (tmp_path / "images" / f"{stem}.jpg").exists()
+    assert (tmp_path / "classes.txt").read_text().split() == ["spanner", "hammer"]
+    assert len((tmp_path / "samples.csv").read_text().splitlines()) == 3
