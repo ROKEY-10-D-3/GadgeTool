@@ -25,8 +25,10 @@ from gt_control.tool_pick import look_pose
 from gt_control.tool_shoot import HOME, Web
 
 log = get_logger("overview")
-RACK = ("rack", (0, 160, 40), (80, -8))
-AREAS = ("desk", "rack", "all")
+# 후크 8개와 아래 200mm가 다 보이는 관절각. 2026-12-29에 후보 1만 9천 개에서 골랐다.
+# 관절 한계까지 32.9도, 주변까지 145mm. 전에는 5번 관절이 135.18도라 로봇이 거절했다
+RACK = np.array([42.66, 3.53, 83.9, -76.24, 102.14, -76.27])
+AREAS = ("desk", "rack", "all", "home")      # home은 찍지 않고 홈포즈로만 간다
 
 
 def check_hooks(C, K, shape):
@@ -57,10 +59,25 @@ def original_pixel(x, y, shape):
 
 
 class Overview(Scan):
-    def ask(self, text, note):
+    plan_text = ""
+
+    def discard(self):
         while select.select([sys.stdin], [], [], 0)[0]:       # 이동 중에 미리 누른 Enter는 버린다
-            if not sys.stdin.readline():
+            line = sys.stdin.readline()
+            if not line:
                 raise Stop("터미널 입력이 끊겼습니다.")
+            if self.plan_text and line.strip().lower() in ("q", "ㅂ"):
+                raise Stop("터미널에서 정지를 요청했습니다.")
+
+    def watch(self, start, left, limit, note):
+        def go():
+            if self.plan_text:
+                self.discard()   # 깊이 영상을 기다리는 동안 들어온 q
+            start()
+        return super().watch(go, left, limit, note)
+
+    def ask(self, text, note):
+        self.discard()
         log.info(text)
         while True:
             self.show(note)
@@ -74,21 +91,21 @@ class Overview(Scan):
         """첫 화면으로 홈포즈에서 각 자리를 거쳐 돌아올 길을 확인한다."""
         if area not in AREAS:
             raise Stop(f"모르는 구역입니다: {area}")
-        back = self.begin([RACK] if area != "desk" else [])
+        self.check_empty()
+        self.max_tilt = 85 if area == "home" else 45      # 걸이판 앞에서 멈췄을 때도 확인한 길로 돌아온다
+        back = self.begin([])
         goals = []
-        if area != "rack":
+        if area in ("desk", "all"):
             goals.append(("책상", look_pose()))
-        if area != "desk":
-            if not self.planner.todo:
-                raise Stop("걸이판을 볼 자리에 팔이 닿지 않습니다.")
-            q = self.planner.todo[0][2]
+        if area in ("rack", "all"):
+            q = RACK
             check_hooks(self.camera(q), self.K, self.shots[0][0].shape)
             goals.append(("걸이판", q))
         steps = []
         if np.abs(back[0] - back[-1]).max() > 0.05:
             steps.append(("홈포즈", back))
         here = HOME
-        for name, goal in [*goals, ("홈포즈", HOME)]:
+        for name, goal in [*goals, ("홈포즈", HOME)] if goals else []:
             path = between(here, goal)
             if not self.space.clear(path):
                 raise Stop(f"{name}까지의 길이 비어 있는지 확인할 수 없습니다.")
@@ -101,15 +118,18 @@ class Overview(Scan):
         steps = self.check(area)
         self.shots = []                       # 첫 화면은 길을 확인할 때만 쓴다
         log.info(f"로봇 둘레 {AROUND / 10:.0f}cm 안에 사람, 케이블, 물건이 없는지 보세요.")
+        plan = self.plan_text or " → ".join(name for name, _ in steps) + " 순서로 쉬지 않고 움직입니다."
+        if self.ask(f"  {plan} 시작하려면 Enter (끝내기 q): ", "터미널을 보세요"):
+            return
         for i, (name, path) in enumerate(steps):
             if self.shots and not self.space.clear(path):
                 raise Stop(f"새로 찍은 화면에서 {name}까지의 길이 막혔습니다.")
-            if self.ask(f"  {name}로 이동하려면 Enter (끝내기 q): ", "터미널을 보세요"):
-                return
             if i == 0:
                 self.folder = os.path.join(settings.DATA_DIR, time.strftime("overview_%m%d_%H%M%S"))
                 os.makedirs(self.folder)
                 self.robot.set_mode(1)
+            if self.plan_text:
+                self.discard()
             self.travel(path, f"이동: {name}")
             if name == "홈포즈":
                 continue
@@ -135,7 +155,7 @@ def main():
     s = Overview(settings.load())
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            s.web = Web()
+            s.web = Web(s.ros.node)
         getattr(s, a.what)(a.area)
     finally:
         s.close()

@@ -7,7 +7,7 @@
   --roi x,y,w,h                            공구를 찾을 상자(1280x720 화면의 픽셀)
   --force 30 --clear 0.5                   더 세게, 바닥 여유를 줄여 더 깊게 문다. 책상 높이(table_z)가 맞아야 한다
 
-화면의 노란 상자 안에 공구를 하나만 놓는다. 무슨 공구인지는 보지 않고, 상자에서 솟은 것 가운데 가장 큰 것을 집는다.
+화면의 찾는 범위 안에 공구를 하나만 놓는다. 무슨 공구인지는 보지 않고, 상자에서 솟은 것 가운데 가장 큰 것을 집는다.
 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 자세한 설명은 docs/tool_pick.md.
 """
 import argparse
@@ -23,7 +23,7 @@ from gt_vision.grasp import HEAD, CannotGrasp, _profile, plan, to_plane
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings
-from gt_control.grasp import CLEAR, grip_height, tip_length
+from gt_control.grasp import grip_height, tip_length
 from gt_control.posture import candidates, follow
 from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
@@ -51,7 +51,8 @@ ABOVE = 150.0                 # 잡을 높이보다 이만큼 위에서 똑바�
 RAISE = 30.0                  # 집은 뒤 드는 높이
 HOLD = 3.0                    # 든 채로 떨어지지 않는지 보는 시간(초)
 DOWN = 30.0                   # 오르내리는 속도(mm/초)
-FORCE = 20                    # 쥐는 힘(N)
+DEEP = 0.5                    # 다 오므라들었을 때 손끝과 바닥 사이(mm). 최대한 깊게 문다. board_take는 grasp.CLEAR(3mm)를 그대로 쓴다
+FORCE = 40                    # 쥐는 힘(N). RG2의 최대. 2026-12-29 20N으로 들고 돌리다 손끝에서 돌아가 놓쳐 올렸다
 EMPTY = 4.0                   # 오므린 폭이 이보다 작으면 못 잡은 것이다
 SLIP = 3.0                    # 드는 동안 폭이 이만큼 변하면 미끄러진 것이다
 
@@ -146,7 +147,7 @@ def holes(me, desk, K, T, z, x0=0, y0=0):
 def ground(dep, K, T, table, roi):
     """상자 안의 점(로봇 좌표), 깊이가 믿을 만한 곳, 바닥 면 [기울기 x, 기울기 y, 높이], 바닥에서 잰 높이"""
     x0, y0, w, h = roi
-    where = "화면" if tuple(roi) == WHOLE else "노란 상자"
+    where = "화면" if tuple(roi) == WHOLE else "찾는 범위"
     v, u = np.mgrid[y0:y0 + h, x0:x0 + w]
     z = dep[y0:y0 + h, x0:x0 + w].astype(float)
     P = np.stack([(u - K[0, 2]) * z / K[0, 0], (v - K[1, 2]) * z / K[1, 1], z], -1) @ T[:3, :3].T + T[:3, 3]
@@ -272,7 +273,7 @@ def clipped(bounds, area, widen):
         return x <= 0 or y <= 0 or x + bw >= w or y + bh >= h
     if x >= 3 and y >= 3 and x + bw <= w - 3 and y + bh <= h - 3:
         return False
-    where = "화면" if tuple(area) == WHOLE else "노란 상자"
+    where = "화면" if tuple(area) == WHOLE else "찾는 범위"
     error = Unclear if widen and tuple(area) == WHOLE else Stop
     raise error(f"물건이 {where} 밖으로 나갔습니다. 공구 전체를 {where} 안에 놓아 주세요.")
 
@@ -290,7 +291,7 @@ def find_depth(dep, K, T, table, q, roi, from_head, hole, lowest, outlines=(), a
     for area, P, seen, height, scene in areas(dep, K, T, table, roi, widen, on_roi):
         x0, y0, w, h = area
         wide = tuple(area) != tuple(roi)
-        where = "화면" if tuple(area) == WHOLE else "노란 상자"
+        where = "화면" if tuple(area) == WHOLE else "찾는 범위"
         z = dep[y0:y0 + h, x0:x0 + w].astype(float)
         up = seen & (height > lowest)                        # 얇은 렌치(7mm)는 lowest를 낮춰야 보인다
         up[up] = ~inside(P[up], q, 25)                       # 화면에 보이는 그리퍼는 뺀다
@@ -453,8 +454,8 @@ def find_ring(bgr, dep, K, T, table, q, roi, hole, regions=None, *, widen=False,
         break
     if not big_ones:
         if regions is not None:
-            raise Several("YOLO가 찾은 공구가 상자 안에 없습니다. 공구 전체를 노란 상자 안에 놓아 주세요.")
-        raise (Unclear if wide else Stop)("컬러 사진에서 책상보다 어두운 공구가 보이지 않습니다. 공구를 노란 상자 안에 놓아 주세요.")
+            raise Several("YOLO가 찾은 공구가 상자 안에 없습니다. 공구 전체를 찾는 범위 안에 놓아 주세요.")
+        raise (Unclear if wide else Stop)("컬러 사진에서 책상보다 어두운 공구가 보이지 않습니다. 공구를 찾는 범위 안에 놓아 주세요.")
     good, why = [], []
     for part, box in big_ones:
         try:
@@ -550,13 +551,12 @@ class Pick(Scan):
     """연결, 지도, 이동 감시는 scene_scan의 것을 쓴다."""
     roi, found = ROI, None
     widen = True              # --roi를 주지 않았을 때만 상자에 걸친 공구를 화면 전체에서 다시 찾는다
-    search_roi = None         # 지금 화면에 그릴 범위
     from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
     regions = None            # YOLO가 찾는 공구라고 본 윤곽들. None이면 쓰지 않는다
     hole = None               # 구멍에 거는 공구면 {"size": 지름, "grip": 구멍에서 잡을 곳까지}(mm)
     marks = None              # 화면에 겹쳐 그릴 (윤곽, 벌릴 폭, 긴 방향). 로봇 좌표
     force = FORCE             # 쥐는 힘(N)
-    clear = CLEAR             # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
+    clear = DEEP              # 공구를 놓쳤을 때 손끝과 바닥 사이(mm)
     min_rise = LOWEST         # 바닥에서 이만큼(mm) 솟은 것을 공구로 본다
     bgr = None                # 마지막으로 찍은 컬러 사진. 구멍에 거는 공구는 컬러로 찾는다
     held = None               # 공구를 들고 있으면 처음 잡은 폭(mm). 이동하고 재는 내내 이 폭을 확인한다
@@ -569,13 +569,7 @@ class Pick(Scan):
     def show(self, text, marks=(), draw=None):
         return super().show(text, marks, self.paint)
 
-    def show_roi(self, roi):
-        self.search_roi = roi
-
     def paint(self, img):
-        if tuple(self.roi) != WHOLE:
-            x, y, w, h = self.search_roi or self.roi
-            cv2.rectangle(img, (x, y), (x + w - 1, y + h - 1), (0, 220, 255), 2)
         if self.found and self.marks:                        # 팔이 움직여도 공구를 따라가게 지금 카메라 자리에서 다시 그린다
             T = self.camera(self.robot.posj())
             if min(((P - T[:3, 3]) @ T[:3, 2]).min() for P in self.marks) < 50:
@@ -602,7 +596,7 @@ class Pick(Scan):
     def find(self, dep, q):
         return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines,
                     from_head=self.from_head, hole=self.hole, lowest=self.min_rise, bgr=self.bgr, regions=self.regions,
-                    widen=self.widen, refine=tuple(self.roi) != WHOLE, on_roi=self.show_roi)
+                    widen=self.widen, refine=tuple(self.roi) != WHOLE)
 
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다."""
@@ -681,6 +675,7 @@ class Pick(Scan):
 
     def fingers(self, width):
         """(움직인 뒤의 폭, 무언가를 잡았는지)"""
+        self.check_viewer()
         self.rg.check_ready()
         self.rg.move(width, self.force)
         status = self.rg.wait()
@@ -746,7 +741,6 @@ class Pick(Scan):
         os.makedirs(folder)
         while tried < times and not self.done:
             self.found = None
-            self.show_roi(self.roi)
             bgr, dep, q = self.look("공구 찾는 중")
             try:
                 self.aim(dep, q)
@@ -797,8 +791,8 @@ def parse_clear(text):
 def grip_options(parser):
     """누운 공구를 잡는 프로그램이 함께 쓰는 옵션"""
     parser.add_argument("--force", type=grip.parse_force, default=FORCE, help=f"쥐는 힘(N), 기본 {FORCE}")
-    parser.add_argument("--clear", type=parse_clear, default=CLEAR,
-                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {CLEAR:g}. 작을수록 깊게 문다")
+    parser.add_argument("--clear", type=parse_clear, default=DEEP,
+                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {DEEP:g}. 작을수록 깊게 문다")
 
 
 def main():
@@ -819,7 +813,7 @@ def main():
     p.force, p.clear = a.force, a.clear
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            p.web = Web()
+            p.web = Web(p.ros.node)
         p.check() if a.what == "check" else p.run(a.times)
     except grip.GripError as e:
         raise Stop(str(e))

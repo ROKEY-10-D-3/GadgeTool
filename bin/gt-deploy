@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 로봇 PC의 코드를 GitHub에 올라간 버전 하나로 맞춘다. 사용법: gt-deploy [브랜치나 커밋]  (없으면 main)
+# 고친 파일이 있거나 로봇을 쓰는 중이면 아무것도 바꾸지 않는다.
+set -euo pipefail
+LOCK="${ROBOT_LOCK:-/run/robot-team/lock}"
+REPO="${GT_REPO:-$HOME/GadgeTool}"
+LOG="${GT_RUN_LOG:-$HOME/gadgetool_data/run.log}"
+want="${1:-main}"
+cd "$REPO"
+exec 9<>"$LOCK"
+flock -n 9 || { echo "로봇 사용 중이라 배포하지 않습니다: $(cat "$LOCK")"; exit 1; }
+if [[ -n "$(git status --porcelain)" ]]; then
+    echo "커밋 안 된 파일이 있어 배포하지 않습니다. 커밋하거나 따로 옮긴 뒤 다시 하세요."
+    git status --short
+    exit 1
+fi
+git fetch --quiet --prune origin
+new="$(git rev-parse --verify --quiet "origin/$want^{commit}" || git rev-parse --verify --quiet "$want^{commit}")" \
+    || { echo "GitHub에 없는 이름입니다: $want"; exit 1; }
+[[ -n "$(git branch -r --contains "$new")" ]] || { echo "push 안 된 커밋입니다: $want"; exit 1; }
+old="$(git rev-parse HEAD)"
+printf "%s, %s 배포\n" "$(id -un)" "$(date +%H:%M)" > "$LOCK"
+git checkout --quiet --detach "$new"
+if ! (export GT_DSR_WS="${GT_DSR_WS:-/opt/cobot2_ws}"; set +eu; source env.bash; set -e; colcon build --symlink-install 9>&-); then
+    git checkout --quiet --detach "$old"
+    echo "빌드에 실패해 코드를 이전 버전 ${old:0:7}로 되돌렸습니다. gt-deploy ${old:0:7} 로 다시 빌드하세요."
+    exit 1
+fi
+mkdir -p "$(dirname "$LOG")"
+printf "%s %s %s | 배포 %s (이전 %s)\n" "$(date '+%F %T')" "$(id -un)" "${new:0:7}" "$want" "${old:0:7}" >> "$LOG"
+echo "배포함: $want $(git log -1 --format='%h %s')"

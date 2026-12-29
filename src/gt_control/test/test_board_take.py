@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 
+from gt_control import board_return as br
 from gt_control import board_take as bt
 from gt_control import grip, hang, posture
 from gt_control.robot import Robot, Stop, pose_to_mat
@@ -23,7 +24,8 @@ def test_걸린_자리부터_책상까지(name, hooks, hung):
     t = bt.Take(CFG)
     t.setup(name, hooks, SCENE, hung)
     moves = t.check()
-    assert t.camera_up and t.spot == bt.SPOT
+    assert not t.camera_up and t.spot == bt.SPOT
+    assert np.abs(np.diff(np.vstack([m.path for m in moves])[:, 5])).sum() < 90      # 카메라를 위로 두면 360도 넘게 돈다
     assert np.allclose(moves[0].path[0], HOME) and np.allclose(moves[-1].path[-1], HOME)
     for a, b in zip(moves, moves[1:]):
         assert np.allclose(a.path[-1], b.path[0])
@@ -147,6 +149,7 @@ def test_같은_후크나_하나를_치워도_안_되는_길은_거절(monkeypat
 
 
 class Fake(bt.Take):
+    X, length = np.eye(4), 208.4                             # 진짜는 Shoot.__init__이 넣는다
     """실제 watch를 쓴다. 이동 명령을 받으면 관절각만 바꾼다."""
     refuse = cancel = force = slip = ""
     fail = ""
@@ -199,12 +202,12 @@ class Fake(bt.Take):
     def start_joint(self, goal, speed):
         assert not self.soft
         self.q = goal.copy()
-        self.commands.append(self.asked[-1])
-        if self.slip == self.asked[-1]:
+        self.commands.append(self.stage)
+        if self.slip == self.stage:
             self.opening -= self.change
 
     def start_spline(self, path, seconds):
-        if self.asked[-1] == "위로 들고 막대를 따라 빼기":
+        if self.stage == "위로 들고 막대를 따라 빼기":
             self.events.append("보정")
         self.start_joint(path[-1], seconds)
 
@@ -249,6 +252,10 @@ class Fake(bt.Take):
         self.events.append("정지")
         self.stopped = True
 
+    def ready_for(self, name, q, prompt=None):
+        self.stage = name
+        return super().ready_for(name, q, prompt)
+
     def ask(self, text, note):
         self.asked.append(note)
         return "q" if note == self.refuse else ""
@@ -262,7 +269,7 @@ def test_터미널이_아니면_이동_중에_읽지_않음(monkeypatch):
     t = Fake()
     t.commands.append("시작")
     stdin = Mock(isatty=lambda: False)
-    monkeypatch.setattr(bt.sys, "stdin", stdin)
+    monkeypatch.setattr(br.sys, "stdin", stdin)
     t.watch(lambda: None, lambda: (0, 0), 1, "이동")
     stdin.readline.assert_not_called()
     assert not t.stopped
@@ -272,8 +279,8 @@ def test_이동_중_터미널에서_정지(monkeypatch):
     t = Fake()
     t.commands.append("시작")
     stdin = Mock(isatty=lambda: True, readline=lambda: "ㅂ\n")
-    monkeypatch.setattr(bt.sys, "stdin", stdin)
-    monkeypatch.setattr(bt.select, "select", lambda *args: ([stdin] if len(t.commands) > 1 else [], [], []))
+    monkeypatch.setattr(br.sys, "stdin", stdin)
+    monkeypatch.setattr(br.select, "select", lambda *args: ([stdin] if len(t.commands) > 1 else [], [], []))
     with pytest.raises(Stop, match="정지"):
         t.watch(lambda: t.commands.append("이동"), lambda: (0, 0), 1, "이동")
     assert t.stopped
@@ -289,11 +296,11 @@ def test_막히거나_이동이_끝날_때도_정지_입력_확인(monkeypatch, 
     def interrupt(*_):
         ready.append(stdin)
         if when == "show":
-            raise bt.Blocked("막힘")
+            raise br.Obstacle("막힘")
         return False
 
-    monkeypatch.setattr(bt.sys, "stdin", stdin)
-    monkeypatch.setattr(bt.select, "select", lambda *args: (ready, [], []))
+    monkeypatch.setattr(br.sys, "stdin", stdin)
+    monkeypatch.setattr(br.select, "select", lambda *args: (ready, [], []))
     setattr(t, when, interrupt)
     with pytest.raises(Stop, match="터미널에서 정지"):
         t.watch(lambda: None, lambda: (0, 0), 1, "이동")
@@ -301,6 +308,7 @@ def test_막히거나_이동이_끝날_때도_정지_입력_확인(monkeypatch, 
 
 def test_단계마다_묻고_끝까지_가야_성공():
     t = Fake()
+    t.go = False
     t.hard = True
     assert t.run() is True
     assert not t.events
@@ -341,7 +349,34 @@ def test_순응으로_빼고_꺼서_바로잡음():
     assert (bt.DRIFT, bt.ARRIVE) == (6, 4)
     t.drift = 3
     assert t.run()
+    assert t.asked == ["둘레를 비우고 홈포즈로"]
     assert t.events == ["켜기", "위로 들기"] + ["막대를 따라 빼기"] * (len(t.pull) - 2) + ["끄기", "보정"]
+
+
+def test_짧은_구간도_움직이기_시작한_뒤에_다음_명령을_보냄():
+    """명령을 받고 잠깐 멈춰 있는 로봇. 한 구간이 4mm보다 짧아 출발 전에도 가까워 보인다."""
+    class Late(Fake):
+        waiting, running = None, False
+
+        def start_line(self, goal, speed):
+            assert self.waiting is None, "앞 구간이 출발하기 전에 다음 명령을 보냈습니다"
+            self.waiting, self.goal = 3, (goal, speed)
+
+        def state(self):                          # watch가 돌 때마다 시간이 흐른다
+            if self.waiting is not None:
+                self.waiting -= 1
+                if self.waiting == 0:
+                    self.waiting, self.running = None, True
+                    super().start_line(*self.goal)
+            return super().state()
+
+        def busy(self):
+            now, self.running = self.running, False
+            return now or super().busy()
+
+    t = Late()
+    assert t.run()
+    assert t.events.count("막대를 따라 빼기") == len(t.pull) - 2
 
 
 def test_순응_켜기_전에_힘이_크면_정지():
@@ -387,7 +422,7 @@ def test_순응_중단(what, value, why, monkeypatch):
     setattr(t, what, value)
     with pytest.raises(Stop, match=why):
         t.run()
-    assert t.stopped and t.held == 17 and "뒤로 물러나기" not in t.asked
+    assert t.stopped and t.held == 17 and "뒤로 물러나기" not in t.commands
     assert t.wait == 3
     if value == "끄기":
         assert fatal and t.soft
@@ -460,6 +495,7 @@ def test_조금씩_줄어도_빼낸_폭이_예상과_다르면_정지():
 
 def test_놓고도_홈에_안_가면_완료가_아님():
     t = Fake()
+    t.go = False
     t.refuse = "홈포즈로"
     assert t.run() is False
     assert t.widths == [29, 7, 53] and t.commands[-1] == "가운데로 돌아가기"
@@ -468,6 +504,7 @@ def test_놓고도_홈에_안_가면_완료가_아님():
 @pytest.mark.parametrize("when", ["위로 들고 막대를 따라 빼기", "뒤로 물러나기", "책상에 놓기 전에 확인하고 벌리기"])
 def test_쥔_채_그만둠(when):
     t = Fake()
+    t.go = False
     t.refuse = when
     assert t.run() is False
     assert t.held == 17 and t.widths == [29, 7]
@@ -546,9 +583,9 @@ def test_ssh로_켜면_영상_창_대신_브라우저로_보여_준다(monkeypat
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setattr(bt.Return, "__init__", lambda self, cfg: self.__dict__.update(web=None, robot=Mock()))
     monkeypatch.setattr(bt.Return, "begin", lambda self: None)
-    monkeypatch.setattr(bt, "Web", lambda: "web")
+    monkeypatch.setattr(bt, "Web", lambda node: "web")
     t = bt.Take(CFG)
-    t.remote, t.rg = bt.no_window(), None
+    t.remote, t.rg, t.ros = bt.no_window(), None, Mock()
     t.begin()
     assert t.web == ("web" if remote else None)
 

@@ -12,4 +12,5 @@ export const SHAPES = {
   square: '<path d="M16 10h22v124h50v22H16z"/>',
   scissors: '<path d="M47 8c-5 14-5 40 0 78l3 14 3-14c5-38 5-64 0-78l-3 20z"/><path d="M44 92l12 0 8 22-9 4-5-14-5 14-9-4z"/><path d="M30 112a19 24 0 1 0 1 0zm0 11a9 14 0 1 1-1 0zM70 112a19 24 0 1 1-1 0zm0 11a9 14 0 1 0 1 0z" fill-rule="evenodd"/>',
 };
+SHAPES.monkey_wrench_blue = SHAPES.monkey_wrench;      // 색만 다르다
 export const drawing = (name) => `<svg viewBox="0 0 100 170" aria-hidden="true">${SHAPES[name] || ""}</svg>`;

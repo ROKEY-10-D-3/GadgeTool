@@ -1,6 +1,6 @@
 """걸린 공구의 거는 점과 자루를 잰다. 길이는 mm, 자루 끝이 오른쪽으로 기울면 양의 각도(도).
 
-  python3 -m gt_vision.hung_look 스캔폴더 hammer 1 2 --scene docs/scene
+  python3 -m gt_control.hung_look 스캔폴더 hammer 1 2 --scene docs/scene
 """
 import argparse
 import json

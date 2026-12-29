@@ -1,5 +1,6 @@
 """말 해석과 자리 규칙. DB 시험은 GT_TEST_NEO4J(버려도 되는 Neo4j 주소)가 있을 때만 한다."""
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -37,6 +38,16 @@ def test_애매하면_되물음():
     assert p.understand("망치 7번에 걸어놔", ALIASES, {1, 2, 3})[1].startswith("7번 후크는 없어요")
 
 
+def test_몽키_걸기():
+    black, blue = "monkey_wrench", "monkey_wrench_blue"
+    aliases = {"몽키": {black, blue}, "검은몽키": {black}, "파란몽키": {blue}}
+    for text in ("몽키 걸어줘", "몽키 2번에 걸어줘"):
+        kind, ask, nos = p.understand(text, aliases, {2})
+        assert kind == "ask" and not nos and "검은 몽키" in ask and "파란 몽키" in ask
+    assert p.understand("파란 몽키 걸어줘", aliases, {2}) == ("return", blue, [])
+    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("home", black, [2])
+
+
 def test_23번이_진짜_있으면_23번이다():
     assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("home", "hammer", [23])
 
@@ -49,6 +60,27 @@ def test_걸_수_있는_자리():
     assert BOARD.fit("hammer", [RIGHT, LEFT])[0] and not BOARD.fit("hammer", [LEFT])[0] and not BOARD.fit("hammer", [STRAIGHT, LEFT])[0]
     assert BOARD.fit("wrench", [LEFT])[0] and not BOARD.fit("wrench", [LEFT, RIGHT])[0] and BOARD.fit("saw", [LEFT])[0] is None
     assert BOARD.choices("wrench")[0][0] == [STRAIGHT] and [c[0] for c in BOARD.choices("hammer")] == [[LEFT, RIGHT]]
+
+
+def test_치수_파일이_바뀌면_알아챔(tmp_path):
+    scene = Path(__file__).resolve().parents[3] / "docs/scene"
+    for name in ("hooks.json", "scene.json", "tools.json"):
+        shutil.copy(scene / name, tmp_path)
+    before = p.revision(tmp_path)
+    assert before == p.revision(scene)
+    (tmp_path / "tools.json").write_text("{}")
+    assert p.revision(tmp_path) != before
+
+
+def test_치수를_DB에_복사():
+    graph = Mock()
+    graph.run.side_effect = lambda *statements: [[] for _ in statements]
+    p.Places(graph, BOARD).sync()
+    [rows] = [params["rows"] for call in graph.run.call_args_list for query, params in call.args if "r.size" in query and "t:Tool" in query]
+    size = {r["tool"]: r["size"] for r in rows}
+    assert set(size) == set(p.NAMES) and size["saw"] == {}           # 재지 않은 공구도 보내야 뺀 치수가 지워진다
+    assert size["hammer"] == BOARD.sizes["hammer"]
+    assert size["wrench"]["hole"] == 22.6 and size["wrench"]["small_hole"] == 18.8
 
 
 URL = os.environ.get("GT_TEST_NEO4J", "")
@@ -90,6 +122,14 @@ def test_맞추기를_되풀이해도_번호와_자리가_남음(places):
     after = places.sync()
     assert {h["id"]: h["no"] for h in after["hooks"]} == {STRAIGHT: 3, LEFT: 2, RIGHT: 1}
     assert set(after["homes"]["hammer"]) == {LEFT, RIGHT}
+
+
+def test_공구에_없는_치수는_지우고_손으로_넣은_값은_남김(places):
+    places.graph.run(("MATCH (t:Tool {name: 'hammer'}) SET t.ko = '망치', t.hole = 1, t.memo = '메모'", {}))
+    for _ in range(2):
+        places.sync()
+        [[[row]]] = places.graph.run(("MATCH (t:Tool {name: 'hammer'}) RETURN properties(t)", {}))
+        assert row == {"name": "hammer", "ko": "망치", "memo": "메모", **BOARD.sizes["hammer"]}
 
 
 def test_자리를_정하고_걸_준비를_확인함(places):

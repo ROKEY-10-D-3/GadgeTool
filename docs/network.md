@@ -1,8 +1,8 @@
 # 노트북 사이의 통신
 
-로봇, 로봇 노트북(MSI), 다른 노트북은 공유기에 유선으로 연결되어 있다. 2026-12-28에 잰 값이다.
+로봇, 로봇 PC(MSI), 다른 노트북은 공유기에 유선으로 연결되어 있다. 2026-12-28에 잰 값이다.
 
-| 길 | 로봇 노트북 주소 | 왕복 시간 |
+| 길 | 로봇 PC 주소 | 왕복 시간 |
 |---|---|---|
 | **유선** | `192.168.1.32` | 평균 0.6ms |
 | 와이파이 | `172.24.0.4` | 평균 42ms, 최대 194ms |
@@ -11,7 +11,7 @@
 
 ## 한 대로 쓸 때(시연 기본)
 
-로봇 노트북에서 터미널을 나눠 쓴다. 각 터미널에서 먼저 `source env.bash`를 한다. `lan_bridge`와 `camera_share`는 필요 없다.
+로봇 PC에서 터미널을 나눠 쓴다. 각 터미널에서 먼저 `source env.bash`를 한다. `lan_bridge`와 `camera_share`는 필요 없다.
 
 1. 드라이버와 카메라를 켜고 [인식 노드](tool_model.md#화면에-인식한-공구-보내기)를 켠다.
 2. 실시간 3D를 보려면 `GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share`를 켠다. 유선랜 주소를 찾지 않고 안쪽만 쓴다.
@@ -20,10 +20,10 @@
 
 ## 두 대로 나눌 때
 
-음성과 화면만 다른 노트북으로 옮긴다. **두 노트북의 DB 설정은 같은 Neo4j 한 곳으로 맞춘다.** 서로 다른 DB를 쓰면 화면의 공구 자리와 작업 노드가 읽은 자리가 다를 수 있다.
+음성과 화면만 다른 노트북으로 옮긴다. DB는 [로봇 PC의 것](setup.md#neo4j-접속)을 함께 쓴다. 로컬 DB를 쓰면 화면의 공구 자리와 작업 노드가 읽은 자리가 다를 수 있다.
 
-1. 로봇 노트북에서 위와 같이 드라이버, 카메라, 인식 노드를 켠다.
-2. 로봇 노트북에서 아래 명령을 터미널마다 하나씩 켠다. 각 터미널에서 먼저 `source env.bash`를 한다.
+1. 로봇 PC에서 위와 같이 드라이버, 카메라, 인식 노드를 켠다.
+2. 로봇 PC에서 아래 명령을 터미널마다 하나씩 켠다. 각 터미널에서 먼저 `source env.bash`를 한다.
 
    ```bash
    ros2 run gt_bringup lan_bridge
@@ -32,21 +32,22 @@
    ```
 
 3. 다른 노트북에서 `source lan.bash`를 하고 `bin/gt-ui --robot remote`를 켠다. 마이크는 한 곳에서만 쓴다.
-4. 로봇 노트북에서 작업 노드 하나를 켠다.
+4. 로봇 PC에서 작업 노드 하나를 켠다.
 
-로봇 노트북 안은 도메인 70, 유선랜은 71을 쓴다. 로봇 노트북의 유선 주소가 바뀌면 `GT_ROBOT_HOST`에 새 주소를 넣고 `lan.bash`를 다시 source한다.
+로봇 PC 안은 도메인 70, 유선랜은 71을 쓴다. 로봇 PC의 유선 주소가 바뀌면 `GT_ROBOT_HOST`에 새 주소를 넣고 `lan.bash`를 다시 source한다.
 
 **랜으로 온 음성 명령으로도 로봇이 움직일 수 있다.** 로봇을 쓸 때만 `lan_bridge`를 켠다. 음성 정지는 통신이 끊기면 전달되지 않으므로 비상정지를 대신하지 않는다.
 
 ## 토픽과 전송 방식
 
-방향은 두 대로 나눴을 때 기준이다. 드라이버와 카메라 원본은 로봇 노트북 안(`lo`)에만 둔다. 1280x720, 30fps의 컬러와 깊이를 합치면 약 1,100Mbps인데 유선의 실제 속도는 738Mbps였다.
+방향은 두 대로 나눴을 때 기준이다. 드라이버와 카메라 원본은 로봇 PC 안(`lo`)에만 둔다. 1280x720, 30fps의 컬러와 깊이를 합치면 약 1,100Mbps인데 유선의 실제 속도는 738Mbps였다.
 
 | 토픽 | 메시지 형 | 방향 | QoS |
 |---|---|---|---|
 | `voice_command` | `gt_interfaces/msg/VoiceCommand` | 다른 노트북 → 로봇 | RELIABLE, KEEP_LAST 10 |
 | `task_state` | `std_msgs/msg/String` | 로봇 → 다른 노트북 | RELIABLE, KEEP_LAST 10 |
 | `tools_seen` | `std_msgs/msg/String` (JSON) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `program_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 PC 안 | BEST_EFFORT, KEEP_LAST 1 |
 | `camera_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/live` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/map` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | RELIABLE, KEEP_LAST 1 |
@@ -60,24 +61,26 @@
 
 ## 카메라 화면 보기
 
-`camera_share`는 컬러 화면을 JPEG로 압축해 15fps, 합계 30Mbps 이하로 보낸다. 사람이 보는 용도다. 인식과 깊이 계산은 로봇 노트북에서 원본으로 한다.
+`camera_share`는 컬러 화면을 JPEG로 압축해 15fps, 합계 30Mbps 이하로 보낸다. 팀 쪽 `gt_ui`가 카메라 화면을 구독할 때만 `program_view/compressed`를 받아 같은 전송량 상한 안에서 원본 대신 보낸다. 인식과 깊이 계산은 로봇 PC에서 원본으로 한다.
 
 ```bash
-# 로봇 노트북. realsense를 켠 뒤
+# 로봇 PC. realsense를 켠 뒤
 ros2 run gt_bringup camera_share
 ros2 run gt_bringup camera_share --ros-args -p fps:=10.0 -p mbps:=15.0    # 줄일 때
 
 # 다른 노트북. lan.bash를 source한 뒤
-ros2 run rqt_image_view rqt_image_view /camera_view/compressed
+bin/gt-ui --robot remote
 ```
 
-3D 점과 로봇 모양은 `cloud_share`가 `/scan/live`, `/scan/map`, `/scan/robot`으로 보낸다. 쓰는 법은 [scene_scan.md](scene_scan.md)에 있다.
+**주의:** 다른 프로그램이 `program_view/compressed`를 직접 구독하면 브라우저를 닫아도 보는 사람이 있는 것으로 판단한다. 음성 노드의 `camera_view/compressed` 구독은 전송량에만 넣는다.
+
+3D 점과 로봇 모양은 `cloud_share`가 `/scan/live`, `/scan/map`, `/scan/robot`으로 보낸다. 쓰는 법은 [스캔 문서](scene_scan.md#실시간-3d-보기)에 있다.
 
 - **보는 사람이 없으면** 압축도 전송도 하지 않는다.
 - **상한은 보는 사람 모두의 합이다.** 상한에 가까워지면 화질을 80에서 25까지 먼저 낮추고, 그래도 넘칠 때만 프레임을 거른다.
 - 늦게 도착한 옛 화면은 쌓지 않고 버린다.
 
-2026-12-28에 저장된 책상 사진 3장을 30fps로 흘려 두 노트북 사이에서 쟀다. **실제 카메라로는 아직 확인하지 않았다.**
+2026-12-28에 저장된 책상 사진 3장을 30fps로 흘려 두 노트북 사이의 전송 성능을 쟀다. 실제 카메라로는 [영상 수신](ui.md)만 확인했다.
 
 | 조건 | 결과 |
 |---|---|

@@ -10,8 +10,8 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
 from gt_bringup import camera_share, cloud_share, lan_bridge
-from gt_control import auto_calib, scene_scan, settings, space
-from gt_ui.links import RosLink
+from gt_control import auto_calib, scene_scan, settings, space, tool_shoot
+from gt_ui.links import LAN_CAMERA, RosLink
 
 
 class Node:
@@ -144,3 +144,34 @@ def test_랜_없이_안쪽만(monkeypatch, tmp_path):
     for main in (camera_share.main, lan_bridge.main):
         with pytest.raises(SystemExit, match="유선랜 주소"):
             main()
+
+
+def test_원격_화면을_닫고_음성만_남으면_멈춤(monkeypatch):
+    robot, team, ui, node, clock = (Mock() for _ in range(5))
+    monkeypatch.setattr(tool_shoot, "time", clock)
+    clock.monotonic.return_value = 10
+    link = RosLink(ui, lan=True)
+    ui.create_subscription.side_effect = lambda kind, name, callback, qos: name
+    team.get_subscriptions_info_by_topic.side_effect = lambda topic: (
+        [Mock(node_name="listen")] + ([Mock(node_name="gt_ui")] if link.sub == LAN_CAMERA else []))
+    robot.declare_parameter.side_effect = lambda name, default: Mock(value=default)
+    subs = set()
+    robot.create_subscription.side_effect = lambda kind, name, callback, qos: subs.add(name) or name
+    robot.destroy_subscription.side_effect = subs.remove
+    camera_share.share(robot, team)
+    watch = robot.create_timer.call_args_list[0].args[1]
+    web = tool_shoot.Web(node)
+    node.create_publisher.return_value.get_subscription_count.side_effect = lambda: int("program_view/compressed" in subs)
+
+    def view(n):
+        link.viewers = n
+        link.camera()
+        watch()
+
+    view(1)
+    assert not web.lost()
+    view(0)
+    clock.monotonic.return_value += tool_shoot.WEB_LOST
+    assert web.lost()
+    view(1)
+    assert not web.lost()
