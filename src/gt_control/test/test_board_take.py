@@ -562,3 +562,24 @@ def test_낮게_걸렸어도_후크를_넘는_높이는_낮추지_않는다():
         paths.append(t.pull @ t.rack.u)
     assert paths[1][0] == pytest.approx(paths[0][0] - 5)
     assert np.allclose(paths[1][1:], paths[0][1:])
+
+
+def test_TCP와_툴_이름을_그대로_보냄():
+    from types import SimpleNamespace
+    from gt_control.robot import Robot
+
+    sent = []
+
+    class Answer:
+        def add_done_callback(self, done):
+            done(self)
+
+        def result(self):
+            return SimpleNamespace(success=True)
+
+    client = SimpleNamespace(call_async=lambda request: sent.append(request) or Answer())
+    robot = Robot.__new__(Robot)
+    robot.clients = {name: (client, SimpleNamespace(Request=lambda **kw: kw))
+                     for name in ("tcp/set_current_tcp", "tool/set_current_tool")}
+    assert robot.set_tcp("a") and robot.set_tool("b")
+    assert sent == [{"name": "a"}, {"name": "b"}]

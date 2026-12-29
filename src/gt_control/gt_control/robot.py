@@ -138,7 +138,7 @@ class Robot:
                 raise Stop(f"{PREFIX + name} 서비스가 없습니다. roboton이 켜져 있는지, ROS_DOMAIN_ID가 70인지 확인하세요.")
             self.clients[name] = (c, typ)
 
-    def call(self, name, timeout=None, check=True, **kw):
+    def call(self, name, /, timeout=None, check=True, **kw):
         c, typ = self.clients[name]
         done = threading.Event()
         fut = c.call_async(typ.Request(**kw))
