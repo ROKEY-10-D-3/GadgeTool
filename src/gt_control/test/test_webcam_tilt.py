@@ -164,3 +164,37 @@ def test_실제로_지나가는_각만_비면_됨():
         f.found = argparse.Namespace(outline=np.array(line), floor=TABLE, top=24.0, grasp=argparse.Namespace(point=tuple(grip)))
         f.scene = f.heights(dep, f.q), dep.shape, f.q
         assert ("다른 물건" in f.sweep_blocked(1, (-90, 90))) == blocked
+
+
+def test_옆모습_쪽으로는_잡은_채_바닥에서_돌리고_180도는_들고_돌림(tmp_path):
+    f = SideSim(30, 0.04)
+    f.side_eye = FakeSide(f, -10.0)
+    spins, spin = [], f.spin
+
+    def record(goal, text, speed=tt.SPIN):
+        spins.append((text, f.posx()[2], speed, f.held is not None))
+        spin(goal, text, speed)
+    f.spin = record
+    f.run(1)
+    (t0, z0, v0, h0), *rest = spins
+    assert "바닥에서 옆모습" in t0 and v0 == wt.FLOOR_SPIN and h0           # 들기 전에, 잡은 채로
+    assert [("180도" in t, round(z - z0), held) for t, z, _, held in rest] == [
+        (True, tt.LIFT, True), (False, tt.LIFT, True),                      # 들고는 180도 돌리고 되돌리기만
+        (True, tt.LIFT, False), (False, tt.LIFT, False)]                    # 빈손도 같은 자세에서. 바닥에서 되돌리지 않는다
+    assert not any("원래 방향" in t for t, *_ in spins)
+    assert np.abs(f.q - tp.HOME).max() < 0.1
+
+
+def test_바닥에서_돌릴_때는_낮은_물건도_막음():
+    """들고 돌 때는 15mm보다 낮은 물건 위를 지나가도 되지만, 바닥에서 돌리면 공구가 그 물건에 부딪힌다."""
+    import argparse
+    f = SideSim(0, 0.04)
+    f.q = tp.look_pose()
+    grip, z = np.array([330.0, 60.0]), TABLE + 24
+    f.world = [BENCH, box((375, 60, TABLE + 12), (190, 24, 24)), box((330 + 100, 60 + 100, TABLE + 5), (30, 30, 10))]
+    _, dep, _ = f.look("")
+    line = f.project(f.camera(f.q), [[*(grip + d), z] for d in ((-50, -12), (140, -12), (140, 12), (-50, 12))])
+    f.found = argparse.Namespace(outline=np.array(line), floor=TABLE, top=24.0, grasp=argparse.Namespace(point=tuple(grip)))
+    f.scene = f.heights(dep, f.q), dep.shape, f.q
+    assert f.sweep_blocked(1, (0, 90)) == ""
+    assert "다른 물건" in f.sweep_blocked(1, (0, 90), tp.LOWEST)

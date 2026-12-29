@@ -36,7 +36,7 @@ from gt_control.robot import Stop
 from gt_control.ruler_hover import note, start
 from gt_control.tool_pick import WHOLE, Dropped, find, grip_options
 from gt_control.tool_shoot import Web
-from gt_control.tool_tilt import MIN_MOMENT, SMALL, STRAY, Point, Tilt
+from gt_control.tool_tilt import LIFT, LIGHT, MIN_MOMENT, SMALL, STRAY, Point, Tilt
 
 log = get_logger("tool_balance")
 
@@ -49,6 +49,8 @@ HOP = 15.0                    # 놓친 곳에서 이만큼(mm)은 떨어져 잡�
 FAR = 70.0                    # 놓친 곳을 건너뛸 때도 이미 잰 곳에서 이보다(mm) 멀리 가지 않는다
 SHOTS = 3                     # 윤곽을 찾는 횟수. 합쳐서 빠진 곳을 메운다
 TRIES = 7                     # 놓친 것까지 합쳐 잡아 보는 횟수의 끝
+LEVEL, AGREE = 3.0, 8.0       # 도. 웹캠 기울기가 LEVEL보다 작으면 수평, 두 번 잰 것이 AGREE보다 다르면 믿지 않는다. webcam_tilt의 TILTED, AGREE와 같다. 임시값
+TOUCH = 3.0                   # 도. 끝이 바닥에 닿는 각보다 이만큼 덜 기울어도 닿은 것으로 본다. 웹캠 오차를 감안한 임시값
 
 
 class Next(NamedTuple):
@@ -92,6 +94,57 @@ def beyond(end, way, center, lost, walls):
         return goal
     front = min([wall, *map(far, slipped)]) / 2              # 너머로 못 가면 그 앞을 잡는다
     return None if front < NEAR else end + way * front
+
+
+class Call(NamedTuple):
+    state: str                # "balanced" 균형, "grounded" 끝이 바닥에 닿음, "heavy" 한쪽이 무거움
+    side: int                 # 무거운 쪽. 화살표 쪽 1, 반대쪽 -1, 모르면 0
+    sure: bool                # 웹캠이나 저울 무게로도 확인했는지. 토크만으로 정했으면 거짓
+    why: str                  # 그렇게 본 까닭
+
+
+def call(point, top, webcam=(None, None), weight_g=None, length=None, lift=LIFT):
+    """한 곳을 들어 잰 것(Point)으로, 그 자리가 균형인지, 끝이 바닥에 닿았는지, 어느 쪽이 무거운지 정한다.
+    top: 지금까지 가장 무겁게 느껴진 무게(N). webcam: 돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도, 화살표 쪽이 올라가면 +, 못 쟀으면 None).
+    length: 공구 길이(mm). 주면 웹캠 기울기로 끝이 바닥에 닿았는지 본다. lift: 든 높이(mm).
+    끝이 바닥에 닿으면 토크로는 기우는 힘이 작게 나와 균형처럼 보인다. 그래서 무게가 덜 느껴지거나,
+    웹캠으로 끝이 바닥에 닿을 만큼 기울었으면 균형으로 보지 않는다."""
+    moment, limit = point.moment, point.limit
+    torque_side = 0 if abs(moment) <= limit else (1 if moment > 0 else -1)
+    notes = []
+    a, b = webcam
+    mean = None
+    if a is not None and b is not None:
+        if abs(a - b) <= AGREE:
+            mean = (a + b) / 2                               # 180도 돌리면 웹캠의 일정한 오차는 부호가 바뀌어 빠진다
+        else:
+            notes.append(f"웹캠으로 두 번 잰 기울기가 서로 다름({a:+.1f}, {b:+.1f}도)")
+    elif a is not None or b is not None:
+        notes.append("웹캠으로 한 번만 잼")
+    eye_side = 0 if mean is None or abs(mean) <= LEVEL else (1 if mean < 0 else -1)   # 화살표 쪽이 내려가면 화살표 쪽이 무겁다
+
+    if mean is not None and length:
+        reach = length / 2 - point.offset if mean < 0 else length / 2 + point.offset   # 잡은 곳에서 내려간 쪽 끝까지
+        touch = np.degrees(np.arcsin(min(1.0, lift / max(reach, 1e-6))))
+        if abs(mean) >= touch - TOUCH:
+            return Call("grounded", eye_side, True, "; ".join([f"웹캠: {abs(mean):.0f}도 기울어 끝이 바닥에 닿았음(닿는 각 {touch:.0f}도)", *notes]))
+    felt = point.weight / 9.80665e-3
+    if point.weight < FULL * top:
+        return Call("grounded", torque_side, bool(weight_g), "; ".join([f"느껴진 무게 {felt:.0f}g가 가장 무거웠던 곳의 {point.weight / top:.0%}", *notes]))
+    if weight_g and felt < LIGHT * weight_g:
+        return Call("grounded", torque_side, True, "; ".join([f"느껴진 무게 {felt:.0f}g가 저울 {weight_g:g}g의 {felt / weight_g:.0%}", *notes]))
+
+    if torque_side:
+        if eye_side and eye_side != torque_side:
+            return Call("heavy", torque_side, False, "; ".join([f"토크와 웹캠({mean:+.1f}도)이 가리키는 쪽이 다름", *notes]))
+        return Call("heavy", torque_side, mean is not None, "; ".join([f"기우는 힘 {moment:+.3f}Nm", *notes]))
+    if eye_side:
+        return Call("heavy", eye_side, False, "; ".join([f"기우는 힘은 오차보다 작지만 웹캠으로 {mean:+.1f}도 기움", *notes]))
+    if mean is not None:
+        return Call("balanced", 0, True, "; ".join([f"기우는 힘 {moment:+.3f}Nm, 웹캠 {mean:+.1f}도", *notes]))
+    if weight_g:
+        return Call("balanced", 0, True, "; ".join([f"기우는 힘 {moment:+.3f}Nm, 느껴진 무게 {felt:.0f}g(저울 {weight_g:g}g)", *notes]))
+    return Call("balanced", 0, False, "; ".join([f"기우는 힘 {moment:+.3f}Nm. 웹캠도 저울 무게도 없어 끝이 바닥에 닿았는지는 확인하지 못함", *notes]))
 
 
 def slide(profile, first):

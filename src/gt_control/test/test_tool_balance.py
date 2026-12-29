@@ -180,6 +180,62 @@ def test_오늘_실기의_값():
     assert n.checked == (True, True) and abs(n.center - 22) < 18 and abs(n.weight / G * 1000 - 285) < 1
 
 
+SPANNER = 206.0               # 2026-12-28 몽키 스패너 길이(mm)
+FULL_G = 285.0                # 그 스패너가 온전히 들렸을 때 느껴진 무게(g)
+
+
+def test_판단_웹캠으로_수평이면_확인된_균형():
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, (1.0, -2.0), length=SPANNER)
+    assert got.state == "balanced" and got.side == 0 and got.sure
+
+
+def test_판단_웹캠도_저울도_없으면_확인되지_않은_균형():
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G)
+    assert got.state == "balanced" and not got.sure and "확인하지 못함" in got.why
+    assert tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, weight_g=290).sure     # 저울 무게만큼 느껴지면 온전히 들린 것이다
+
+
+def test_판단_2026_12_28_가짜_균형은_무게로_가림():
+    """-20mm에서 기우는 힘이 0.013Nm로 작았지만 174g만 느껴졌다. 끝이 바닥에 닿은 것이다."""
+    got = tb.call(point(-20, 0.013, 174), FULL_G / 1000 * G)
+    assert got.state == "grounded" and got.side == 0 and not got.sure
+    alone = tb.call(point(-20, 0.013, 174), 174 / 1000 * G, weight_g=290)  # 처음 잡은 곳이라 견줄 무게가 없어도 저울 무게로 가린다
+    assert alone.state == "grounded" and alone.sure
+
+
+def test_판단_2026_12_28_웹캠으로_끝이_바닥에_닿은_것을_가림():
+    """20:01 webcam_tilt: 가운데에서 손잡이 쪽으로 19mm를 잡고 -20.1도. 화살표 쪽 끝까지 122mm라 19도면 바닥에 닿는다."""
+    got = tb.call(point(-19, 0.01, 285), FULL_G / 1000 * G, (-20.1, -19.0), length=SPANNER)
+    assert got.state == "grounded" and got.side == 1 and got.sure and "바닥에 닿았음" in got.why
+    assert tb.call(point(-19, 0.01, 285), FULL_G / 1000 * G, (-20.1, -19.0)).state == "heavy"   # 길이를 모르면 닿았는지는 못 본다
+
+
+def test_판단_토크로_무거운_쪽을_웹캠과_견줌():
+    weight = FULL_G / 1000 * G
+    same = tb.call(point(-41, 0.106, 285), weight, (-8.0, -6.0), length=SPANNER)
+    assert same.state == "heavy" and same.side == 1 and same.sure
+    other = tb.call(point(-41, 0.106, 285), weight, (8.0, 6.0), length=SPANNER)
+    assert other.state == "heavy" and other.side == 1 and not other.sure and "다름" in other.why
+    alone = tb.call(point(-41, 0.106, 285), weight)
+    assert alone.state == "heavy" and alone.side == 1 and not alone.sure
+
+
+def test_판단_토크가_작아도_웹캠으로_기울면_균형이_아님():
+    got = tb.call(point(10, 0.02, 285), FULL_G / 1000 * G, (7.0, 9.0), length=SPANNER)
+    assert got.state == "heavy" and got.side == -1 and not got.sure   # 화살표 쪽이 올라갔으니 반대쪽이 무겁다
+
+
+@pytest.mark.parametrize("webcam, note", [((-5.0, 10.0), "서로 다름"), ((-1.0, None), "한 번만"), ((None, 2.0), "한 번만")])
+def test_판단_웹캠을_믿을_수_없으면_토크만_씀(webcam, note):
+    got = tb.call(point(22, -0.026, 285), FULL_G / 1000 * G, webcam, length=SPANNER)
+    assert got.state == "balanced" and not got.sure and note in got.why
+
+
+def test_판단_기준값이_webcam_tilt와_같음():
+    from gt_control import webcam_tilt
+    assert (tb.LEVEL, tb.AGREE) == (webcam_tilt.TILTED, webcam_tilt.AGREE)
+
+
 @pytest.mark.parametrize("lost, goal", [((), 40.0), ((40.0,), 55.0), ((14.0,), 40.0), ((40.0, 55.0), 70.0), ((40.0, 55.0, 70.0), 20.0), ((14.0, 40.0, 55.0, 70.0), None)])
 def test_놓친_곳은_피함(lost, goal):
     got = tb.decide([point(-20, 0.05, 150), point(0, 0.12, 200)], lost).goal

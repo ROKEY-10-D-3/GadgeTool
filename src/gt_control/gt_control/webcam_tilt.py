@@ -5,7 +5,8 @@ tool_tilt처럼 공구를 들되, 옆모습이 웹캠에 보이게 손목을 돌
   python3 -m gt_control.webcam_tilt check                              잡을 곳과 돌릴 각만 본다. 로봇은 움직이지 않는다
   robot-run python3 -m gt_control.webcam_tilt run 1 --tool hammer      한 번 들어 본다. 옵션은 tool_tilt와 같다(--click은 빼고)
 
-순서: 잡기 -> 40mm 들기 -> 옆모습이 보이게 돌리기 -> 재기 -> 180도 돌려 또 재기 -> 되돌려 내려놓기 -> 빈손으로 같은 자세에서 재기.
+순서: 잡기 -> 잡은 채 바닥에서 옆모습이 보이게 돌리기 -> 40mm 들기 -> 재기 -> 공중에서 180도 돌려 또 재기 -> 되돌려 내려놓기
+-> 빈손으로 같은 자세에서 재기. 들고 있는 채로 옆모습 쪽으로 돌리지 않는다. 공구는 돌린 방향 그대로 놓인다.
 들고 나서 놓치거나 멈추면 그때까지의 웹캠 사진과 잰 값을 docs/devlog/files/날짜-시각-tilt-이름-failed/ 에 남긴다.
 토크의 판단은 tool_tilt와 같고, 웹캠의 판단은 옆에 적어 견준다. 웹캠은 webcam_calibration으로 맞춰 두어야 한다.
 먼저 docker start yolo-detection을 하고, 웹캠을 쓰는 다른 창(webcam_look, ffplay)은 끈다. 저장소 맨 위 폴더에서 실행한다.
@@ -26,7 +27,7 @@ from gt_control import grip, settings, torque_log
 from gt_control.posture import LIMIT, problem
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
-from gt_control.tool_pick import WHOLE
+from gt_control.tool_pick import LOWEST, WHOLE
 from gt_control.tool_shoot import TIP, Web
 from gt_control.tool_tilt import PHASES, SIDES, TURNED, UNSEEN, Points, Tilt, parse, turn_way
 from gt_control.webcam_calibration import Cam
@@ -35,6 +36,7 @@ from gt_control.webcam_look import Yolo, around
 log = get_logger("webcam_tilt")
 
 SHOTS, ENOUGH = 7, 4          # 찍는 장수와, 그 가운데 공구를 찾아야 하는 장수
+FLOOR_SPIN = 15.0             # 공구를 바닥에 댄 채 손목을 돌리는 속도(도/초). 바닥과 비벼져 손끝에서 돌지 않게 공중(30)보다 느리게. 임시값
 NEAR = 60.0                   # 잡은 곳에서 이보다 먼(픽셀) 것은 다른 공구로 본다
 CLOSE_UP = 180                # 기록으로 남기는 사진의 절반 크기(픽셀). 공개 저장소에 올리므로 사람이 있는 둘레는 자른다
 TILTED, AGREE = 3.0, 8.0      # 기울기가 이보다 작으면(도) 수평으로 보고, 두 번 잰 것이 이보다 다르면 믿지 않는다
@@ -119,7 +121,8 @@ class SideEye:
 class Side:
     """Tilt나 Points 앞에 끼워 쓴다. 바꾸는 것은 재는 자세와 기록뿐이고, 이동과 감시와 정지는 그대로다."""
     side_eye = None
-    turns = None              # 든 뒤 J6을 돌릴 두 이동량
+    turns = None              # J6을 돌릴 두 이동량. 앞의 것은 잡은 채 바닥에서, 뒤의 것(180도)은 들고 공중에서 돈다
+    floor_turned = 0.0        # 이번에 공구를 바닥에서 돌린 각(도, 위에서 보아 반시계가 +). 공구는 그 방향 그대로 놓인다
 
     def connect_gripper(self):
         super().connect_gripper()
@@ -132,10 +135,11 @@ class Side:
         super().close()
 
     def once(self):
-        self.looks, self.pictures, self.rows, self.saved = {}, {}, {}, None
+        self.looks, self.pictures, self.rows, self.saved, self.floor_turned = {}, {}, {}, None, 0.0
         when, why = datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ""
         try:
             ok, why = super().once()
+            self.turned_reference()
             return ok, why
         except BaseException as e:
             why = str(e) or type(e).__name__
@@ -155,23 +159,43 @@ class Side:
             low, high = min(0, first, first + second), max(0, first, first + second)
             if any(problem(q + [0, 0, 0, 0, 0, d], self.table) for q in (above, down) for d in np.linspace(low, high, 10)):
                 continue
-            self.no_turn = self.sweep_blocked(way, (low, high))
+            floor = self.sweep_blocked(way, (min(0, first), max(0, first)), LOWEST)    # 바닥에서는 공구가 바닥을 쓸며 돈다
+            if floor and floor != UNSEEN:
+                floor = floor.replace("들고 돌릴 때", "바닥에서 돌릴 때")
+            self.no_turn = floor or self.sweep_blocked(way, (low, high))
             if self.checking and self.no_turn == UNSEEN:     # check는 run보다 낮은 데서 볼 때가 많다
                 self.no_turn = ""
                 log.info("공구가 돌 자리가 이 화면에는 다 보이지 않습니다. run은 더 위에서 다시 확인합니다.")
             if not self.no_turn:
                 self.turns, self.yawed = (first, second), first * way
-                log.info(f"든 뒤 손목을 {self.yawed:+.0f}도 돌려 웹캠에 옆모습을 보이고, 거기서 180도 더 돌립니다.")
+                log.info(f"잡은 채 바닥에서 손목을 {self.yawed:+.0f}도 돌려 웹캠에 옆모습을 보이고, 든 뒤 180도 더 돌립니다.")
                 return True
         return False
 
+    def turn_on_floor(self):
+        """들기 전에 공구를 잡은 채 바닥에서 옆모습이 웹캠에 보이게 돌린다. 내려놓은 뒤 되돌리지는 않는다."""
+        first = self.turns[0]
+        if abs(first) > 0.5:
+            self.spin(self.robot.posj() + [0, 0, 0, 0, 0, first], "이동: 잡은 채 바닥에서 옆모습이 보이게 돌리기", FLOOR_SPIN)
+            self.floor_turned = self.yawed
+
+    def turned_reference(self):
+        """공구를 돌린 채 놓았으니, 다음에 잡을 때 '공구가 옮겨졌는지' 견줄 기준(axis, middle)도 그만큼 돌려 둔다.
+        잡은 곳을 가운데로 돌았으므로 공구의 가운데도 잡은 곳 둘레로 돈다."""
+        if not self.floor_turned or getattr(self, "axis", None) is None:
+            return
+        a, grip_at = np.radians(self.floor_turned), np.array(self.found.grasp.point)
+        self.axis = (self.axis + self.floor_turned) % 360
+        self.middle = tuple(grip_at + np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]) @ (np.array(self.middle) - grip_at))
+
     def both(self, rows, key):
-        """옆모습이 웹캠에 보이게 돌려서 재고, 거기서 180도 돌려 또 재고, 처음으로 되돌아온다."""
+        """옆모습이 웹캠에 보이는 방향에서 재고, 거기서 180도 돌려 또 재고, 처음으로 되돌아온다.
+        공구는 들기 전에 바닥에서 돌려 두었고, 그 방향 그대로 놓았으므로 빈손도 같은 자세에서 잰다."""
         self.rows = rows                                     # 도중에 놓쳐도 그때까지 잰 것을 남긴다
-        here, (first, second) = self.robot.posj(), self.turns
-        for turned, by, text in (("", first, "이동: 웹캠에 옆모습이 보이게 돌리기"), (TURNED, first + second, "이동: 손목 180도 돌리기")):
-            if abs(by) > 0.5 or turned:
-                self.spin(here + [0, 0, 0, 0, 0, by], text)
+        here, second = self.robot.posj(), self.turns[1]
+        for turned, by in (("", 0.0), (TURNED, second)):
+            if turned:
+                self.spin(here + [0, 0, 0, 0, 0, by], "이동: 손목 180도 돌리기")
             rows[key + turned] = self.measure(f"재는 중: {PHASES[key]}{', 돌림' if turned else ''}")
             if key == "held":
                 self.see(turned)
