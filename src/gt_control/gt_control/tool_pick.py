@@ -400,6 +400,11 @@ class Pick(Scan):
 
     def rise_empty(self):
         """놓친 뒤에 닫힌 채로 올라간다. 내려가거나 그 자리에서 벌리면 떨어진 공구를 건드린다."""
+        self.settle_drop()
+        self.line(max(self.z + ABOVE, self.robot.posx()[2]), "이동: 올라가기")     # 이미 더 높으면 내려가지 않는다
+
+    def settle_drop(self):
+        """놓친 뒤 팔이 다 멈추기를 기다린다. 손가락 사이에 아직 걸려 있으면 사람에게 맡긴다."""
         status, now = self.rg.wait(), self.rg.width()        # 놓친 직후에는 아직 오므라드는 중일 수 있다
         end = time.monotonic() + 3.0
         while self.robot.busy():                             # 정지 명령을 받은 팔이 다 멈춘 뒤에 올라간다
@@ -409,7 +414,6 @@ class Pick(Scan):
         self.held = None
         if status & grip.GRIPPED and now > EMPTY:            # 높이 들었다가 떨어뜨릴 수 있으니 사람에게 맡긴다
             raise Stop(f"공구가 손가락에서 미끄러져 멈췄습니다(지금 폭 {now:.1f}mm). 공구를 받치고 그리퍼를 벌려 주세요.")
-        self.line(self.z + ABOVE, "이동: 올라가기")
 
     def line(self, z, text):
         """그 자리에서 수직으로 z까지. 공구를 들고 있으면 가는 동안 놓쳤는지도 본다."""

@@ -106,7 +106,9 @@ def test_웹캠을_쓸_때도_놓치면_올라감(tmp_path, when):
     f.when, f.stuck = when, False
     f.side_eye = FakeSide(f, 0.0)
     f.run(1)
-    assert f.log[:2] == [-150, 3] and abs(sum(f.log[1:]) - tp.ABOVE) <= 1      # 3mm 띄운 뒤, 놓치면 잡은 높이에서 150mm 위로 올라간다
+    assert f.log[0] == -150 and f.log[1] > 0                  # 잡고 그 자리에서 보는 높이로 똑바로 올린다
+    assert sum(f.log[1:]) >= tp.ABOVE - 1                     # 옮기다(돌리기) 또는 보는 자리에서(재기) 놓치면 잡았던 자리 위로 돌아와 그보다 위에 있다
+    assert f.away is None and np.abs(f.q - tp.HOME).max() < 0.1
     assert not list(tmp_path.glob("*-tilt-*"))                                # 아직 잰 것이 없다
 
 
@@ -142,12 +144,12 @@ def test_웹캠을_본_뒤_멈춰도_기록하고_멈춘_까닭은_그대로_알
     assert len(list(tmp_path.glob("*-failed/webcam*.png"))) == (0 if broken else 2)
 
 
-def test_웹캠을_쓸_때는_더_도는_자리도_비어_있어야_함(tmp_path):
+def test_웹캠을_쓸_때는_보는_자리에서_도는_원도_비어_있어야_함(tmp_path):
     f = SideSim(0, 0.04, answers=("", "", "q"))
     f.side_eye = FakeSide(f, 0.0)
-    f.world.append(box((370, 190, TABLE + 25), (30, 30, 50)))
+    f.world.append(box((520, 110, TABLE + 70), (30, 30, 140)))      # 보는 자리 후보들 옆의 높은 물건
     f.run(1)
-    assert f.log == []
+    assert f.log == [] and "물건" in f.no_turn
 
 
 def test_두_곳을_잡을_때도_점마다_웹캠_기록이_남음(tmp_path):
@@ -174,7 +176,7 @@ def test_실제로_지나가는_각만_비면_됨():
         assert ("다른 물건" in f.sweep_blocked(1, (-90, 90))) == blocked
 
 
-def test_옆모습_쪽으로는_3mm만_띄워_돌리고_180도는_들고_돌림(tmp_path):
+def test_보는_자리에서_들고_돌리고_빈손도_같은_자리에서_돌림(tmp_path):
     f = SideSim(30, 0.04)
     f.side_eye = FakeSide(f, -10.0)
     spins, spin = [], f.spin
@@ -184,12 +186,9 @@ def test_옆모습_쪽으로는_3mm만_띄워_돌리고_180도는_들고_돌림(
         spin(goal, text, speed)
     f.spin = record
     f.run(1)
-    (t0, z0, v0, h0), *rest = spins
-    assert "띄운 채 옆모습" in t0 and v0 == wt.FLOOR_SPIN and h0 and abs(z0 - f.z - wt.HOVER) < 0.5   # 들기 전에, 잡고 3mm 띄워
-    assert [("180도" in t, round(z - z0), held) for t, z, _, held in rest] == [
-        (True, tt.LIFT - wt.HOVER, True), (False, tt.LIFT - wt.HOVER, True),      # 들고는 180도 돌리고 되돌리기만
-        (True, tt.LIFT - wt.HOVER, False), (False, tt.LIFT - wt.HOVER, False)]                    # 빈손도 같은 자세에서. 바닥에서 되돌리지 않는다
-    assert not any("원래 방향" in t for t, *_ in spins)
+    assert [("180도" in t, held) for t, *_, held in spins] == [(True, True), (False, True), (True, False), (False, False)]
+    assert all(abs(z - f.view[3][2]) < 1 for _, z, *_ in spins)            # 바닥에서 돌리지 않고 모두 보는 자리에서
+    assert not any("옆모습" in t or "원래 방향" in t for t, *_ in spins)
     assert np.abs(f.q - tp.HOME).max() < 0.1
 
 

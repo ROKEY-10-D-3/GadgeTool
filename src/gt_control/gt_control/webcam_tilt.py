@@ -22,6 +22,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 from gt_vision.coordinate_transform import BadCalibration, Webcam
+from gt_vision.grasp import to_plane
 from gt_vision.webcam_tool import SHORT, tilt, turn_to_side
 from rclpy.logging import get_logger
 
@@ -32,9 +33,10 @@ from gt_control.robot import Stop
 from gt_control.space import between
 from gt_control.ruler_hover import start
 from gt_control.tool_balance import Balance
-from gt_control.tool_pick import LOWEST, WHOLE
+from gt_control.tool_pick import ABOVE, LOWEST, WHOLE
+from gt_control.tool_tilt import CELL
 from gt_control.tool_shoot import TIP, Web
-from gt_control.tool_tilt import PHASES, SIDES, TURNED, UNSEEN, Points, Tilt, parse, turn_way
+from gt_control.tool_tilt import AROUND, PHASES, SIDES, TURNED, UNSEEN, Points, Tilt, parse, turn_way
 from gt_control.webcam_calibration import Cam
 from gt_control.webcam_look import Yolo, around
 
@@ -49,6 +51,7 @@ VIEWS = ((600.0, 0.0, 200.0), (550.0, 0.0, 200.0), (500.0, 0.0, 220.0), (450.0, 
                               # 12-28 웹캠 보정으로 계산하면 앞의 것일수록 공구가 화면 아래쪽에 보여 뒤가 흰 판이다(600, 200: 약 637, 260).
                               # 잡은 자리 위에서 재면 빈손 사진에 놓은 공구가 찍혀 윤곽이 두 개가 합쳐졌다(2026-12-29 12:23)
 CARRY = 10.0                  # 공구를 들고 보는 자리로 오가는 관절 속도(도/초)
+SLIDE = 30.0                  # 공구를 HOVER만 띄워 보는 자리 아래까지 옮기는 속도(mm/초). 놓쳐도 3mm만 떨어진다(2026-12-29 사용자 요청)
 NEAR = 60.0                   # 잡은 곳에서 이보다 먼(픽셀) 것은 다른 공구로 본다
 CLOSE_UP = 180                # 기록으로 남기는 사진의 절반 크기(픽셀). 공개 저장소에 올리므로 사람이 있는 둘레는 자른다
 TILTED, AGREE = 3.0, 8.0      # 기울기가 이보다 작으면(도) 수평으로 보고, 두 번 잰 것이 이보다 다르면 믿지 않는다
@@ -265,7 +268,9 @@ class Side:
     side_eye = None
     turns = None              # J6을 돌릴 두 이동량. 앞의 것은 잡은 채 바닥에서, 뒤의 것(180도)은 들고 공중에서 돈다
     floor_turned = 0.0        # 이번에 공구를 바닥에서 돌린 각(도, 위에서 보아 반시계가 +). 공구는 그 방향 그대로 놓인다
-    view = None               # 보는 자리의 (관절각, 180도 돌리는 J6 이동량, 공구가 돌아간 각, TCP 자리). fits가 정한다
+    view = None               # 보는 자리의 (관절각, 180도 돌리는 J6 이동량, 공구가 돌아간 각, TCP 자리, 잡았던 자리 위의 관절각,
+                              # 바닥 가까이 옮기지 못하는 까닭 또는 ""). fits가 정한다
+    away = None               # 보는 자리에 가 있는 동안, 놓치면 돌아올 잡았던 자리 위의 관절각
 
     def connect_gripper(self):
         super().connect_gripper()
@@ -337,13 +342,118 @@ class Side:
             if not self.in_webcam(where):
                 why.append(f"{where[:2]}: 웹캠 화면 밖")
                 continue
+            T[:3, 3] = np.r_[self.found.grasp.point, where[2]] - T[:3, 2] * TCP_LENGTH
+            top = joints_for(T, down)                         # 잡았던 자리 위, 보는 높이. 빈손은 여기서 옮긴다
+            if top is None or problem(top, self.table):
+                why.append(f"{where[:2]}: 잡았던 자리 위 {where[2]:.0f}mm로 팔이 닿지 않음")
+                continue
+            blocked = self.view_sweep_blocked(where)
+            if blocked and self.checking and "보이지 않음" in blocked:      # check는 run보다 낮은 데서 볼 때가 많다
+                log.info(f"{where[:2]}: {blocked}. run은 더 위에서 다시 확인합니다.")
+                blocked = ""
+            if blocked:
+                why.append(f"{where[:2]}: {blocked}")
+                continue
             plans, way = side_turns(q, self.side_eye.turn(self.found.grasp.handle_deg, *where[:2]))
             for first, second in plans:
                 at = q + [0, 0, 0, 0, 0, first]
-                if not any(problem(v, self.table) for v in (at, at + [0, 0, 0, 0, 0, second])):
-                    return (at, second, first * way, where), ""
-            why.append(f"{where[:2]}: 손목을 돌릴 수 없음")
+                if any(problem(v, self.table) for v in (at, at + [0, 0, 0, 0, 0, second])):
+                    continue
+                if not self.space.clear(between(top, at)):
+                    why.append(f"{where[:2]}: 빈손으로 오갈 길에 여유가 없음")
+                    break
+                return (at, second, first * way, where, top, self.slide_blocked(down, where)), ""
+            else:
+                why.append(f"{where[:2]}: 손목을 돌릴 수 없음")
         return None, "웹캠 앞 보는 자리로 갈 수 없습니다(" + ", ".join(why) + ")."
+
+    def slide_blocked(self, down, where):
+        """잡은 공구를 HOVER만 띄운 채 보는 자리 아래까지 옆으로 옮길 수 있으면 "", 아니면 까닭.
+        팔이 그 직선을 따라갈 수 있는지와, 공구와 손끝이 쓸고 지나갈 띠가 손목 카메라에 다 보이고 LOWEST보다 높은 물건이 없는지 본다."""
+        g = np.array(self.found.grasp.point, float)
+        go = np.array(where[:2]) - g
+        T, q = forward(down)[-1].copy(), down
+        start = T[:3, 3].copy()
+        for t in np.linspace(0, 1, 9)[1:]:
+            T[:3, 3] = start + np.r_[go * t, HOVER]
+            q = joints_for(T, q)
+            if q is None or problem(q, self.table):
+                return "바닥 가까이 옆으로 옮길 수 없음(팔이 닿지 않음)"
+        f, ((P, u, v), shape, cq) = self.found, self.scene
+        K = self.camera(cq)
+        flat = to_plane(f.outline, self.K, K, f.floor + f.top)
+        steps = [t * go for t in np.linspace(0, 1, 21)]
+        lo = np.min([flat.min(0), g - FINGER], 0) + np.minimum(go, 0) - AROUND - 10
+        hi = np.max([flat.max(0), g + FINGER], 0) + np.maximum(go, 0) + AROUND + 10
+        n = np.int32(np.ceil((hi - lo) / CELL)) + 1
+        area = np.zeros((n[1], n[0]), np.uint8)
+        for s in steps:
+            cv2.fillPoly(area, [np.int32(np.round((flat + s - lo) / CELL))], 1)
+            cv2.circle(area, tuple(int(c) for c in np.round((g + s - lo) / CELL)), int(FINGER / CELL), 1, -1)   # 손끝. 손은 그보다 높다
+        d = int(AROUND / CELL)
+        area = cv2.dilate(area, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1,) * 2))
+        edge = max(cv2.findContours(area, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=len)[:, 0] * CELL + lo
+        px = np.array(self.project(K, np.c_[edge, np.full(len(edge), f.floor)]), float)
+        if (px < 0).any() or (px >= (shape[1], shape[0])).any():
+            return "바닥 가까이 옮길 길이 손목 카메라에 다 보이지 않음"
+        at = np.int32(np.round((P[:, :2] - lo) / CELL))
+        near = ((at >= 0) & (at < n)).all(1) & (P[:, 2] - f.floor > LOWEST)
+        near[near] = area[at[near, 1], at[near, 0]] > 0
+        mine = cv2.dilate(cv2.fillPoly(np.zeros(shape, np.uint8), [np.int32(f.outline)], 1), np.ones((31, 31)))
+        high = np.zeros(shape, np.uint8)
+        high[v[near], u[near]] = 1
+        high[mine > 0] = 0
+        if cv2.morphologyEx(high, cv2.MORPH_OPEN, np.ones((5, 5))).sum() > 30:
+            return "바닥 가까이 옮길 길에 다른 물건이 있음"
+        return ""
+
+    def slide(self, xy, text):
+        """지금 높이 그대로 (x, y)까지 직선으로 SLIDE(mm/초). 들고 있으면 가는 동안 놓쳤는지도 본다."""
+        pose = self.robot.posx()
+        pose[0], pose[1] = float(xy[0]), float(xy[1])
+        far = float(np.linalg.norm(np.subtract(self.robot.posx()[:2], xy)))
+
+        def left():
+            self.check_held()
+            return float(np.linalg.norm(np.subtract(self.robot.posx()[:3], pose[:3]))), 0.0
+        if far > 0.3:
+            self.watch(lambda: self.robot.start_line(pose, SLIDE), left, far / SLIDE * 2 + 8, text)
+
+    def lifted(self):
+        """웹캠 앞 보는 자리에서 재면 높이 들려 있어 끝이 바닥에 닿지 않는다"""
+        return self.view[3][2] - self.z if self.view is not None else super().lifted()
+
+    def lift_to(self):
+        """보는 자리로 갈 때는 HOVER만 띄워 옆으로 옮기므로 그만큼만 든다."""
+        return self.z + HOVER if self.view is not None else super().lift_to()
+
+    def view_sweep_blocked(self, where):
+        """보는 자리에서 공구가 한 바퀴 돌며 지나갈 원기둥(잡은 곳에서 가장 먼 끝까지 + AROUND, 높이는 DROOP만큼 처진 끝부터 손끝까지)에
+        손목 카메라로 본 물건이 없으면 "", 있으면 까닭. 손목 카메라 지도(space)로 본다. 보는 자리는 손목 카메라 사진 한 장에는
+        다 들어오지 않는다(2026-12-29 가상 시험). 손이 갈 자리가 비어 있는지는 view_pose가 따로 본다."""
+        f, q = self.found, self.scene[2]
+        r = np.linalg.norm(to_plane(f.outline, self.K, self.camera(q), f.floor + f.top) - f.grasp.point, axis=1).max() + AROUND
+        x, y = np.meshgrid(*[np.arange(-r, r + 1, 10.0)] * 2)
+        inside_ = np.hypot(x, y) <= r
+        top = where[2] - TIP + 20
+        low = max(where[2] - TIP - DROOP - AROUND, self.table + 10)   # 책상 면은 빼고 본다
+        pts = np.array([[where[0] + a, where[1] + b, z] for a, b in zip(x[inside_], y[inside_]) for z in np.arange(low, top + 1, 10.0)])
+        i, ok = self.space.cells(pts)
+        if self.space.solid[tuple(i[ok].T)].any():
+            return "공구가 돌 자리에 물건이 있음"
+        return ""
+
+    def rise_empty(self):
+        """보는 자리에서 놓쳤으면 잡았던 자리 위로 천천히 돌아온 뒤 올라간다. 거기서 바로 올라가거나 홈포즈로 가면
+        보는 자리 둘레만 비어 있음을 확인했으므로 막힌다(2026-12-29 가상 시험)."""
+        if self.away is None:
+            return super().rise_empty()
+        up, self.away = self.away, None
+        self.settle_drop()
+        if np.abs(self.robot.posj() - self.view[0]).max() > 0.5:           # 180도 돌린 채였으면 그 자리에서 손목부터 되돌린다
+            self.spin(self.view[0], "이동: 놓친 뒤 손목 되돌리기")
+        self.carry(up, "이동: 놓친 뒤 잡았던 자리 위로 돌아가기")
+        self.line(max(self.z + ABOVE, self.robot.posx()[2]), "이동: 올라가기")
 
     def in_webcam(self, where, half=120.0):
         """보는 자리에 든 공구의 가운데와 양 끝(좌우 half mm)이 웹캠 화면 안에 드는지. 웹캠 보정이 없으면(시험) True"""
@@ -380,8 +490,9 @@ class Side:
             if got is None:
                 return False
             self.turns, self.yawed = (0.0, got[1]), got[2]
-            log.info(f"잡고 그 자리에서 높이 {got[3][2]:.0f}mm로 들어 웹캠 앞 {got[3][:2]}로 옮기고, 손목을 {self.yawed:+.0f}도 돌려 옆모습을 보인 뒤 "
-                     "잽니다. 빈손 사진도 같은 자리에서 찍습니다.")
+            how = (f"잡고 {HOVER:.0f}mm만 띄운 채 웹캠 앞 {got[3][:2]} 아래까지 옆으로 옮기고, 높이 {got[3][2]:.0f}mm로 올려" if not got[5] else
+                   f"바닥 가까이 옮길 수 없어({got[5]}) 잡은 자리에서 높이 {got[3][2]:.0f}mm로 올려 웹캠 앞 {got[3][:2]}로 천천히 옮기고,")
+            log.info(f"{how} 손목을 {self.yawed:+.0f}도 돌려 옆모습을 보인 뒤 잽니다. 빈손 사진도 같은 자리에서 찍습니다.")
             return True
         plans, way = side_turns(down, self.side_eye.turn(g.handle_deg, *g.point))
         for first, second in plans:
@@ -426,10 +537,19 @@ class Side:
         VIEW가 없으면 공구는 들기 전에 바닥에서 돌려 두었고, 그 방향 그대로 놓았으므로 빈손도 같은 자세에서 잰다."""
         self.rows = rows                                     # 도중에 놓쳐도 그때까지 잰 것을 남긴다
         if self.view is not None:
+            at, _, _, where, top, no_slide = self.view
             low = self.robot.posx()[2]
-            self.line(max(self.view[3][2], low), "이동: 보는 높이로 똑바로 올리기")   # 낮게 옮기다 다른 공구에 닿지 않게
+            sliding = key == "held" and not no_slide
+            if sliding:                                      # 놓쳐도 HOVER만 떨어지게 바닥 가까이에서 옮긴 뒤 올린다
+                self.slide(where[:2], f"이동: {HOVER:.0f}mm 띄운 채 웹캠 앞으로 옮기기")
+                self.line(where[2], "이동: 보는 높이로 똑바로 올리기 (공구를 들고)")
+            else:                                            # 빈손이거나 바닥 길을 확인하지 못했으면 먼저 올라가 옮긴다
+                self.line(max(where[2], low), "이동: 보는 높이로 똑바로 올리기")
+                self.carry(top, "이동: 잡았던 자리 위로")
+            if key == "held":
+                self.away = top
             up = self.robot.posj()
-            self.carry(self.view[0], "이동: 웹캠 앞 보는 자리로" + (" (공구를 들고 천천히)" if key == "held" else " (빈손)"))
+            self.carry(at, "이동: 웹캠 앞 보는 자리로" + (" (공구를 들고 천천히)" if key == "held" else " (빈손)"))
         here, second = self.robot.posj(), self.turns[1]
         for turned, by in (("", 0.0), (TURNED, second)):
             if turned:
@@ -441,8 +561,15 @@ class Side:
                 self.backs[turned] = self.side_eye.grab(*self.frames[turned]["at"])
         self.spin(here, "이동: 손목 되돌리기")
         if self.view is not None:
-            self.carry(up, "이동: 잡았던 자리 위로 돌아가기")
-            self.line(low, "이동: 원래 높이로 내려가기")
+            self.carry(up, "이동: 손목 되돌리기 전 자세로")
+            if sliding:
+                self.line(low, f"이동: {HOVER:.0f}mm 높이로 내려가기")
+                self.away = None
+                self.slide(self.found.grasp.point, f"이동: {HOVER:.0f}mm 띄운 채 잡았던 자리로 돌아가기")
+            elif key == "held":
+                self.carry(top, "이동: 잡았던 자리 위로 돌아가기")
+                self.away = None
+                self.line(low, "이동: 원래 높이로 내려가기")
 
     def webcam_angles(self):
         """돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도, 화살표 쪽이 올라가면 +). 못 쟀으면 None"""

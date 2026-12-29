@@ -216,7 +216,7 @@ class Tilt(Pick):
         self.held = width
         try:
             self.turn_on_floor()
-            self.line(self.z + LIFT, "이동: 들기")
+            self.line(self.lift_to(), "이동: 들기")
             self.both(rows, "held")
             last = self.rg.width()
             self.line(self.z + RELEASE, "이동: 내려놓기")
@@ -229,6 +229,10 @@ class Tilt(Pick):
         self.both(rows, "after")
         self.line(self.z + ABOVE, "이동: 올라가기")
         return self.conclude(when, rows, (width, last))
+
+    def lift_to(self):
+        """잡은 뒤 처음 드는 높이(TCP z, mm)"""
+        return self.z + LIFT
 
     def turn_on_floor(self):
         """들기 전에 공구를 잡은 채 바닥에서 손목을 돌린다. 여기서는 돌리지 않는다."""

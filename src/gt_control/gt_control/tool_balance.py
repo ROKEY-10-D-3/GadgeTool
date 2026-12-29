@@ -113,8 +113,10 @@ def beyond(end, way, center, lost, walls):
 
 def climb(judged, lost=(), walls=()):
     """웹캠을 쓸 때 다음에 잡을 곳. judged: 잡은 차례대로 (Point, Call).
-    처진 쪽(Call.side)으로 토크가 말하는 만큼 옮긴다. 끝이 바닥에 닿았으면 토크가 작게 나오므로 적어도 STEP[0]은 옮긴다.
-    처진 쪽이 서로 다른 두 곳이 생기면 그 사이에서 기우는 힘이 0이 되는 곳을 잡는다. 처진 쪽을 모르면 None(토크만으로 정한다)."""
+    방향은 웹캠으로 본 내려간 쪽이다(웹캠이 토크보다 먼저다). 웹캠으로 못 보았으면 토크가 가리키는 쪽이다.
+    거리는 늘 토크의 크기로 정한다: 기우는 힘(Nm) ÷ 무게(N) = 무게중심까지의 거리. 끝이 바닥에 닿았으면 토크가 작게 나오므로
+    적어도 STEP[0]은 더 옮긴다. 처진 쪽이 서로 다른 두 곳이 생기면 그 사이에서 기울기(없으면 기우는 힘)가 0이 되는 곳을 잡는다.
+    처진 쪽을 모르면 None(토크만으로 정한다)."""
     point, c = judged[-1]
     full = [p for p, k in judged if k.state != "grounded"]
     weight = float(np.mean([p.weight for p in full or [p for p, _ in judged]]))
@@ -122,11 +124,17 @@ def climb(judged, lost=(), walls=()):
         return p.offset + p.moment / weight * 1000
     if c.state == "balanced":                                # 확인된 균형이면 끝, 토크만으로 본 균형이면 토크 방식에 맡긴다
         return Next(None, guess(point), weight, (True, True)) if c.sure else None
-    low = max((p for p, k in judged if k.side > 0), default=None, key=lambda p: p.offset)    # 무게중심이 이보다 화살표 쪽
-    high = min((p for p, k in judged if k.side < 0), default=None, key=lambda p: p.offset)   # 무게중심이 이보다 반대쪽
+    def side(k):
+        return eye_side(k) or k.side
+    low = max((p for p, k in judged if side(k) > 0), default=None, key=lambda p: p.offset)    # 무게중심이 이보다 화살표 쪽
+    high = min((p for p, k in judged if side(k) < 0), default=None, key=lambda p: p.offset)   # 무게중심이 이보다 반대쪽
     if low and high and low.offset < high.offset:
         sure = {p.offset: k.state != "grounded" for p, k in judged}
-        if sure[low.offset] and sure[high.offset] and low.moment > 0 > high.moment:
+        tilt = {p.offset: k.tilt for p, k in judged}
+        a, b = tilt[low.offset], tilt[high.offset]
+        if sure[low.offset] and sure[high.offset] and a is not None and b is not None and a < 0 < b:
+            center = low.offset + (high.offset - low.offset) * a / (a - b)     # 웹캠 기울기가 0이 되는 곳
+        elif sure[low.offset] and sure[high.offset] and low.moment > 0 > high.moment:
             center = low.offset + (high.offset - low.offset) * low.moment / (low.moment - high.moment)   # 기우는 힘이 0이 되는 곳
         else:
             center = (low.offset + high.offset) / 2
@@ -134,10 +142,10 @@ def climb(judged, lost=(), walls=()):
         if high.offset - low.offset < 2 * NEAR or min(abs(center - p.offset) for p, _ in judged) < NEAR / 2:
             return Next(None, center, weight, (True, True))
         return Next(center, center, weight, (True, True))
-    if c.side == 0:
+    way = side(c)
+    if way == 0:
         return None
-    way = c.side
-    step = abs(guess(point) - point.offset)
+    step = abs(point.moment) / weight * 1000                 # 방향과 상관없이 토크의 크기만 쓴다
     step = float(np.clip(step + (STEP[0] if c.state == "grounded" else 0), NEAR, STEP[1]))
     goal = point.offset + way * step
     for v in sorted((v for v in lost if way * (v - point.offset) > 0), key=lambda v: way * (v - point.offset)):
@@ -160,9 +168,26 @@ class Call(NamedTuple):
     side: int                 # 무거운 쪽. 화살표 쪽 1, 반대쪽 -1, 모르면 0
     sure: bool                # 웹캠이나 저울 무게로도 확인했는지. 토크만으로 정했으면 거짓
     why: str                  # 그렇게 본 까닭
+    tilt: float = None        # 웹캠으로 두 번 잰 기울기의 평균(도, 화살표 쪽이 올라가면 +). 못 쟀거나 둘이 다르면 None
+
+
+def webcam_mean(webcam):
+    """돌리기 전과 180도 돌린 뒤의 기울기가 AGREE 안에서 같으면 그 평균, 아니면 None"""
+    a, b = webcam
+    return (a + b) / 2 if a is not None and b is not None and abs(a - b) <= AGREE else None
+
+
+def eye_side(c):
+    """웹캠이 본 무거운 쪽. 화살표 쪽이 내려갔으면 1, 반대쪽이 내려갔으면 -1, 수평이거나 못 쟀으면 0"""
+    return 0 if c.tilt is None or abs(c.tilt) <= LEVEL else (1 if c.tilt < 0 else -1)
 
 
 def call(point, top, webcam=(None, None), weight_g=None, length=None, lift=LIFT):
+    """judge의 판단에 웹캠으로 잰 기울기의 평균(tilt)을 붙인다."""
+    return judge_spot(point, top, webcam, weight_g, length, lift)._replace(tilt=webcam_mean(webcam))
+
+
+def judge_spot(point, top, webcam=(None, None), weight_g=None, length=None, lift=LIFT):
     """한 곳을 들어 잰 것(Point)으로, 그 자리가 균형인지, 끝이 바닥에 닿았는지, 어느 쪽이 무거운지 정한다.
     top: 지금까지 가장 무겁게 느껴진 무게(N). webcam: 돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도, 화살표 쪽이 올라가면 +, 못 쟀으면 None).
     length: 공구 길이(mm). 주면 웹캠 기울기로 끝이 바닥에 닿았는지 본다. lift: 든 높이(mm).
@@ -353,6 +378,10 @@ class Balance(Tilt):
         side = "" if c.side == 0 else (", 화살표 쪽" if c.side > 0 else ", 반대쪽")
         return f"{NAMES[c.state]}{side}{'' if c.sure else ' (확인 안 됨)'}"
 
+    def lifted(self):
+        """잴 때 잡은 곳이 바닥에서 든 높이(mm). 웹캠으로 끝이 바닥에 닿았는지 볼 때 쓴다"""
+        return LIFT
+
     def webcam_angles(self):
         """돌리기 전과 180도 돌린 뒤 웹캠으로 본 기울기(도). 웹캠을 쓰지 않으면 (None, None)"""
         return None, None
@@ -418,7 +447,7 @@ class Balance(Tilt):
         else:
             self.moments.append(Point(at, v.moment, v.limit, v.weight))
             o, top = self.options, max(p.weight for p in self.moments)
-            c = call(self.moments[-1], top, self.webcam_angles(), o.weight_g, self.found.grasp.length)
+            c = call(self.moments[-1], top, self.webcam_angles(), o.weight_g, self.found.grasp.length, self.lifted())
             self.calls[at] = c
             log.info(f"판단: {NAMES[c.state]}{'' if c.side == 0 else (', 화살표 쪽' if c.side > 0 else ', 화살표 반대쪽')}"
                      f"{'' if c.sure else ' (확인 안 됨)'}. {c.why}")

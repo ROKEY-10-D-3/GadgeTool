@@ -398,9 +398,32 @@ def judged(*rows):
     return out
 
 
-def test_웹캠_처진_쪽으로_토크만큼_옮김():
-    n = tb.climb(judged((0, 0.03, 285, -6.0)))               # 화살표 쪽이 처졌고 토크로는 약 11mm 화살표 쪽
-    assert n.goal is not None and 8 <= n.goal <= 15
+def test_웹캠_처진_쪽으로_토크_크기만큼_옮김():
+    n = tb.climb(judged((0, 0.03, 285, -6.0)))               # 화살표 쪽이 처짐, 거리는 0.03Nm / 무게
+    p = point(0, 0.03, 285)
+    assert abs(n.goal - 0.03 / p.weight * 1000) < 1e-6
+
+
+def test_기운_각이_달라도_토크가_같으면_같은_거리():
+    a, b = (tb.climb(judged((0, 0.03, 285, deg))).goal for deg in (-6.0, -15.0))
+    assert a > 0 and abs(a - b) < 1e-6
+
+
+def test_토크가_크면_더_멀리_옮김():
+    a, b = (tb.climb(judged((0, m, 285, -6.0))).goal for m in (0.02, 0.06))
+    assert 0 < a < b <= tb.STEP[1]
+
+
+def test_토크와_웹캠이_다르면_웹캠이_본_쪽으로_토크_크기만큼():
+    n = tb.climb(judged((0, -0.03, 285, -10.0)))             # 토크는 반대쪽, 웹캠으로는 화살표 쪽이 처짐
+    p = point(0, -0.03, 285)
+    assert n.goal is not None and abs(n.goal - 0.03 / p.weight * 1000) < 1e-6
+
+
+def test_높이_들고_재면_많이_기울어도_바닥에_닿았다고_보지_않음():
+    p = point(-19, 0.01, 285)
+    assert tb.call(p, p.weight, (-20.1, -20.1), length=SPANNER).state == "grounded"           # 40mm만 들면 닿는다
+    assert tb.call(p, p.weight, (-20.1, -20.1), length=SPANNER, lift=170.0).state == "heavy"  # 웹캠 앞 보는 자리
 
 
 def test_끝이_바닥에_닿았으면_더_크게_옮김():
