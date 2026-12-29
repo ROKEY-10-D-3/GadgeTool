@@ -2,11 +2,11 @@
 
 우리 공구 10개로 학습한 YOLO26s-seg 모델이다. [자 고정](ruler_hold.md)에서 쇠자를 찾거나 화면에 인식한 공구를 보여 줄 때 쓴다. [실기 확인 목록](field_test.md) 참고.
 
-모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 노트북의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
+모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 PC의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
 
 ## 화면에 인식한 공구 보내기
 
-로봇 노트북에서 카메라와 `yolo-detection` 컨테이너가 켜져 있을 때 저장소 루트에서 실행한다. `tools10_s.pt`가 꼭 필요하다. 2026-12-28에 저장한 스캔 영상과 깊이, 관절각을 토픽으로 흘려 확인했다(노트북 한 대, 초당 2.5번, 찍은 뒤 약 0.3초, CPU 0.5개). **실제 카메라와 로봇으로는 아직 확인하지 않았다.**
+로봇 PC에서 카메라와 `yolo-detection` 컨테이너가 켜져 있을 때 저장소 루트에서 실행한다. `tools10_s.pt`가 꼭 필요하다. 2026-12-28에 저장한 스캔 영상과 깊이, 관절각을 토픽으로 흘려 확인했다(노트북 한 대, 초당 2.5번, 찍은 뒤 약 0.3초, CPU 0.5개). **실제 카메라와 로봇으로는 아직 확인하지 않았다.**
 
 ```bash
 docker exec yolo-detection mkdir -p /tmp/gt_tools
@@ -15,7 +15,7 @@ docker cp src/gt_bringup/gt_bringup yolo-detection:/tmp/gt_tools/
 docker cp src/gt_control/gt_control yolo-detection:/tmp/gt_tools/
 docker cp src/gt_bringup/config/ruler_hold.yaml yolo-detection:/tmp/gt_tools/
 docker cp src/gt_bringup/config/T_gripper2camera.npy yolo-detection:/tmp/gt_tools/
-docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export PYTHONPATH=/tmp/gt_tools:$PYTHONPATH GT_RULER_CONFIG=/tmp/gt_tools/ruler_hold.yaml; python3 -m gt_vision.tools_pub --ros-args -p hz:=2.5'
+docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export PYTHONPATH=/tmp/gt_tools:$PYTHONPATH GT_RULER_CONFIG=/tmp/gt_tools/ruler_hold.yaml; python3 -m gt_bringup.tools_pub --ros-args -p hz:=2.5'
 ```
 
 [화면](ui.md#인식한-공구-보기)이 `tools_seen`을 받을 때만 최신 컬러 한 장을 인식한다. `hz`는 1초에 확인할 횟수다. 공구가 없으면 빈 목록을 보내고 새 영상이 없으면 보내지 않는다.
@@ -34,7 +34,7 @@ docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export
 
 ## 만든 방법
 
-1. 로봇이 같은 자세 42곳에서 빈 책상과 공구를 찍었다([자동 촬영](tool_shoot.md)과 같은 방식).
+1. 로봇이 같은 자세 42곳에서 빈 책상과 공구를 찍었다([자동 촬영](#공구-자동-촬영)과 같은 방식).
 2. 바퀴마다 기준 사진 한 장에서 공구 자리를 정하고, SAM 2.1로 윤곽을 땄다. 로봇 위치로 계산해 나머지 사진에도 옮겼다.
 3. 공구만 오려 다른 배경에 겹치거나 가려지게 붙였다. 라벨은 붙인 자리에서 자동으로 나온다.
 4. 채점에서 틀린 원인을 찾아 합성 사진에 더하고 이어서 학습했다.
@@ -71,7 +71,7 @@ docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export
 ## 알려진 문제
 
 - **다른 사람의 공구는 아직 믿고 쓰기 어렵다.** 처음 보는 공구 26개 중 몽키 5/6, 렌치 4/6, 쇠자 2/2, 망치 5/9, 드라이버 0/3이다. 공구가 화면을 꽉 채우면 8개로 줄어든다.
-- 커터칼, 쇠줄, 직각자, 톱, 플라이어는 우리 것 하나씩만 배웠다. 다른 모양은 확인하지 않았다. 새 공구를 쓰려면 [자동 촬영](tool_shoot.md)으로 찍어 더한다.
+- 커터칼, 쇠줄, 직각자, 톱, 플라이어는 우리 것 하나씩만 배웠다. 다른 모양은 확인하지 않았다. 새 공구를 쓰려면 [자동 촬영](#공구-자동-촬영)으로 찍어 더한다.
 - 드라이버가 자와 거의 나란히 겹쳐 가운데를 길게 가리면 자를 놓칠 수 있다.
 - 몽키를 커터칼로 함께 답할 때가 있다.
 - 학습하지 않은 망치를 자로 본 적이 있다. 같은 자리에 다른 공구가 있으면 자로 보지 않는 검사는 끄지 않는다.
@@ -80,3 +80,57 @@ docker exec -it yolo-detection bash -c 'source /opt/ros/jazzy/setup.bash; export
 ## 사용한 공개 데이터
 
 [Open Images](https://storage.googleapis.com/openimages/web/index.html)(사진 CC BY 2.0, 라벨 CC BY 4.0), [COCO](https://cocodataset.org) 2017 val, Roboflow 과일 데이터(CC BY 4.0). 사진과 모델은 저장소에 올리지 않는다. 합성 사진을 공개할 때는 출처를 적는다.
+
+## 공구 자동 촬영
+
+공구를 책상에 올려놓으면 손목 카메라가 42가지 각도와 거리에서 사진을 찍는다. 공구 인식 모델을 학습시킬 사진을 모을 때 쓴다. 코드는 `gt_control`의 `tool_shoot.py`이다.
+
+> 같은 방식의 이전 프로그램으로 2026-12-24에 실제 로봇에서 공구 10개, 252장을 찍었다. **현재 코드는 가짜 로봇으로만 시험했다.** [실기 기록](field_test.md) 참고. 처음에는 `check`부터 하고, 공구 1개로 먼저 찍어 본다.
+
+### 촬영 실행
+
+로봇과 카메라 노드를 켠 뒤 실행한다. 펜던트의 TCP는 `GripperDA_v1`이어야 한다.
+
+```bash
+ros2 run gt_control tool_shoot plan 12   # 몇 바퀴를 찍을지 보기. 로봇이 없어도 됨
+ros2 run gt_control tool_shoot check     # 연결과 책상 높이 확인. 로봇이 움직이지 않음
+robot-run ros2 run gt_control tool_shoot run 12    # 공구 12개 촬영. 로봇이 움직임
+```
+
+**`run`은 로봇 옆에서 직접 실행한다.** 공구 이름을 적고 `y`를 누르면 홈포즈로 간다. 그다음부터는 영상 창의 칸에 공구를 놓고, 손을 뺀 뒤 터미널에서 Enter를 누르는 일을 반복한다.
+
+### 원격으로 촬영하기
+
+SSH나 `--web`으로 실행하면 [팀 화면](ui.md)(`http://localhost:8100`)의 카메라 칸에 안내가 나온다. 시작 전에 카메라 칸을 연다. 화면 구독자가 5초 동안 없으면 이동이 멈춘다. 화면을 다시 열고 터미널에서 Enter로 이어 간다. 정지(Ctrl+C)도 터미널에서 한다. 공구를 놓을 사람은 로봇 옆에 있어야 한다. 다른 PC에서 접속해 쓰는 것은 아직 확인하지 않았다.
+
+### 몇 바퀴를 찍나
+
+| 바퀴 | 횟수 | 놓는 법 |
+|---|---|---|
+| 빈 책상 | 1번 | 아무것도 올리지 않음 |
+| 앞면, 뒷면 | 조마다 1번씩 | 한 조는 최대 5개(`--per 1`~`6`으로 변경). 서로 2cm 넘게 띄움 |
+| 시험용 | 공구 10개마다 1번 | 조금씩 겹쳐 놓음. 쌓은 높이는 4cm 아래 |
+
+공구 5개는 4바퀴, 10개는 6바퀴, 15개는 9바퀴다. 한 바퀴는 42장, 약 3분이다. 시험용 사진은 학습에 쓰지 않고 모델을 확인할 때만 쓴다.
+
+### 멈추기와 이어서 찍기
+
+- 영상 창의 Esc나 터미널의 Ctrl+C로 멈춘다. 원격에서는 Ctrl+C만 된다. 급하면 비상정지 버튼을 누른다.
+- 손이나 물건이 보이면 스스로 멈춘다. 치운 뒤 Enter를 누르면 이어 간다.
+- 프로그램이 꺼졌으면 공구를 그대로 두고 `run`을 다시 실행한다. 다음 장부터 찍는다.
+- 손 검사는 화면 아래쪽(그리퍼가 보이는 곳)과 카메라 뒤쪽을 보지 못한다. 움직이는 동안에는 손을 넣지 않는다.
+
+### 저장되는 것
+
+`~/gadgetool_data/tool_photos/날짜_시간/`에 바퀴마다 폴더(`empty`, `g1_front`, `g1_back`, `test1`)가 생긴다. 사진은 저장소에 올리지 않는다.
+
+| 파일 | 내용 |
+|---|---|
+| `01.png`, `01_depth.png` | 컬러 사진, 거리 사진(mm) |
+| `poses.json` | 사진마다의 TCP 위치(mm, 도), 카메라 값, 올린 공구 이름 |
+
+모든 바퀴를 같은 자세에서 찍으므로, 한 장에서 딴 공구 윤곽을 로봇 위치로 계산해 나머지 사진에 옮길 수 있다. 윤곽 따기와 학습은 이 프로그램에 들어 있지 않다.
+
+### 촬영 설정
+
+캘리브레이션, TCP 이름, 책상 높이는 [자 고정](ruler_hold.md)과 같은 `gt_bringup/config/ruler_hold.yaml`을 쓴다. 카메라로 잰 책상 높이가 설정과 15mm 넘게 다르면 촬영을 시작하지 않는다. 이때는 책상 받침을 바꿨으면 `table_z`를, 카메라를 건드렸으면 캘리브레이션을 다시 한다.

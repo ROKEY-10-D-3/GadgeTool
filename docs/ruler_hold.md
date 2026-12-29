@@ -19,7 +19,7 @@
 | | `robot.py`, `settings.py` | 로봇·그리퍼·카메라 공통 부분, 설정 읽기 |
 | `gt_bringup` | `config/ruler_hold.yaml` | 캘리브레이션 파일, 책상 높이, 그리퍼 주소 |
 
-[현재 연결](architecture.md)을 action으로 바꿀지는 팀과 정한다.
+[현재 연결](overview.md#구조)을 action으로 바꿀지는 팀과 정한다.
 
 ### 토픽
 
@@ -36,7 +36,7 @@
 
 ## 따로 준비할 것
 
-저장소에 넣지 않은 것들이다. 기본 경로는 로봇 노트북 기준이고, 다르면 바꾼다.
+저장소에 넣지 않은 것들이다. 기본 경로는 로봇 PC 기준이고, 다르면 바꾼다.
 
 | 필요한 것 | 기본 위치 | 바꾸는 법 |
 |---|---|---|
@@ -46,7 +46,7 @@
 | `tools10_s.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
 | OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
 
-파이썬 패키지(버전은 로봇 노트북에서 쓰는 것):
+파이썬 패키지(버전은 로봇 PC에서 쓰는 것):
 
 - 노트북: `openai` 2.54.0, `python-dotenv` 1.2.4, `sounddevice` 0.5.6, `pymodbus` 3.6.9 (`onrobot.py`가 사용)
 - faster-whisper 가상환경: `faster-whisper` 1.2.1, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12`
@@ -61,8 +61,8 @@
 ```bash
 ros2 run gt_voice listen               # 음성. 공구 전달과 함께 쓴다. 로봇에 연결하지 않음
 ros2 run gt_control ruler_hold check   # 계산만. 로봇이 움직이지 않음
-ros2 run gt_control ruler_hold run     # 로봇이 움직임
-ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터미널에 켜 둔다. 로봇이 움직임
+robot-run ros2 run gt_control ruler_hold run     # 로봇이 움직임
+robot-run ros2 run gt_task ruler_task run        # 말로 시키기. listen을 다른 터미널에 켜 둔다. 로봇이 움직임
 ```
 
 `ruler_voice`와 `listen`을 같이 켜지 않는다. 둘 다 마이크를 듣는다. `listen`에는 환경변수 `OPENAI_API_KEY`와 `NEO4J_PASSWORD`가 필요하다.

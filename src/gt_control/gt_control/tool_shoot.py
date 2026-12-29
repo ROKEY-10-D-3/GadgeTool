@@ -8,7 +8,7 @@
 
 SSH로 실행하면 영상 창 대신 브라우저에서 볼 주소를 알려 준다(--web을 붙이면 노트북에서도 그렇게 한다).
 개수를 빼면 물어본다. 찍다가 꺼지면 run을 다시 실행해 이어서 찍는다.
-영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 그리퍼와 TCP는 바꾸지 않는다. 자세한 설명은 docs/tool_shoot.md.
+영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지. 그리퍼와 TCP는 바꾸지 않는다. 자세한 설명은 docs/tool_model.md.
 """
 import json
 import math
@@ -216,7 +216,7 @@ class Shoot:
         gap = float(np.median(P[:, 2])) - self.table
         log.info(f"카메라로 잰 책상 높이와 설정의 차이 {gap:+.1f}mm")
         if abs(gap) > 15:
-            raise Stop("책상 높이가 설정과 다릅니다. 받침을 깔거나 카메라를 다시 달았으면 docs/tool_shoot.md의 '설정'을 보세요.")
+            raise Stop("책상 높이가 설정과 다릅니다. 받침을 깔거나 카메라를 다시 달았으면 docs/tool_model.md의 '촬영 설정'을 보세요.")
 
     # ---- 손 검사
     def points(self, dep, u, v, T):

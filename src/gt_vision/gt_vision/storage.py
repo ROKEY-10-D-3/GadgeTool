@@ -1,4 +1,4 @@
-"""공구를 어떻게 보관할지(고리, 두 갈래, 꽂이) 윤곽의 치수로 정한다. 길이는 mm. 기준은 docs/storage.md.
+"""공구를 어떻게 보관할지(고리, 두 갈래, 꽂이) 윤곽의 치수로 정한다. 길이는 mm. 기준은 docs/tools.md.
 
   python3 -m gt_vision.storage 빈책상.png 물건.png [--distance 460] [--holes 23,0] [--save 그림.png]
 

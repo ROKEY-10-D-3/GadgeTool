@@ -13,7 +13,7 @@
 - 음성 명령으로 공구 탐색·전달, 작업 도중 명령 변경 대응
 - 손전등 조명과 물체 고정 보조
 
-개발 우선순위는 [계획](docs/plan.md)에, 실제 로봇으로 확인한 결과는 [실기 기록](docs/field_test.md)에 있습니다.
+개발 우선순위는 [개요](docs/overview.md#범위)에, 실제 로봇으로 확인한 결과는 [실기 기록](docs/field_test.md)에 있습니다.
 
 ## 환경
 
@@ -25,7 +25,7 @@
 
 ## 빌드
 
-저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다. 패키지 간 연결은 [구조 문서](docs/architecture.md)에 있습니다.
+저장소 루트가 ROS 2 워크스페이스이고, 패키지는 `src/`에 기능별로 둡니다. 패키지 간 연결은 [개요](docs/overview.md#구조)에 있습니다.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -33,20 +33,26 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-터미널에서 그리퍼를 여닫는 명령(`gripopen`, `gripclose`, `grip 50`)은 [그리퍼 문서](docs/gripper.md)에, 바닥에 누운 공구를 집는 `tool_pick`은 [집기 문서](docs/tool_pick.md)에 있습니다.
-
-사용자 화면과 관리자(티치펜던트) 화면은 [화면 문서](docs/ui.md)에 있습니다.
-
-책상과 걸이판의 위치, 걸이판 구멍 400개의 로봇 좌표는 [작업장 맵](docs/scene/README.md)에 있습니다.
-
-## 기획 문서
+## 문서
 
 | 문서 | 내용 |
 |---|---|
+| [개요](docs/overview.md) | 범위, 작업 환경, 구조, BRD, 위험, 팀에서 정할 것 |
 | [기능](docs/features.md) | 시나리오 8가지, 시연 흐름, 사용 기술, 평가 |
-| [공구](docs/tools.md) | 공구 목록과 배치, 잡는 방법, 저장할 정보, 준비물 |
-| [진행 계획](docs/schedule.md) | 시나리오 묶음별 역할, 구현 순서 |
-| [개요와 공통 정보](docs/overview.md) | 작업 환경, BRD, 위험, 팀에서 정할 것 |
+| [공구](docs/tools.md) | 공구 정보를 두는 곳, 목록과 배치, 잡는 방법, 보관 방식, 준비물 |
+| [실기 확인 목록](docs/field_test.md) | 실제 로봇으로 해 본 것과 남은 것, 시뮬레이션 기록 |
+| [개발 환경](docs/setup.md) | 설치, 음성, DB 접속, 로봇 PC에 코드 반영 |
+| [통신](docs/network.md) | 노트북 한 대, 두 대로 쓰는 법, 토픽 |
+| [화면](docs/ui.md) | 사용자 화면과 관리자(티치펜던트) 화면 |
+| [음성 명령](docs/commands.md) | 명령, 작업 상태, 못 알아들었을 때 |
+| [공구 자리와 관계 DB](docs/places.md) | 후크 번호, 정한 자리, 걸린 공구, 작업과 공구 |
+| [걸기와 빼기](docs/hang.md) | `board_return`, `board_take`, `board_look`, `board_cycle`, 팔 자세 |
+| [바닥 공구 집기](docs/tool_pick.md) | `tool_pick`, `tool_tilt`, `tool_balance`, 잡을 점 |
+| [그리퍼](docs/gripper.md) | `gripopen`, `gripclose`, `grip 50` |
+| [자 고정](docs/ruler_hold.md) | `ruler_task` |
+| [작업장 스캔](docs/scene_scan.md) | `scene_scan`, `overview`, 실시간 3D, 걸이 자리 확인 |
+| [공구 인식 모델](docs/tool_model.md) | YOLO 모델, 성능, 공구 자동 촬영 |
+| [작업장 맵](docs/scene/README.md) | 책상과 걸이판의 위치, 구멍 400개와 후크의 로봇 좌표 |
 
 ## 협업
 

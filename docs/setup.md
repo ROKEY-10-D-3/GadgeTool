@@ -70,7 +70,7 @@ ros2 pkg list | grep -E "m0609_rg2_bringup|dsr_msgs2|rmw_cyclonedds_cpp"
 bin/gt-ui --no-mic
 ```
 
-브라우저에서 [연습용 화면](http://127.0.0.1:8100)을 연다. 걸이판까지 쓰려면 아래 DB 설정을 마치고 같은 터미널에서 다시 실행한다.
+브라우저에서 [연습용 화면](http://127.0.0.1:8100)을 연다. 걸이판까지 쓰려면 [DB 접속](#neo4j-접속)을 설정하고 같은 터미널에서 다시 실행한다.
 
 ## 기능별 환경
 
@@ -79,7 +79,7 @@ bin/gt-ui --no-mic
 | `gt_voice` | 호스트 | `openwakeword` 0.6.0, `ai-edge-litert`, `openai`, `sounddevice`, PortAudio |
 | `gt_vision` | `yolo-detection` 컨테이너 | `ultralytics`, `torch`. 호스트와 통신하려면 `--network host`와 같은 RMW, 도메인이 필요하다 |
 | 카메라 | 호스트 | `pyrealsense2` 2.59.2 |
-| 공구 관계 | `gadgetool-neo4j` 컨테이너 | `neo4j:5-community` |
+| 공구 관계 | 로봇 PC의 `gadgetool-neo4j` 컨테이너 | `neo4j:5-community` |
 
 음성 노드는 `.venv`의 파이썬으로 실행한다.
 
@@ -100,9 +100,29 @@ API 키와 비밀번호는 `.env`에 둔다. 모델 파일은 저장소에 올�
 
 두 가지가 모두 있는 PC에서 헬로 로키를 쓰려면 모델을 위 경로에 두고 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
 
-## Neo4j 처음 켜기
+## Neo4j 접속
 
-DB는 PC마다 따로 둔다. **공구 자리와 후크 번호는 다른 PC와 공유되지 않는다.** UI가 읽는 폴더에 `.env`가 없으면 `.env.example`을 복사하고 `NEO4J_PASSWORD`에 8자 이상의 비밀번호를 넣는다. 아래 명령은 그 폴더가 현재 저장소인 경우다.
+DB는 PC마다 따로 두지 않는다. **로봇 PC(192.168.1.32)의 컨테이너 `gadgetool-neo4j` 하나를 모두가 쓴다.** 공구 자리와 후크 번호를 고치면 모두에게 바뀐다. 유선랜에서만 비밀번호로 접속한다.
+
+다른 노트북은 UI가 읽는 폴더의 `.env`에 다음을 넣는다. `.env`가 없으면 `.env.example`을 복사한다. 비밀번호 값은 팀에서 따로 받고 저장소에 적지 않는다.
+
+```bash
+NEO4J_HTTP_URL=http://192.168.1.32:7474
+NEO4J_PASSWORD=받은_비밀번호
+```
+
+로봇 PC에서는 `NEO4J_HTTP_URL`을 비우면 같은 PC의 DB를 쓴다. 컨테이너는 `--restart unless-stopped`로 띄워 로봇 PC가 켜지면 함께 켜진다. **재부팅해서 확인하지는 않았다.**
+
+[db/tools.cypher](../db/tools.cypher)를 고쳤으면 로봇 PC에서 넣는다. 후크나 치수를 고쳤으면 [sync](places.md#쓰기)를 한다.
+
+```bash
+source ./env.bash; set -a; source .env; set +a
+docker exec -i -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD gadgetool-neo4j cypher-shell < db/tools.cypher
+```
+
+### 로컬 컨테이너
+
+로봇 없이 혼자 연습할 때만 쓴다. `.env`에서 `NEO4J_HTTP_URL`을 빼고 `NEO4J_PASSWORD`에 8자 이상의 연습용 비밀번호를 넣는다. **로봇 PC에서는 실행하지 않는다.**
 
 ```bash
 set -a; source .env; set +a
@@ -113,25 +133,30 @@ docker run -d --name gadgetool-neo4j \
   neo4j:5-community
 ```
 
-`docker logs gadgetool-neo4j`에서 시작 완료를 확인한 뒤 저장소 루트에서 공구와 별명을 넣고 후크를 동기화한다.
+`docker logs gadgetool-neo4j`에서 시작 완료를 확인한 뒤 위의 `cypher-shell` 명령과 [sync](places.md#쓰기)를 한다. 이후에는 `docker start gadgetool-neo4j`로 켠다. 기존 볼륨을 쓰면 처음 설정한 비밀번호가 유지된다. 끝나면 `.env`를 되돌린다.
+
+## 로봇 PC에 코드 반영하기
+
+**로봇 PC에서는 코드를 직접 고치지 않는다.** 자기 노트북에서 push한 뒤 로봇 PC에서 맞춘다.
 
 ```bash
-source ./env.bash; set -a; source .env; set +a
-docker exec -i -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD gadgetool-neo4j cypher-shell < db/tools.cypher
-PYTHONPATH=$PWD/src/gt_control:$PWD/src/gt_vision:$PWD/src/gt_task:$PYTHONPATH python3 -m gt_task.places sync
+gt-deploy              # main
+gt-deploy 브랜치이름
 ```
 
-이후에는 `docker start gadgetool-neo4j`로 다시 켠다. 기존 볼륨을 쓰면 처음 설정한 비밀번호가 유지된다.
+고친 파일이 있거나 로봇을 쓰는 중이면 거절한다. 처음 한 번 `bin/gt-deploy`를 로봇 PC의 자기 계정 `~/bin`에 복사해 둔다.
+
+로봇을 움직이는 명령은 앞에 `robot-run`을 붙인다. 한 번에 한 명만 쓸 수 있다. `grip`류와 `tool_task`는 같은 잠금을 스스로 잡으므로 붙이지 않는다.
 
 ## PC마다 다른 것
 
-| 항목 | 수업 기준 | 로봇 노트북 | 음성 개발 PC (`.venv`) |
+| 항목 | 수업 기준 | 로봇 PC | 음성 개발 PC (`.venv`) |
 |---|---|---|---|
 | `openai` | 3 미만 | 2.54.0 | 2.54.0 |
 | 음성 환경의 `numpy` | 2 미만 | 미확인 | 1.26.4 |
 | GPU | - | faster-whisper용 CUDA 패키지 사용 | NVIDIA 없음 |
 
-로봇 노트북의 값은 `feat/sbh-ruler-hold` 브랜치의 `docs/ruler_hold.md`에서 옮겼다.
+로봇 PC의 값은 `feat/sbh-ruler-hold` 브랜치의 `docs/ruler_hold.md`에서 옮겼다.
 
 ## 정할 것
 
