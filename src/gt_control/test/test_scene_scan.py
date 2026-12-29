@@ -69,6 +69,7 @@ class Fake(ss.Scan):
         self.closest, self.moves = np.inf, 0
         self.robot = self
         self.set_mode = lambda m: None
+        self.check_empty = lambda: None
 
     def posj(self):
         return self.q.copy()

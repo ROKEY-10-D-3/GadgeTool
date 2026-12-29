@@ -35,6 +35,8 @@ ros2 run gt_control scene_scan run --only 21,22,23 --with ~/gadgetool_data/scene
 
 `ros2 run gt_control overview run`은 시작할 때 한 번만 Enter를 받고 책상 → 걸이판 → 홈포즈로 간다. 그리퍼는 움직이지 않는다. `--area home`은 찍지 않고 홈포즈로만 간다. 멈추려면 Ctrl+C.
 
+그리퍼가 공구를 쥐고 있으면 `check`와 `run`, `scene_scan` 모두 움직이지 않고 끝난다. 걸거나 빼다가 멈춘 공구를 후크에 건 채 끌고 가지 않으려는 것이다. 손으로 받치고 `gripopen`으로 연 뒤 직접교시로 빼고 다시 실행한다.
+
 **홈포즈에서 시작한다.** 책상을 보는 자리에서 시작하면 걸이판까지의 길을 확인하지 못해 멈춘다. 12-29 촬영 뒤 바꾼 자세와 감시(잇따라 3장 막히면 멈춤)는 **실기 미확인**이다([기록](field_test.md)).
 
 `Overview.run(area="all")`은 원본 사진, 깊이, `views.json`이 든 폴더를 돌려준다. 걸이판 사진은 `upright(image)`로 바로 세우고, 깊이를 읽을 때는 `original_pixel(x, y, image.shape)`로 원본 좌표를 구한다.

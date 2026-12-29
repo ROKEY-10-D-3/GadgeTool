@@ -23,7 +23,7 @@ from rclpy.logging import get_logger
 from scipy.ndimage import label
 from scipy.spatial.transform import Rotation
 
-from gt_control import settings
+from gt_control import grip, settings
 from gt_control.auto_calib import forward, joints_for
 from gt_control.cloud_view import save_ply
 from gt_control.posture import LIMIT
@@ -431,6 +431,20 @@ class Scan(Shoot):
             raise Stop("찍는 동안 팔이 움직였습니다.")
         return bgr, np.asarray(dep).astype(np.uint16), q
 
+    def check_empty(self):
+        """공구를 쥐었으면 움직이지 않는다. 카메라는 쥔 공구와 걸린 후크를 못 봐서, 걸다 멈춘 공구를 끌고 갈 수 있다."""
+        os.environ.setdefault("GT_RULER_CONFIG", settings.config_file())
+        client = grip.connect()
+        try:
+            rg = grip.Rg2(client)
+            rg.check_ready()
+            width = rg.width()
+            if rg.status() & grip.GRIPPED:
+                raise Stop(f"그리퍼가 무언가를 쥐고 있어 움직이지 않습니다(폭 {width:.0f}mm). 후크에 걸려 있으면 손으로 받치고 gripopen으로 연 뒤, "
+                           "직접교시로 빼고 다시 실행하세요.")
+        finally:
+            client.close()
+
     def begin(self, views=VIEWS):
         """움직이지 않고 첫 장을 찍어 지도를 만든다."""
         self.load(max_tilt=self.max_tilt, min_tip=100)
@@ -450,6 +464,7 @@ class Scan(Shoot):
         return back
 
     def check(self):
+        self.check_empty()
         back = self.begin()
         todo = [i for i, _, goal in self.planner.todo if self.space.clear(np.r_[back, between(HOME, goal)[1:]])]
         log.info(f"홈포즈까지 {np.abs(back[-1] - back[0]).max():.0f}도 돌면 됩니다. 계산이 닿는 자세 {len(self.planner.todo)}개, "
@@ -473,6 +488,7 @@ class Scan(Shoot):
         os.replace(path + ".tmp", path)
 
     def run(self):
+        self.check_empty()
         back = self.begin()
         log.info(f"로봇 둘레 {AROUND / 10:.0f}cm 안에 사람, 케이블, 물건이 없는지 보세요. 손끝은 초속 8cm쯤으로 움직입니다.")
         if self.ask("  시작하려면 Enter (끝내기 q): ", "둘레를 확인하세요") in ("q", "ㅂ"):
