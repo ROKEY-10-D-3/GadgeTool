@@ -2,7 +2,7 @@
 
 손목의 카메라로 로봇 둘레를 훑어 흰 판, 걸이판, 거치대의 위치를 로봇 좌표로 구한다.
 
-> 2026-12-28에 실제 로봇으로 네 번 돌려 모두 끝까지 마쳤다. 물체가 앞을 막아 멈추는 것은 가상 작업장에서만 확인했다.
+> [실기 확인 목록](field_test.md) 3-1 참고. 물체가 앞을 막아 멈추는 것은 가상 작업장에서만 확인했다.
 
 ## 실행
 
@@ -33,7 +33,9 @@ ros2 run gt_control scene_scan run --only 21,22,23 --with ~/gadgetool_data/scene
 
 `ros2 run gt_control overview check`는 첫 화면으로 길을 계산한다. [맵](scene/README.md)의 후크 8자리와 그 아래 200mm가 화면에 다 들어오지 않으면 멈춘다. `check`와 `run` 모두 위와 같이 `--area`로 고른다.
 
-`ros2 run gt_control overview run`은 책상 → 걸이판 → 홈포즈로 갈 때마다 Enter를 기다린다. 그리퍼는 움직이지 않는다. **실기 미확인.**
+`ros2 run gt_control overview run`은 시작할 때 한 번만 Enter를 받고 책상 → 걸이판 → 홈포즈로 간다. 그리퍼는 움직이지 않는다. `--area home`은 찍지 않고 홈포즈로만 간다. 멈추려면 Ctrl+C.
+
+**홈포즈에서 시작한다.** 책상을 보는 자리에서 시작하면 걸이판까지의 길을 확인하지 못해 멈춘다. 12-29 촬영 뒤 바꾼 자세와 감시(잇따라 3장 막히면 멈춤)는 **실기 미확인**이다([기록](field_test.md)).
 
 `Overview.run(area="all")`은 원본 사진, 깊이, `views.json`이 든 폴더를 돌려준다. 걸이판 사진은 `upright(image)`로 바로 세우고, 깊이를 읽을 때는 `original_pixel(x, y, image.shape)`로 원본 좌표를 구한다.
 

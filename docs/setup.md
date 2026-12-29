@@ -92,11 +92,11 @@ API 키와 비밀번호는 `.env`에 둔다. 모델 파일은 저장소에 올�
 
 ## 시동어
 
-당분간 팀 시동어는 **헬로 로키**다. 부른 뒤 삐 소리가 나면 명령을 말한다. 화면의 기본 설정(`wake_engine=auto`)은 다음 순서로 고른다.
+`listen`과 화면의 기본 설정(`wake_engine=auto`)은 다음 순서로 고른다.
 
 1. `GT_EARS_ENV`(기본 `~/corecode/RulerHold/ears_env`)에 `bin/python`이 있고 인식기가 켜지면 **하이 가제툴**을 쓴다.
 2. 위 인식기가 없거나 켜지지 않으면 `~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite`로 **헬로 로키**를 듣는다.
-3. 모델도 없으면 화면의 **말하기** 버튼을 누른다.
+3. 모델도 없으면 화면의 **말하기** 버튼이나 터미널의 Enter를 쓴다.
 
 두 가지가 모두 있는 PC에서 헬로 로키를 쓰려면 모델을 위 경로에 두고 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
 

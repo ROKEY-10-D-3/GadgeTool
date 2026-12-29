@@ -1,36 +1,29 @@
 # 구조 (초안)
 
-첫 목표인 "공구 하나를 집어서 전달하기" 기준이며, 팀 논의에 따라 바꾼다.
-
 ## 흐름
 
 ```mermaid
 flowchart LR
-    voice[gt_voice] -- VoiceCommand --> task[gt_task]
-    task -- GetToolPosition --> vision[gt_vision]
-    task -- DeliverTool --> control[gt_control]
+    voice[gt_voice] -- voice_command --> task[gt_task]
+    ui[gt_ui] -- voice_command --> task
+    task -- task_state --> ui
+    task --> control[gt_control]
+    task <--> db[Neo4j]
+    vision[gt_vision] -- tools_seen --> ui
 ```
 
-`gt_task`가 명령을 받아 공구 위치를 조회하고, 그 위치를 담아 전달을 요청한다. 명령이 바뀌면 진행 중인 action을 취소한다. 명령별 행동은 [명령 문서](commands.md)에 있다.
+`tool_task`는 [공구 자리](places.md)를 읽고 [빼기](board_take.md)와 [걸기](hang.md)를 직접 호출한다. [자 고정](ruler_hold.md)은 `ruler_task`가 맡는다. **두 노드를 함께 켜지 않는다.**
 
 ## 인터페이스
 
-정의는 `src/gt_interfaces`에 있다.
+[VoiceCommand](../src/gt_interfaces/msg/VoiceCommand.msg)는 명령마다 한 번 보내며 뒤늦게 켠 노드에는 다시 보내지 않는다. [명령과 작업 상태](commands.md), [노트북 간 통신](network.md) 참고.
 
-| 이름 | 종류 | 제공 | 사용 |
-|---|---|---|---|
-| `VoiceCommand` | msg | `gt_voice` | `gt_task` |
-| `GetToolPosition` | srv | `gt_vision` | `gt_task` |
-| `DeliverTool` | action | `gt_control` | `gt_task` |
+[GetToolPosition](../src/gt_interfaces/srv/GetToolPosition.srv)(`get_tool_position`)과 [DeliverTool](../src/gt_interfaces/action/DeliverTool.action)(`deliver_tool`)은 가짜 노드로 시험하는 인터페이스다. `tool_task`는 이 action으로 취소하지 않는다.
 
-`GetToolPosition`의 이름은 `get_tool_position`, `DeliverTool`은 `deliver_tool`이다.
+- 설계상 촬영 뒤 집으러 가기 전까지 팔을 움직이지 않는다. 카메라 좌표의 파지 자세에서 z축은 책상 쪽, x축은 손가락이 오므라드는 쪽이다.
+- 가짜 제어 노드는 한 번에 한 요청만 받고, 쥐었는지(`holding`)와 취소 때 내려놓는 동작을 흉내 낸다.
 
-- **위치와 방향:** `gt_vision`은 카메라 좌표계로 답하고 `gt_control`이 로봇 좌표계로 바꾼다. 찍은 뒤 집으러 가기 전까지 로봇은 움직이지 않는다. z축은 책상으로 내려가는 방향, x축은 손가락이 오므라드는 방향이다.
-- **잡았는지:** `holding`은 그리퍼 폭으로 확인한 결과다. `gt_task`는 이 값으로 지금 잡은 공구를 안다.
-- **취소:** `gt_control`은 잡은 공구를 내려놓은 뒤에 취소 결과를 보낸다. `gt_task`는 그 결과를 받은 뒤에 다음 일을 시킨다.
-- **한 번에 하나:** 하는 일이 있을 때 온 요청은 거절한다.
-
-다른 담당의 노드가 없을 때는 가짜 노드를 켠다. 로봇과 카메라를 쓰지 않는다.
+다음 가짜 노드는 로봇과 카메라를 쓰지 않는다. **`tool_task`의 실제 동작을 막아 주지는 않는다.**
 
 ```bash
 ros2 run gt_bringup fake_vision
@@ -38,14 +31,12 @@ ros2 run gt_bringup fake_control
 ros2 param set /fake_control fail grasp    # 집기 실패 흉내. 되돌리려면 fail ""
 ```
 
-다른 노트북과 주고받는 방법은 [통신 문서](network.md)에 있다. `VoiceCommand`의 토픽 이름은 `voice_command`이다. 명령 하나에 한 번만 발행하며, 나중에 켜진 노드에는 지난 명령을 다시 보내지 않는다.
-
 ## 단위와 좌표계
 
-- ROS 인터페이스는 m, rad를 쓴다. 두산 API는 mm, deg를 쓰므로 `gt_control` 안에서 변환한다.
+- 파지 인터페이스는 m, rad, 두산 API는 mm, deg를 쓴다.
 - 위치는 `header.frame_id`로 기준 좌표계를 표시한다.
 
 ## 정할 것
 
 - 로봇 기준 좌표계 이름
-- 공구 목록과 이름
+- [공구 목록과 이름](commands.md#정할-것)

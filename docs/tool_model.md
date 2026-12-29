@@ -1,6 +1,6 @@
 # 공구 인식 모델
 
-우리 공구 10개로 학습한 YOLO26s-seg 모델이다. [자 고정](ruler_hold.md)에서 쇠자를 찾거나 화면에 인식한 공구를 보여 줄 때 쓴다. 저장된 사진으로만 확인했고, **실제 로봇에서는 아직 쓰지 않았다.**
+우리 공구 10개로 학습한 YOLO26s-seg 모델이다. [자 고정](ruler_hold.md)에서 쇠자를 찾거나 화면에 인식한 공구를 보여 줄 때 쓴다. [실기 확인 목록](field_test.md) 참고.
 
 모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 노트북의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
 
