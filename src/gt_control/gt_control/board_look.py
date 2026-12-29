@@ -59,7 +59,8 @@ class Look(Take):
             self.length = TCP_LENGTH
         flange = self.X.copy()
         flange[2, 3] += self.length
-        for roll in (0, 180, 90, -90):                       # 사진이 바로 서는 자세부터 본다
+        best = None                                          # 사진은 어느 쪽으로 서도 잴 수 있으니 가장 덜 도는 자세를 쓴다
+        for roll in (0, 180, 90, -90):
             for wrist in (1, -1):
                 try:
                     qs = [np.array(HOME, float)]
@@ -77,10 +78,15 @@ class Look(Take):
                 except Stop as e:
                     why = e
                     continue
-                for i, q in enumerate(qs[1:], 1):
-                    log.info(f"볼 자리 {i}: 카메라 {self.camera(q)[:3, 3].round(1).tolist()}mm, 관절 {q.round(1).tolist()}도")
-                return paths
-        raise Stop(f"340mm 앞에서 정면과 8도로 볼 길이 없습니다. {why}")
+                turn = sum(np.abs(path[-1] - path[0]).max() for path in paths)
+                if best is None or turn < best[0]:
+                    best = turn, qs, paths
+        if best is None:
+            raise Stop(f"340mm 앞에서 정면과 8도로 볼 길이 없습니다. {why}")
+        turn, qs, paths = best
+        for i, q in enumerate(qs[1:], 1):
+            log.info(f"볼 자리 {i}: 카메라 {self.camera(q)[:3, 3].round(1).tolist()}mm, 관절 {q.round(1).tolist()}도")
+        return paths
 
     def preview(self):
         self.views(self.wide)

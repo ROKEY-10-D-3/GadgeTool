@@ -108,6 +108,14 @@ class Planner:
         return None
 
 
+def upright(T):
+    """카메라 자세 T에서 찍은 사진을 바로 세우려면 시계 방향으로 90도씩 몇 번 돌리는지. 책상을 내려다볼 때는 0"""
+    x, y = T[2, 0], T[2, 1]                                  # 로봇의 위쪽이 화면에서 오른쪽(x), 아래쪽(y)으로 얼마나 가는지
+    if np.hypot(x, y) < 0.5:
+        return 0
+    return (3 if x > 0 else 1) if abs(x) > abs(y) else (2 if y > 0 else 0)
+
+
 def mix(A, B, f):
     T = np.eye(4)
     turn = Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).as_rotvec()
@@ -286,6 +294,7 @@ class Scan(Shoot):
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
     route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
     last_depth = None
+    turns = 0                 # 화면을 바로 세우려고 시계 방향으로 90도씩 돌리는 횟수
     max_tilt = 45             # 시작할 때 그리퍼가 이보다 기울어 있으면 움직이지 않는다(도)
     seen_at, hits = None, 0   # 마지막으로 살핀 깊이의 시각과, 잇따라 막힌 장수
 
@@ -316,7 +325,8 @@ class Scan(Shoot):
                 if self.hits >= AGAIN:
                     self.hits = 0
                     raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
-        img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
+        img = np.rot90(draw(bgr.copy()) if draw else bgr.copy(), -self.turns).copy()     # 보여 줄 때만 돌린다
+        img = self.pen.write(img, [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
         if self.web:
             self.web.show(img)
@@ -362,7 +372,7 @@ class Scan(Shoot):
         """확인한 길을 관절 이동으로 간다. 관절 이동은 계산한 길 그대로 움직인다."""
         if np.abs(self.robot.posj() - path[0]).max() > 0.5:
             raise Stop("계산한 뒤 팔이 움직였습니다. 다시 실행하세요.")
-        here = path[0]
+        here, self.turns = path[0], upright(self.camera(path[-1]))
         for goal in corners_of(path):
             turn = np.abs(goal - here).max()
             if turn > 0.05:

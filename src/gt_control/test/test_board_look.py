@@ -143,3 +143,32 @@ def test_한_장만_재면_빼지_않음(camera):
     with pytest.raises(Stop, match="두 장이 모두"):
         camera.inspect(camera.measure)
     assert not camera.widths
+
+
+@pytest.mark.parametrize("name, hooks, others", [("hammer", [5, 6], ("wrench", [8])), ("wrench", [8], ("hammer", [5, 6]))])
+def test_재는_자세는_덜_도는_쪽(name, hooks, others):
+    p = bl.Look(CFG)
+    p.setup(name, hooks, SCENE, [others, ("monkey_wrench", [4])])
+    paths = p.views(p.wide)
+    assert sum(np.abs(a[-1] - a[0]).max() for a in paths) < 190          # 사진을 바로 세우던 때는 342도, 370도
+    q = np.concatenate(paths)
+    assert np.abs(q[:, 4]).min() > 80                                    # 손목 특이점을 지나지 않는다
+    assert scene_scan.upright(p.camera(paths[0][-1])) == 2
+
+
+def test_화면은_위쪽이_위로_오게_돌림():
+    up = np.array([0, 0, 1.])
+    for turns in range(4):
+        image = np.zeros((90, 160), np.uint8)
+        a = np.radians(90 * turns)
+        y = np.array([np.sin(a), 0, -np.cos(a)])                          # 화면 아래쪽(y)이 로봇에서 가리키는 곳
+        z = np.array([0, 1., 0])
+        T = np.eye(4)
+        T[:3, :3] = np.stack([np.cross(y, z), y, z], 1)
+        u, v = up @ T[:3, 0], up @ T[:3, 1]
+        image[int(45 + 40 * v), int(80 + 40 * u)] = 255                   # 위쪽을 나타내는 점
+        shown = np.rot90(image, -scene_scan.upright(T))
+        assert np.argwhere(shown)[0][0] < shown.shape[0] / 3
+    down = np.eye(4)
+    down[:3, :3] = np.diag([1, -1, -1])
+    assert scene_scan.upright(down) == 0
