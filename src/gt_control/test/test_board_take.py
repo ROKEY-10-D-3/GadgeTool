@@ -352,6 +352,32 @@ def test_순응으로_빼고_꺼서_바로잡음():
     assert t.events == ["켜기", "위로 들기"] + ["막대를 따라 빼기"] * (len(t.pull) - 2) + ["끄기", "보정"]
 
 
+def test_짧은_구간도_움직이기_시작한_뒤에_다음_명령을_보냄():
+    """명령을 받고 잠깐 멈춰 있는 로봇. 한 구간이 4mm보다 짧아 출발 전에도 가까워 보인다."""
+    class Late(Fake):
+        waiting, running = None, False
+
+        def start_line(self, goal, speed):
+            assert self.waiting is None, "앞 구간이 출발하기 전에 다음 명령을 보냈습니다"
+            self.waiting, self.goal = 3, (goal, speed)
+
+        def state(self):                          # watch가 돌 때마다 시간이 흐른다
+            if self.waiting is not None:
+                self.waiting -= 1
+                if self.waiting == 0:
+                    self.waiting, self.running = None, True
+                    super().start_line(*self.goal)
+            return super().state()
+
+        def busy(self):
+            now, self.running = self.running, False
+            return now or super().busy()
+
+    t = Late()
+    assert t.run()
+    assert t.events.count("막대를 따라 빼기") == len(t.pull) - 2
+
+
 def test_순응_켜기_전에_힘이_크면_정지():
     t = Fake()
     t.force = "켜기 전"

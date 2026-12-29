@@ -296,6 +296,7 @@ class Scan(Shoot):
         def go():
             self.last_depth = wait_depth(self, time.monotonic)
             start()
+        self.hits = 0             # 앞 이동에서 센 것을 이어 세지 않는다
         try:
             return super().watch(go, left, limit, note)
         finally:
@@ -308,8 +309,10 @@ class Scan(Shoot):
                 raise Stop(self.what)
             if len(self.ahead):
                 self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
-                if dep is not None and t != self.seen_at:
-                    self.seen_at, self.hits = t, self.hits + 1 if self.blocked(dep) else 0
+                depth = getattr(self.ros, "depth", None)
+                at = depth[0] if isinstance(depth, tuple) else t     # t는 컬러만 새로 와도 바뀌어 같은 깊이를 두 번 세게 된다
+                if dep is not None and at != self.seen_at:
+                    self.seen_at, self.hits = at, self.hits + 1 if self.blocked(dep) else 0
                 if self.hits >= AGAIN:
                     self.hits = 0
                     raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")

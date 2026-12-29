@@ -441,3 +441,9 @@ def test_한두_장만_막히면_계속_가고_잇따라_막히면_멈춤():
     s.hits = 0
     with pytest.raises(ss.Blocked):
         go(["막힘"] * 3)
+    s.hits, s.seen_at, dep = 0, None, "막힘"
+    for i in range(6):                           # 컬러만 새로 와 시각이 바뀌어도 같은 깊이는 한 번만 센다
+        t = now + 0.01 + i * 0.001
+        s.ros = Mock(frame=lambda: (t, image, dep), depth=(now, None))
+        s.show("이동: 시험")
+    assert s.hits == 1

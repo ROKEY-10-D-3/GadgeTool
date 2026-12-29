@@ -345,9 +345,21 @@ class Take(Return):
             self.check_held()
             return np.linalg.norm(p - b)
 
+        begun, sent = False, 0.0
+
+        def go():
+            nonlocal begun, sent
+            begun = False
+            robot.start_line(goal.copy(), LINE)
+            sent = time.monotonic()
+
         def left():
+            """한 구간이 ARRIVE보다 짧다. 로봇이 움직이기 시작한 것을 보거나 0.5초가 지나야 도착으로 친다."""
+            nonlocal begun
             mm = check(a, b)
-            return (0.0 if mm <= ARRIVE else mm), 0.0
+            begun = begun or robot.busy()
+            there = mm <= ARRIVE and (begun or time.monotonic() - sent > 0.5)
+            return (0.0 if there else max(mm, 1.0)), 0.0
 
         wait = robot.wait
         attempted = False
@@ -369,7 +381,7 @@ class Take(Return):
                 goal[:3] = b
                 note = "이동: " + (lift if i == 0 else out).name
                 self.state()
-                self.watch(lambda: robot.start_line(goal.copy(), LINE), left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
+                self.watch(go, left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
             check(b, b)
         except BaseException:
             robot.stop()
