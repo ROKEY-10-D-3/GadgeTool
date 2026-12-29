@@ -10,11 +10,9 @@ from contextvars import ContextVar
 from gt_voice.advice import Advisor, tool_names
 from gt_voice.command import parse, stop_action, with_labels
 from gt_voice.tool_db import ToolDB, ToolDBError
+from gt_voice.tools import NAMES as TOOLS
 from rclpy.logging import get_logger
 
-TOOLS = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "검은 몽키",
-         "monkey_wrench_blue": "파란 몽키", "pliers": "플라이어",
-         "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 READY = ("waiting", "listening", "transcribing", "typed")
 log = get_logger("ui_voice")
 

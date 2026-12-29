@@ -311,7 +311,7 @@ def make(folder, scene=hook_find.SCENE, out=None):
     _, data = (folder / "cloud.ply").read_bytes().split(b"end_header\n", 1)
     P = np.frombuffer(data, [("p", "<f4", 3), ("c", "u1", 3)])["p"] * 1000
     sticks = hooks(folder, board, setup.get("hooks", []))
-    parts, part = classify(P, scan["bench"]["height"], board["rack"], sticks, setup.get("tools", {}))
+    parts, part = classify(P, scan["bench"]["height"], board["rack"], sticks, hang.sizes(scene)[0])
     stamp = folder / "views.json"
     at = (stamp if stamp.exists() else folder / "cloud.ply").stat().st_mtime
     result = dict(source=folder.name, at=at, scene=file.name, parts=parts)

@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from gt_voice.command import ALIASES, Result, distinct_name
 from gt_voice.tool_db import ToolDBError
+from gt_voice.tools import NAMES as TOOLS
 
 CUT = '자르기'
 QUESTION = '(?:무슨공구|어떤공구|뭘|뭐)[를가]?(?:써|쓰|필요).*'
@@ -25,9 +26,7 @@ JOBS = {
     '직각 재기': re.compile('(나무)의?직각을?(?:잴때|재려면|재려는데)' + QUESTION),
 }
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
-LABELS = {'cutter': '커터칼', 'scissors': '가위', 'saw': '톱', 'ruler': '자',
-          'hammer': '망치', 'screwdriver': '드라이버', 'monkey_wrench': '몽키', 'monkey_wrench_blue': '파란 몽키',
-          'wrench': '렌치', 'file': '쇠줄', 'square': '직각자', 'pliers': '플라이어'}
+LABELS = {**TOOLS, 'ruler': '자', 'monkey_wrench': '몽키'}  # 말로 할 때는 짧게 부른다
 # "자를 잡아줘"의 "자를"은 쇠자다. 뒤에 "거야, 건데"처럼 하겠다는 말이 와야 자르기로 본다
 CUTTING = re.compile('[자짜]를(?:거(?:야|예요|에요|니까|라|임|다|$)|꺼(?:야|예요|에요|니까|$)|건데|껀데|게(?!시)|께|래|려고|려는|수있)'
                       '|[자짜]르(?:려|고싶|고시|자|는데|기)|잘라야|오릴|오리려|오려야|재단하|재단할')

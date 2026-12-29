@@ -1,7 +1,7 @@
 """잡은 공구를 후크에 걸 수 있는지 판단하고, 거는 동안의 팔 자세를 계산한다. 로봇은 움직이지 않는다. 길이는 mm.
 
   ros2 run gt_control hang                   모든 공구와 후크의 결과를 보여 준다
-  ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene
+  ros2 run gt_control hang --scene 폴더       scene.json과 hooks.json이 있는 폴더. 기본은 docs/scene. 공구 치수는 tools.json에서 읽는다
 
 거는 방법은 두 가지다. hole은 공구의 구멍을 후크 하나에 끼우고, head는 머리를 후크 두 개에 얹는다.
 공구는 손잡이를 잡았고, 거는 쪽이 위이며, 공구의 넓은 면이 손의 방향과 수직이라고 본다.
@@ -70,6 +70,21 @@ class Step(NamedTuple):
     held: bool
 
 
+def sizes(folder):
+    """(공구 치수, 읽은 파일). 폴더의 tools.json, hooks.json 안의 "tools"(시험용과 옛 스캔), 위 폴더의 tools.json 차례로 찾는다. 없으면 ({}, None)"""
+    folder = os.path.abspath(folder)
+    for where, name in ((folder, "tools.json"), (folder, "hooks.json"), (os.path.dirname(folder), "tools.json")):
+        path = os.path.join(where, name)
+        if os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f)
+            if name == "tools.json":
+                return data, path
+            if "tools" in data:
+                return data["tools"], path
+    return {}, None
+
+
 def load(folder):
     """(걸이판, 공구 치수). folder에 scene.json이 없으면 위 폴더의 것을 쓴다. docs/scene/layout1처럼 후크 배치만 따로 둔 폴더"""
     where = folder if os.path.exists(os.path.join(folder, "scene.json")) else os.path.dirname(os.path.normpath(folder))
@@ -77,13 +92,16 @@ def load(folder):
         scene = json.load(f)
     with open(os.path.join(folder, "hooks.json")) as f:
         setup = json.load(f)
+    tools, path = sizes(folder)
+    if path is None:
+        raise FileNotFoundError(f"공구 치수 파일 tools.json이 없습니다: {folder}")
     hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
     n = np.array(scene["rack"]["normal"], float)
     n /= np.linalg.norm(n)
     r = np.cross([0, 0, 1.0], n)
     r /= np.linalg.norm(r)
     hooks = [(f"{h['row']}행 {h['cols'][0]}-{h['cols'][1]}열", np.mean([hole[h["row"], c] for c in h["cols"]], 0), h["type"]) for h in setup["hooks"]]
-    return Rack(n, r, np.cross(n, r), hooks), setup["tools"]
+    return Rack(n, r, np.cross(n, r), hooks), tools
 
 
 @lru_cache(maxsize=None)

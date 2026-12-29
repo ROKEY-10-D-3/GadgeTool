@@ -189,3 +189,9 @@ def test_limits():
         update.plan(board, {"hooks": []}, [item, dict(item, cols=[1, 2])])
     with pytest.raises(places.PlaceError, match="99"):
         update.plan(board, {"hooks": []}, [item] * 100)
+
+
+def test_치수가_따로_있는_파일도_저장(tmp_path):
+    path = tmp_path / "hooks.json"
+    path.write_text(json.dumps({"hooks": [OLD]}))
+    assert update.save(path, [hook(6, 7)]) and json.loads(path.read_text()) == {"hooks": [hook(6, 7)]}

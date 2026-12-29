@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from gt_control import hang
 from gt_ui.voice import TOOLS
 
 FOLDER = Path(__file__).resolve().parents[3] / "docs/scene"
@@ -41,7 +42,7 @@ def axes(rack):
 
 
 def read(folder=None):
-    """([Hook], hooks.json의 공구). 잘못 적었으면 이유를 담은 ValueError"""
+    """([Hook], 공구 치수). 치수가 없으면 빈 dict. 잘못 적었으면 이유를 담은 ValueError"""
     folder = Path(folder or FOLDER)
     data = json.loads((folder / "hooks.json").read_text())
     scene = json.loads((folder / "scene.json").read_text())
@@ -64,7 +65,7 @@ def read(folder=None):
         bend = base + out * (PLATE + BEND)
         tip = base + out * (PLATE + REACH) + up * RISE if kind == "bent" else base + out * (PLATE + CUT)
         hooks.append(Hook(kind, row, cols, base, bend if kind == "bent" else tip, tip, out, up))
-    return hooks, data.get("tools", {})
+    return hooks, hang.sizes(folder)[0]
 
 
 def balls(hooks):

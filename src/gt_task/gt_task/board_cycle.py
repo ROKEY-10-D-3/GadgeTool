@@ -26,7 +26,8 @@ log = get_logger("board_cycle")
 
 
 def version(scene):
-    return tuple((Path(scene) / f).read_bytes() for f in ("hooks.json", "scene.json"))
+    files = [Path(scene) / "hooks.json", Path(scene) / "scene.json", hang.sizes(scene)[1]]
+    return tuple(Path(f).read_bytes() for f in files if f)
 
 
 class Board:
@@ -34,7 +35,7 @@ class Board:
     def __init__(self, scene):
         self.scene, self.version = scene, version(scene)
         self.rack, self.sizes = hang.load(scene)
-        hooks, layout = map(json.loads, self.version)
+        hooks, layout = map(json.loads, self.version[:2])
         self.holes = [h["xyz"] for h in layout["holes"]["list"]]
         rows = zip(hooks["hooks"], self.rack.hooks, strict=True)
         self.hooks = {}

@@ -97,3 +97,10 @@ def test_모르는_공구와_비율(ros):
     _, _, service, _ = ros
     assert not ask(service, "banana").success
     assert abs(ask(service, ratio=0.4).ratio - 0.4) < 1e-6 and ask(service).ratio > 0
+
+
+def test_공구_이름은_공통_표에_있음():
+    from gt_bringup.fakes import TOOLS
+    from gt_vision.tools_pub import TOOLS as SEEN
+    from gt_voice.tools import NAMES
+    assert set(TOOLS) | SEEN <= set(NAMES)

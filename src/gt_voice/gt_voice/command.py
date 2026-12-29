@@ -3,10 +3,12 @@
 import re
 from typing import NamedTuple
 
+from gt_voice.tools import NAMES
+
 # 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
 ALIASES = {
-    'monkey_wrench': ('검은 몽키', '몽키', '몽키렌치', '몽키스패너'),
-    'monkey_wrench_blue': ('파란 몽키', '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
+    'monkey_wrench': (NAMES['monkey_wrench'], '몽키', '몽키렌치', '몽키스패너'),
+    'monkey_wrench_blue': (NAMES['monkey_wrench_blue'], '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
 }
 DELIVER_WORDS = {
     '줘', '줘요', '주세요', '줄래', '줄래요', '주라', '달라', '가져와', '가져와줘',

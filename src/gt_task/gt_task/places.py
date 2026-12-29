@@ -22,11 +22,10 @@ from rclpy.logging import get_logger
 
 from gt_control import hang
 from gt_voice.command import distinct_names
+from gt_voice.tools import NAMES
 
 log = get_logger("places")
 SCENE = os.environ.get("GT_SCENE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
-NAMES = {"hammer": "망치", "screwdriver": "드라이버", "wrench": "렌치", "monkey_wrench": "검은 몽키", "monkey_wrench_blue": "파란 몽키",
-         "pliers": "플라이어", "cutter": "커터칼", "saw": "톱", "file": "쇠줄", "ruler": "쇠자", "square": "직각자", "scissors": "가위"}
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
 
 
@@ -91,7 +90,8 @@ def understand(text, aliases, known):
 
 # 규칙 --------------------------------------------------------------------------
 def revision(folder):
-    return sha256((Path(folder) / "hooks.json").read_bytes() + b"\0" + (Path(folder) / "scene.json").read_bytes()).hexdigest()
+    files = [Path(folder) / "hooks.json", Path(folder) / "scene.json", hang.sizes(folder)[1]]
+    return sha256(b"\0".join(Path(f).read_bytes() for f in files if f)).hexdigest()
 
 
 def hook_id(row, cols):
@@ -216,10 +216,14 @@ class Places:
         plugs = [{"hook": r["id"], "hole": f"r{r['row']}c{c}"} for r in rows for c in r["cols"]]
         size = {"bent": {"rod": hang.ROD, "reach": hang.REACH, "rise": hang.RISE}, "straight": {"rod": hang.ROD, "reach": hang.FLAT, "rise": 0.0}}
         ways = [{"tool": t, "id": i, "pair": "+".join(ids), "margin": m, "way": w} for t in NAMES for ids, m, w in b.choices(t) for i in ids]
+        # 공구 치수의 원본은 tools.json이고 DB는 복사본이다. 작은 렌치(wrench_small)는 wrench에 small_hole처럼 적는다
+        sizes = [{"tool": t, "size": {**b.sizes.get(t, {}), **{f"small_{k}": v for k, v in b.sizes.get(t + "_small", {}).items()}}} for t in NAMES]
         for label, key in (("Tool", "name"), ("Hook", "id"), ("Rack", "name"), ("Place", "name"), ("Hole", "id")):      # 제약은 따로 보내야 한다
             self.graph.run((f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE", {}))
         self.graph.run(
             ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": list(NAMES)}),
+            # 이름만 남기고 새로 적어 파일에서 뺀 치수가 남지 않게 한다. db/tools.cypher에 속성을 더하면 여기에도 적는다
+            ("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t = {name: t.name, kind: t.kind, ko: t.ko} SET t += r.size", {"rows": sizes}),
             ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n, r.first_hole = 0, r += $facts",
              {"scan": b.scan, "n": b.rack.n.tolist(), "facts": b.facts}),
             *rename,
