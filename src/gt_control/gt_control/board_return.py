@@ -27,6 +27,7 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_control import grip, hang, settings
+from gt_control.grasp import grip_height
 from gt_control.hang_run import choose, hung_option, read_hung, scene_dir
 from gt_control.photo_eyes import NoEyes, ToolEyes
 from gt_control.robot import Stop
@@ -35,6 +36,7 @@ from gt_control.scene_scan import SPEED, Blocked as Obstacle
 from gt_control.space import between
 from gt_control.tool_pick import ABOVE, ROI, Blocked, Pick, look_pose, same_tool
 from gt_control.tool_shoot import HOME, Web
+from gt_vision.grasp import SQUEEZE
 
 log = get_logger("board_return")
 GRIP = 55.0                   # 머리 밑면에서 잡을 곳까지. 46보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다
@@ -170,6 +172,17 @@ class Return(Pick):
             raise Stop(f"{name}: 거는 방법({self.tool['way']})을 모릅니다. 망치(head)와 렌치(hole)만 됩니다.")
         log.info(f"{name}: 좌우로 ±{margin:.1f}mm까지 빗나가도 걸립니다.")
 
+    def table_grip(self):
+        """등록 치수로 집을 높이를 본다. 얇은 렌치만 바닥 여유를 줄인다."""
+        self.clear, self.min_rise = Return.clear, Return.min_rise
+        width = self.tool["width"]
+        args = self.cfg["table_z"], self.cfg["table_width"], width, max(width - SQUEEZE, 0.0), self.tool["thick"]
+        got = grip_height(*args)
+        if self.hole and got is None:
+            self.clear, self.min_rise = 1.0, 4.0
+            got = grip_height(*args, clear=self.clear)
+        return got
+
     def aim(self, dep, q):
         """카메라가 위로 가게 걸 수 있는 팔 자세부터 찾고, 없으면 아래로 가는 것을 찾는다."""
         self.reached = False
@@ -220,7 +233,11 @@ class Return(Pick):
         else:                                                # 망치: 머리 끝에서 TALL 들어간 머리 밑면
             under = np.array(g.point) + way * (g.ratio * g.length - TALL)
         mid = self.found.floor + (self.found.top - tool["thick"] / 2 if self.found.hole else tool["thick"] / 2)   # 렌치는 받침에 얹혀 있을 수 있어 윗면에서 잰다
-        held, camera_up, _ = hang.carry(down, [*under, mid], tool)
+        return self.can_hang(above, down, [*under, mid], tool)
+
+    def can_hang(self, above, down, spot, tool):
+        table = self.table
+        held, camera_up, _ = hang.carry(down, spot, tool)
         if camera_up != self.camera_up:
             return False
         real = dict(held)
@@ -232,7 +249,7 @@ class Return(Pick):
         if not self.roomy(real, steps, above, camera_up):
             log.info("이 자세로는 높여 든 공구가 옮기는 길에 닿습니다.")
             return False
-        back, wide = between(steps[-1].q, HOME), g.width + hang.OPEN
+        back, wide = between(steps[-1].q, HOME), tool["width"] + hang.OPEN
         hung = [*self.others, hang.hung(held, self.hooks, self.rack)]
         if any(hang.cramped(p, wide, self.rack, table, hang.rods(self.rack), hung) for p in back):
             log.info("이 자세로는 걸고 돌아올 때 여유가 없습니다.")
@@ -335,10 +352,10 @@ class Return(Pick):
             last = path[-1:]
             if name == "내려 걸기":
                 self.step("손가락 벌리기", last[0])
+                self.held = None   # 벌리기 시작하면 폭을 읽기 전까지는 쥐고 있는지 모른다
                 width, got = self.fingers(self.wide)
                 if got or not (0 <= width <= grip.MAX_WIDTH and abs(width - self.wide) <= 5):
                     raise Stop(f"손가락이 다 벌어지지 않았습니다(지금 {width:.0f}mm). 공구를 문 채 빠지지 않게 멈췄습니다.")
-                self.held = None
                 log.warning(f"손가락을 벌렸습니다(폭 {width:.1f}mm). 후크에 걸렸는지는 확인하지 못했습니다.")
                 if not self.ready_for("뒤로 빠지기", last[0], "  공구가 걸렸는지 보세요. Enter = 뒤로 빠지기, q = 멈춤: "):
                     raise Stop("후크 앞에서 멈췄습니다. 직접교시로 빼 주세요.")
@@ -366,7 +383,7 @@ class Return(Pick):
             _, dep, q = self.look("그대로인지 확인하는 중")
             self.aim(dep, q)
             if named and self.hole and self.eyes is None:
-                raise Stop("다시 찍는 사이 YOLO가 꺼져 그 공구가 맞는지 모릅니다.")
+                continue   # 다시 찍는 사이 YOLO가 꺼졌으면 사람에게 묻는다
             if not same_tool(before, self.found):
                 raise Stop("찾은 뒤에 공구가 움직였습니다.")
             return True

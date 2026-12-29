@@ -16,13 +16,11 @@ from rclpy.utilities import remove_ros_args
 from gt_control import board_take, grip, settings
 from gt_control.board_return import Return, step_option
 from gt_control.board_take import SPOT, Take
-from gt_control.grasp import grip_height
 from gt_control.photo_eyes import NoEyes, ToolEyes
 from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
 from gt_task.task_state import TaskState, question
-from gt_vision.grasp import SQUEEZE
 
 log = get_logger("tool_task")
 # 로봇을 마주 본 사람의 왼쪽이 +x다
@@ -213,11 +211,7 @@ class VoiceReturn(Guard, Return):
 
     def setup(self, name, numbers, scene, hung=()):
         super().setup(name, numbers, scene, hung)
-        self.clear = Return.clear
-        width = self.tool["width"]
-        if self.hole and grip_height(self.cfg["table_z"], self.cfg["table_width"], width,
-                                     max(width - SQUEEZE, 0.0), self.tool["thick"]) is None:
-            self.clear = 1.0
+        self.table_grip()
         if self.hole and self.eyes is None:      # 사람이 사진을 보지 않으므로 이름은 YOLO가 확인한다. 없으면 묻는다
             try:
                 self.eyes = ToolEyes()

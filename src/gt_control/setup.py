@@ -43,6 +43,7 @@ setup(
             'board_return = gt_control.board_return:cli',
             'board_take = gt_control.board_take:cli',
             'board_look = gt_control.board_look:cli',
+            'board_cycle = gt_control.board_cycle:cli',
         ],
     },
 )

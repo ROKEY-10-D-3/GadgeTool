@@ -18,6 +18,12 @@ ros2 run gt_control board_take run hammer 5 6 --hung wrench 1   # 실제 로봇�
 **`check`를 `run`으로 바꾸면 실제 로봇이 움직인다.** 두 자리에서 찍고 홈에서 잰 뒤 끝난다. 그리퍼는 여닫지 않는다. 빼서 책상에 놓으려면 `--pull`을 붙인다.
 `--pull`로 빼기까지 해도 처음 한 번만 묻는다. `--go`는 기본과 같고 `--step`은 단계마다 묻는다(실기 미확인). 사진과 잰 값은 `~/gadgetool_data/look_날짜_시각/`에 남긴다.
 
+### 찾아서 빼고 다시 걸기
+
+`ros2 run gt_control board_cycle run hammer`는 걸이판을 찍어 공구마다 걸린 후크를 찾고, 재서 빼고, 책상에 놓고, 찾았던 후크에 다시 건다. Enter는 처음 한 번이고 `--step`이면 단계마다 묻는다. 두 곳에서 찾거나, 후크가 가렸거나, DB의 자리와 다르면 빼기 전에 멈춘다. DB에는 쓰지 않는다. 다시 건 뒤 걸렸는지는 확인하지 못한다.
+
+`board_cycle check hammer --photo 사진폴더`는 `overview`로 저장한 사진으로 계산만 한다. YOLO를 못 쓰면 `--tools tools.json`을 붙인다. 12-29 사진 한 장으로 계산까지 확인했고 실기는 아직이다.
+
 ## 놓을 자리
 
 `--spot X Y YAW`는 [작업장 맵](scene/README.md)의 로봇 좌표다. x, y(mm)는 망치 머리 밑면 가운데나 렌치 구멍 가운데, yaw(도)는 자루에서 머리로 향하는 방향이다. +x가 0도, +y가 90도다.

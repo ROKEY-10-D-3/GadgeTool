@@ -363,7 +363,7 @@ def test_YOLO가_렌치를_못_찾으면_집지_않는다():
     assert f.eyes.asked and not f.log
 
 
-def test_다시_찍을_때_YOLO가_꺼지면_집지_않는다():
+def test_다시_찍을_때_YOLO가_꺼지면_사람에게_묻는다():
     class Once(FakeEyes):
         def see(self, bgr):
             if self.asked:
@@ -371,11 +371,9 @@ def test_다시_찍을_때_YOLO가_꺼지면_집지_않는다():
             return super().see(bgr)
 
     parts = two_rings(np.array([400.0, 120.0]), 0.0)
-    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f = ColorWrench([BENCH, *parts], answers=["", "q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
     f.parts, f.clear, f.eyes = parts, 1.0, Once(f, ("wrench", parts))
-    with pytest.raises(Stop, match="YOLO"):
-        f.run()
-    assert not f.log
+    assert f.run() is False and not f.log and not f.answers
 
 
 def test_YOLO가_꺼지면_구멍_크기로_고른다():
