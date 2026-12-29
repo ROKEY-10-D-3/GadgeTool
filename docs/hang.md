@@ -14,12 +14,12 @@ ros2 run gt_control hang_run hammer 5 6 --at 420 60 -90 --move  # 가상 로봇�
 
 ```bash
 ros2 run gt_control board_return check hammer 5 6    # 찾아서 걸 때까지 계산만. 로봇은 움직이지 않는다
-ros2 run gt_control board_return run hammer 5 6      # 실제 로봇이 움직인다. 단계마다 Enter를 기다린다
+ros2 run gt_control board_return run hammer 5 6      # 실제 로봇이 움직인다. 처음 한 번 Enter. 단계마다 확인하려면 --step
 ros2 run gt_control board_return check wrench 8 --scene layout1 --clear 1    # 렌치는 구멍을 후크 하나에 끼운다
 ```
 
 - 머리 밑면에서 55mm 떨어진 손잡이를 잡는다. 46mm보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다.
-- 후크 앞에서 머리가 낮으면 `q`로 멈추고 `--up 13`처럼 더 높여 다시 한다. 기본은 10mm다. 모의실험(MuJoCo)에서 후크가 맵보다 10mm 낮거나 5mm 높아도 걸린 값이다. 이 높임값은 실기 확인이 필요하다.
+- `--step`으로 후크 앞에서 머리가 낮으면 `q`와 Enter로 멈추고 `--up 13`처럼 더 높여 다시 한다. 기본은 10mm다. 모의실험(MuJoCo)에서 후크가 맵보다 10mm 낮거나 5mm 높아도 걸린 값이다. 이 높임값은 실기 확인이 필요하다.
 
 `hang_run`에서 얇아 못 집는 공구는 **양 끝에 받침을 두고** 높이를 `--rest 5`처럼 적는다. 손가락이 내려가는 손잡이 가운데는 비워 둔다.
 
@@ -34,7 +34,7 @@ ros2 run gt_control board_return check wrench 8 --scene layout1 --clear 1    # �
 - **YOLO가 꺼져 있으면 구멍 크기만 보고 고른다.** 다른 공구를 집을 수 있으니 `YOLO 없이 합니다`가 나오면 멈춘다.
 - `board_return`에서 받침 없는 7mm 렌치를 찾을 때는 `--lowest 4 --clear 1`로 계산한다. `tool_task`는 손끝과 책상 사이 기본 여유 3mm로 구멍형 공구를 충분히 물지 못할 때 1mm로 줄인다. **책상 높이를 먼저 확인한다.**
 
-**명령줄에서는 이미 걸려 있는 공구를 `--hung hammer 5 6`처럼 모두 적는다.** 번호는 [위 행부터, 같은 행에서는 왼쪽부터](scene/README.md#후크) 센다. [음성 명령](commands.md)을 받는 `tool_task`는 자리와 걸린 공구를 DB에서 읽고, 화면 번호가 바뀌어도 같은 후크로 가도록 구멍 ID를 쓴다. 걸고 홈포즈까지 돌아와야 DB에 기록한다.
+**명령줄에서는 이미 걸려 있는 공구를 `--hung hammer 5 6`처럼 모두 적는다.** 번호는 [위 행부터, 같은 행에서는 왼쪽부터](scene/README.md#후크) 센다. [음성 명령](commands.md)을 받는 `tool_task`는 자리와 걸린 공구를 DB에서 읽고, 화면 번호가 바뀌어도 같은 후크로 가도록 구멍 ID를 쓴다. 벌린 폭과 잡음 신호만 확인한다. 실제 걸림은 알 수 없어 홈포즈에 돌아와도 DB에 공구 위치와 후크 상태를 미확인으로 남긴다.
 
 걸린 공구를 재고 빼는 `board_look`은 [인출 문서](board_take.md#카메라로-재고-빼기)에 있다.
 

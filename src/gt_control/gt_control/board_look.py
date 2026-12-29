@@ -1,4 +1,4 @@
-"""걸린 공구를 두 자리에서 찍고 잰다. check는 계산만, run은 단계마다 Enter, 멈춤은 q와 Enter."""
+"""걸린 공구를 두 자리에서 찍고 잰다. check는 계산만, run은 처음 한 번 Enter, 멈춤은 q와 Enter."""
 import argparse
 import json
 import signal
@@ -9,6 +9,7 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_control import grip, hang, posture, settings
+from gt_control.board_return import step_option
 from gt_control.board_take import SPOT, Take, no_window, pose
 from gt_control.hang_run import hung_option, read_hung, scene_dir
 from gt_control.robot import Stop
@@ -93,10 +94,7 @@ class Look(Take):
 
     def inspect(self, measure):
         back = self.begin()
-        self.rg.check_ready()
-        width = self.rg.width()
-        if self.held is not None or self.rg.status() & grip.GRIPPED or not 0 <= width <= grip.MAX_WIDTH:
-            raise Stop("시작할 때 그리퍼가 비어 있는지 확인하세요.")
+        width = self.empty_hand()
         self.clear_path(back, [width], self.hung)
         paths = self.views(width)
         if not self.ready_for("둘레를 비우고 홈포즈로", back[0]):
@@ -167,14 +165,15 @@ def main():
     parser.add_argument("tool")
     parser.add_argument("hooks", nargs="+", type=int)
     hung_option(parser)
+    step_option(parser)
     parser.add_argument("--pull", action="store_true", help="잰 뒤 공구를 빼서 책상에 놓기")
-    parser.add_argument("--go", action="store_true", help="처음 한 번만 묻고 이어서 가기")
     parser.add_argument("--spot", nargs=3, type=float, action="append", metavar=("X", "Y", "YAW"))
     a = parser.parse_args()
     for k in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(k, signal.default_int_handler)
     p = Look(settings.load())
-    p.pull, p.go = a.pull, a.go
+    p.pull = a.pull
+    p.go = not a.step
     p.remote = no_window()
     try:
         p.setup(a.tool, a.hooks, scene_dir(), read_hung(parser, a), a.spot or SPOT)

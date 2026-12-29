@@ -59,10 +59,25 @@ def original_pixel(x, y, shape):
 
 
 class Overview(Scan):
-    def ask(self, text, note):
+    plan_text = ""
+
+    def discard(self):
         while select.select([sys.stdin], [], [], 0)[0]:       # 이동 중에 미리 누른 Enter는 버린다
-            if not sys.stdin.readline():
+            line = sys.stdin.readline()
+            if not line:
                 raise Stop("터미널 입력이 끊겼습니다.")
+            if self.plan_text and line.strip().lower() in ("q", "ㅂ"):
+                raise Stop("터미널에서 정지를 요청했습니다.")
+
+    def watch(self, start, left, limit, note):
+        def go():
+            if self.plan_text:
+                self.discard()   # 깊이 영상을 기다리는 동안 들어온 q
+            start()
+        return super().watch(go, left, limit, note)
+
+    def ask(self, text, note):
+        self.discard()
         log.info(text)
         while True:
             self.show(note)
@@ -102,7 +117,8 @@ class Overview(Scan):
         steps = self.check(area)
         self.shots = []                       # 첫 화면은 길을 확인할 때만 쓴다
         log.info(f"로봇 둘레 {AROUND / 10:.0f}cm 안에 사람, 케이블, 물건이 없는지 보세요.")
-        if self.ask("  " + " → ".join(name for name, _ in steps) + " 순서로 쉬지 않고 움직입니다. 시작하려면 Enter (끝내기 q): ", "터미널을 보세요"):
+        plan = self.plan_text or " → ".join(name for name, _ in steps) + " 순서로 쉬지 않고 움직입니다."
+        if self.ask(f"  {plan} 시작하려면 Enter (끝내기 q): ", "터미널을 보세요"):
             return
         for i, (name, path) in enumerate(steps):
             if self.shots and not self.space.clear(path):
@@ -111,6 +127,8 @@ class Overview(Scan):
                 self.folder = os.path.join(settings.DATA_DIR, time.strftime("overview_%m%d_%H%M%S"))
                 os.makedirs(self.folder)
                 self.robot.set_mode(1)
+            if self.plan_text:
+                self.discard()
             self.travel(path, f"이동: {name}")
             if name == "홈포즈":
                 continue
