@@ -1,0 +1,210 @@
+"""걸린 공구의 거는 점과 자루를 잰다. 길이는 mm, 자루 끝이 오른쪽으로 기울면 양의 각도(도).
+
+  python3 -m gt_control.hung_look 스캔폴더 hammer 1 2 --scene docs/scene
+"""
+import argparse
+import json
+from pathlib import Path
+from typing import NamedTuple
+
+import cv2
+import numpy as np
+
+S = 4                         # 판을 정면으로 편 사진의 1mm당 화소 수
+X, Y = 60, 50                 # 거는 점 왼쪽, 위쪽 여백
+
+
+class Hung(NamedTuple):
+    ok: bool
+    why: str
+    side: float
+    up: float
+    roll: float
+    width: float
+    seen: dict
+    front: float             # 예상한 자리에서 판 바깥으로 벗어난 거리(mm)
+
+
+def surface(gray, depth, H, distance, out, thick):
+    """자루 안쪽의 깊이를 판 법선 방향 거리로 바꾼다. 판이나 후크, 깊이가 비는 곳은 쓰지 않는다."""
+    if depth is None:
+        return None
+    y, x = np.nonzero((gray[(Y+22)*S:(Y+85)*S, (X-17)*S:(X+17)*S] < np.median(gray)*0.5)[::S, ::S])
+    if len(x) < 200:
+        return None
+    p = H @ np.stack([(x+X-17)*S, (y+Y+22)*S, np.ones_like(x)])
+    u, v = np.rint(p[:2] / p[2]).astype(int)
+    z = depth[v, u]
+    # 같은 광선 위에서는 카메라부터 판까지의 법선 거리도 깊이에 비례한다
+    height = out + distance * (p[2] - z) / p[2]
+    if ((z > 0) & (height > 70)).mean() > 0.25:
+        raise ValueError("공구 앞이 가려짐")
+    good = height[(height > 8) & (height < 65)]
+    if len(good) < len(x)*0.6 or np.ptp(np.percentile(good, [15, 85])) > 7:
+        return None
+    return float(np.median(good) - thick/2 - out)
+
+
+def anchor(mask, tool):
+    """자루를 수직으로 돌린 뒤 머리 밑면이나 고리 안쪽을 찾는다. 원점은 자루 중심선을 연장한 점."""
+    if tool["way"] == "hole":
+        contours, tree = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        for c, link in zip(contours, tree[0] if contours else ()):
+            if link[3] < 0 or len(c) < 10:
+                continue
+            (x, y), (a, b), _ = cv2.fitEllipse(c)
+            if abs(x/S-X) > 2 or abs(y/S-Y) > 10:
+                continue
+            if max(abs(d/S-tool["hole"]) for d in (a, b)) < 1.6:
+                return x/S-X, y/S-Y
+        raise ValueError("렌치 구멍이 가렸거나 크기가 다름")
+
+    ends = []
+    for sign, length in ((-1, tool["left"]), (1, tool["right"])):
+        cols = X*S + sign*np.arange(round((tool["neck"]/2+3)*S), round(length*S))
+        wing = mask[(Y-40)*S:(Y+12)*S, cols]
+        good = wing.sum(0) >= 7*S
+        beyond = mask[(Y-40)*S:(Y+12)*S, X*S + sign*round((length+6)*S)]
+        if good.mean() < 0.65 or beyond.sum() > 7*S:
+            raise ValueError("망치 머리 양쪽이 보이지 않음")
+        ends.append(12 - (wing[::-1, good].argmax(0)+0.5)/S)
+    y = np.median(np.concatenate(ends))
+    if any((abs(e-y) < 3).mean() < 0.55 for e in ends):
+        raise ValueError("머리 밑면이 불분명함")
+    return 0, y
+
+
+def outline(gray, tool, seen):
+    black, white = np.percentile(gray, [3, 50])
+    if white < 90 or black > white*0.5:
+        raise ValueError("어두운 공구가 보이지 않음")
+    dark = (gray < black + (white-black)*0.27).astype(np.uint8)
+    # 판 구멍과 검은 표시는 자루와 이어지지 않는다. 흰 글씨는 양쪽 바깥선 사이에 둔다
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
+    ids = np.flatnonzero(stats[1:, cv2.CC_STAT_HEIGHT] > (tool["grip"]+15)*S) + 1
+    ids = [i for i in ids if (labels[Y*S:, (X-18)*S:(X+18)*S] == i).sum() > 300*S*S]
+    if len(ids) != 1:
+        raise ValueError("공구가 없거나 자루가 가려짐")
+    mask = (labels == ids[0]).astype(np.uint8)
+    y = np.arange(23, tool["grip"]+23, 0.5)
+    rows = mask[((Y+y)*S).astype(int)]
+    left = rows.argmax(1)/S-X
+    right = X-rows[:, ::-1].argmax(1)/S
+    mid = (left+right)/2
+    good = (rows.sum(1) > 0) & (abs(right-left-tool["width"]) < 5)
+    for _ in range(2):
+        if good.mean() < 0.8:
+            raise ValueError("자루 폭이 다르거나 가려짐")
+        slope, offset = np.polyfit(y[good], mid[good], 1)
+        good &= abs(mid-slope*y-offset) < 1.3
+    angle = np.arctan(slope)
+    c, s = np.cos(angle), np.sin(angle)
+    center = (X*S, Y*S)
+    M = cv2.getRotationMatrix2D(center, -np.degrees(angle), 1)
+    M[:, 2] -= M[:, :2] @ [offset*S, 0]
+    straight = cv2.warpAffine(mask, M, gray.shape[::-1], flags=cv2.INTER_NEAREST)
+    x0, y0 = anchor(straight, tool)
+    side, up = offset+c*x0+s*y0, s*x0-c*y0
+    if abs(side) > 10 or abs(up) > 10 or abs(np.degrees(angle)) > 12:
+        raise ValueError("거는 점이나 기울기가 예상 범위 밖")
+    at = round((Y+y0+tool["grip"])*S)
+    band = straight[at-3*S:at+3*S+1]
+    a, b = band.argmax(1)/S-X, X-band[:, ::-1].argmax(1)/S
+    width = np.median(b-a)
+    seen["rows"] = min(seen.get("rows", 1), round(float(good.mean()), 3))
+    if (abs(width-tool["width"]) > 4 or (band.sum(1) == 0).any()
+            or (abs(a+width/2) > 1.5).mean() > 0.2 or (abs(b-width/2) > 1.5).mean() > 0.2):
+        raise ValueError("잡을 곳의 양쪽 윤곽이 불분명함")
+    return side, up, np.degrees(angle), width
+
+
+def measure(shots, rack, hooks, tool):
+    """shots는 (BGR, 깊이 mm, K, 카메라에서 로봇으로 가는 4x4)들. 실패하면 보정값은 쓰지 않는다.
+    seen은 화면에 든 장수, 깊이를 쓴 장수, 잰 장수, 자루 양쪽이 보인 최소 비율과 사진 간 최대 차이다.
+    """
+    from gt_control import hang
+
+    seen = dict(views=0, depth=0, measured=0)
+    front = float("nan")
+
+    def fail(why):
+        return Hung(False, why, *([float("nan")]*4), seen, front)
+
+    if len(hooks) != (1 if tool["way"] == "hole" else 2):
+        return fail("후크 수가 맞지 않음")
+    spot = hang.points(tool, hooks, rack)[-1][1]
+    out = (spot-hooks[0][1]) @ rack.n
+    size = (2*X*S, round((Y+tool["grip"]+35)*S))
+    values, shifts = [], []
+    why = ""
+    for image, depth, K, T in shots:
+        if image is None or (depth is not None and depth.shape != image.shape[:2]):
+            return fail("컬러와 깊이 사진 확인 필요")
+        A = K @ T[:3, :3].T
+        H = A @ np.stack([rack.r/S, -rack.u/S, spot-T[:3, 3]-X*rack.r+Y*rack.u], 1)
+        p = H @ np.array([[0, size[0], 0, size[0]], [0, 0, size[1], size[1]], [1]*4])
+        if not np.isfinite(p).all() or (p[2] <= 0).any() or T[:3, 2] @ rack.n > -0.6:
+            continue
+        uv = p[:2].T / p[2, :, None]
+        if (uv < 1).any() or (uv >= np.array(image.shape[1::-1])-1).any():
+            continue
+        seen["views"] += 1
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+        patch = cv2.warpPerspective(gray, H, size, flags=flags)
+        distance = (T[:3, 3]-spot) @ rack.n
+        try:
+            shift = surface(patch, depth, H, distance, out, tool["thick"])
+            if shift is not None:
+                seen["depth"] += 1
+                shifts.append(shift)
+                H[:, 2] += A @ rack.n * shift
+                patch = cv2.warpPerspective(gray, H, size, flags=flags, borderValue=255)
+            values.append(outline(patch, tool, seen))
+            seen["measured"] += 1
+        except ValueError as e:
+            why = str(e)
+    if shifts:
+        front = float(np.median(shifts))
+    if why:
+        return fail("사진마다 공구가 다르게 보임. " + why if values else why)
+    if not values:
+        return fail("거는 점과 자루가 한 장에 보이지 않음")
+    if len(shifts) != len(values):
+        return fail("자루 깊이를 재지 못한 사진이 있음")
+    if not abs(front) <= 4:
+        return fail("공구가 앞뒤로 4mm 넘게 벗어남")
+    spread = np.ptp(values, axis=0)
+    seen.update(zip(("side_range", "up_range", "roll_range", "width_range"), spread.round(2).tolist()))
+    if (spread > [2, 2, 2, 1.5]).any() or np.ptp(shifts) > 6:
+        return fail("사진마다 공구 위치나 폭이 다름")
+    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front)
+
+
+def scan(folder):
+    with open(folder / "views.json") as f:
+        data = json.load(f)
+    for v in data["views"]:
+        name = v["name"]
+        yield (cv2.imread(str(folder / (name+".png"))), cv2.imread(str(folder / (name+"_depth.png")), -1),
+               np.array(data["K"]), np.array(v["camera"]))
+
+
+def main():
+    from gt_control.hang_run import choose, Stop
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("tool")
+    parser.add_argument("hooks", nargs="+", type=int)
+    parser.add_argument("--scene", default="docs/scene")
+    args = parser.parse_args()
+    try:
+        tool, hooks, rack, _, _ = choose(args.tool, args.hooks, args.scene)
+    except Stop as e:
+        parser.error(str(e))
+    print(measure(scan(args.folder), rack, hooks, tool))
+
+
+if __name__ == "__main__":
+    main()

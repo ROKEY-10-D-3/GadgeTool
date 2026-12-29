@@ -1,4 +1,5 @@
 """가상 작업장에서 스캔 전체를 돌려 본다. 진짜 로봇과 카메라는 쓰지 않는다."""
+import json
 import os
 import signal
 import time
@@ -68,9 +69,14 @@ class Fake(ss.Scan):
         self.closest, self.moves = np.inf, 0
         self.robot = self
         self.set_mode = lambda m: None
+        self.check_empty = lambda: None
 
     def posj(self):
         return self.q.copy()
+
+    def call(self, name, timeout, check):
+        assert name == "motion/check_motion" and not check
+        return SimpleNamespace(status=int(self.busy()))
 
     def load(self, **_):
         self.q_now = self.q.copy()
@@ -200,8 +206,38 @@ def test_가는_길에_손이_들어오면_알아챔():
         assert f.blocked(dep), z
 
 
+def test_지나온_자리는_빼고_남은_길만_살핌():
+    mid = np.array(ss.HOME, float)
+    turn = np.array([0, -30, 30, 0, 0, 0])
+    f = Fake(WORLD, mid - turn)
+
+    def reach(goal, note):
+        f.q = mid
+        assert len(f.ahead[0]) > 0 and len(f.ahead[0]) % len(f.route) == 0
+        C = f.camera(mid)
+        for z in (95, 150):
+            dep = render(C, [*WORLD, box((200, 20, z), (100, 100, 40))])
+            assert ((dep == 0).mean() > 0.03) == (z == 150)
+            assert f.blocked(dep), z
+
+        dep = render(C, [*WORLD, box((510, 20, 95), (100, 100, 40))])
+        assert not f.blocked(dep)
+        way, f.route = f.route, ()
+        assert f.blocked(dep)
+        f.route = way
+        f.q = goal
+
+    f.reach = reach
+    f.travel(sp.between(f.q, mid + turn), "이동")
+    assert np.allclose(f.q, mid + turn)
+    assert len(f.ahead) == len(f.route) == 0
+
+
 def test_막히면_멈추고_치우면_이어_감():
     f, goal, tried = Fake(WORLD, answers=[""]), np.array(ss.HOME, float) + [5, 0, 0, 0, 0, 0], []
+    f.busy = Mock(side_effect=[True, False, False])
+    f.fresh = lambda: (None, "비었음")
+    f.blocked = lambda dep: dep != "비었음"
 
     def watch(go, left, limit, note):
         tried.append(1)
@@ -211,6 +247,74 @@ def test_막히면_멈추고_치우면_이어_감():
     f.watch = watch
     f.travel(sp.between(f.q, goal), "이동")
     assert len(tried) == 2 and np.allclose(f.q, goal)
+
+
+def test_정지_확인_응답도_남은_시간만_기다림(monkeypatch):
+    f = Fake(WORLD, answers=[""])
+    f.watch = Mock(side_effect=ss.Blocked("막힘"))
+    f.route = sp.between(f.q, f.q + 5)
+    now = 0.
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def motion(name, timeout, check):
+        if f.answers:
+            return SimpleNamespace(status=0)
+        if now == 0:
+            sleep(2.85)
+            return SimpleNamespace(status=1)
+        assert timeout == pytest.approx(0.1)
+        sleep(timeout)
+        return SimpleNamespace(status=0)
+
+    f.call = motion
+    monkeypatch.setattr(ss, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    with pytest.raises(Stop, match="멈추지 않았습니다"):
+        f.reach(f.q + 5, "이동")
+    f.watch.assert_called_once()
+
+
+def test_막혀서_기다리는_동안_움직이면_정지():
+    f = Fake(WORLD)
+    goal = f.q + [5, 0, 0, 0, 0, 0]
+    f.route = sp.between(f.q, goal)
+    f.watch = Mock(side_effect=[ss.Blocked("막힘"), None])
+    f.busy = lambda: False
+    f.fresh = Mock(return_value=(None, "막힘"))
+    f.blocked = lambda dep: dep == "막힘"
+
+    def ask(*_):
+        f.q[0] += 0.3
+        return ""
+    f.ask = ask
+    with pytest.raises(Stop, match="팔이 움직였습니다"):
+        f.reach(goal, "이동")
+    f.fresh.assert_called_once()
+    f.watch.assert_called_once()
+
+
+def test_사진을_쓰고_목록을_교체(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.shots = [(np.zeros((2, 2, 3), np.uint8), np.full((2, 2), 340, np.uint16), f.q)]
+    replace = Mock(wraps=os.replace)
+    monkeypatch.setattr(os, "replace", replace)
+    f.save(tmp_path)
+    replace.assert_called_once()
+    assert json.loads((tmp_path / "views.json").read_text())["views"][0]["name"] == "01"
+    assert (tmp_path / "01.png").is_file() and (tmp_path / "01_depth.png").is_file()
+
+
+def test_깊이_사진을_못_쓰면_목록을_남겨_두고_정지(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.shots = [(None, None, f.q)]
+    path = tmp_path / "views.json"
+    path.write_text("{}")
+    monkeypatch.setattr(cv2, "imwrite", Mock(side_effect=[True, False]))
+    with pytest.raises(Stop, match="01_depth.png"):
+        f.save(tmp_path)
+    assert path.read_text() == "{}"
 
 
 def test_길의_꺾이는_점():
@@ -261,6 +365,39 @@ def test_같은_면에_떨어져_있는_것은_빼고_가장_큰_덩어리만_�
     assert not keep[:len(person)].any() and keep[len(person):].mean() > 0.98
 
 
+def test_구역을_자세_번호로_고름(monkeypatch):
+    scan = Mock()
+    monkeypatch.setattr(ss, "Scan", Mock(return_value=scan))
+    monkeypatch.setattr(ss.settings, "load", dict)
+    monkeypatch.setattr(ss, "signal", Mock())
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    for what in ("check", "run"):
+        for args, want in [([], ()), (["--area", "all"], ()), (["--area", "desk"], tuple(range(1, 11))),
+                           (["--area", "rack"], tuple(range(11, 24))), (["--only", "2,11"], (2, 11))]:
+            monkeypatch.setattr(ss.sys, "argv", ["scene_scan", what, *args])
+            ss.main()
+            assert scan.only == want
+        monkeypatch.setattr(ss.sys, "argv", ["scene_scan", what, "--area", "all", "--only", "2"])
+        with pytest.raises(SystemExit, match="2"):
+            ss.main()
+
+
+def test_걸이판만_고르면_첫_화면을_저장하지_않음(tmp_path, monkeypatch):
+    f = Fake(WORLD)
+    f.close = Mock()
+    monkeypatch.setattr(ss, "Scan", Mock(return_value=f))
+    monkeypatch.setattr(ss.settings, "load", dict)
+    monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ss, "signal", Mock())
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.setattr(ss.sys, "argv", ["scene_scan", "run", "--area", "rack"])
+    ss.main()
+    with open(f"{f.folder}/views.json") as file:
+        views = json.load(file)["views"]
+    rack = [C for group, C in ss.camera_poses(X) if group == "rack"]
+    assert views and all(any(np.allclose(v["camera"], C, atol=0.05) for C in rack) for v in views)
+
+
 def test_고른_자세만_찍어_지난_스캔에_합침(tmp_path, monkeypatch):
     monkeypatch.setattr(ss.settings, "DATA_DIR", str(tmp_path / "a"))
     first = Fake(WORLD)
@@ -283,3 +420,51 @@ def test_뒤의_벽이_더_넓어도_걸이판을_고름():
     wall = np.c_[w[:, 0], np.full(20000, -710.0), w[:, 1]]
     found = ss.analyze(np.r_[bench, rack, wall], TABLE)["rack"]
     assert abs(found["lean"] - 12) < 1 and found["low"][0] > 330 and found["high"][0] < 850
+
+
+def test_한두_장만_막히면_계속_가고_잇따라_막히면_멈춤():
+    s = ss.Scan.__new__(ss.Scan)
+    s.last_depth, s.ahead, s.web = None, (1, 1), Mock()
+    s.blind = Mock(return_value=False)
+    s.pen = Mock(write=lambda img, *a: img)
+    s.blocked = lambda dep: dep == "막힘"
+    now, image, count = ss.time.monotonic(), np.zeros((72, 128, 3), np.uint8), iter(range(99))
+
+    def go(deps, same=False):
+        t = now + next(count) * 0.001
+        for dep in deps:
+            t = t if same else now + next(count) * 0.001
+            s.ros = Mock(frame=lambda: (t, image, dep))
+            s.show("이동: 시험")
+    s.last_depth = now
+    go(["막힘", "막힘", "비었음", "막힘", "막힘", "비었음"])
+    go(["막힘"] * 5, same=True)                  # 같은 화면을 여러 번 세지 않는다
+    s.hits = 0
+    with pytest.raises(ss.Blocked):
+        go(["막힘"] * 3)
+    s.hits, s.seen_at, dep = 0, None, "막힘"
+    for i in range(6):                           # 컬러만 새로 와 시각이 바뀌어도 같은 깊이는 한 번만 센다
+        t = now + 0.01 + i * 0.001
+        s.ros = Mock(frame=lambda: (t, image, dep), depth=(now, None))
+        s.show("이동: 시험")
+    assert s.hits == 1
+
+
+def test_모서리에_가려_빈_띠는_물건으로_보지_않음():
+    """2026-12-29 15:03 실기: 걸이판 오른쪽 모서리 옆의 띠 때문에 헛경보로 멈췄다. 343mm 판, 뒤는 700mm."""
+    f, u, v = 909.4, np.arange(2, 1280, 24), np.full(54, 360)
+    width = int(f * ss.EYES * (1 / 343 - 1 / 700))
+    dep = np.full((720, 1280), 343, np.uint16)
+    dep[:, 940:] = 700
+    dep[:, 940:940 + width] = 0
+    empty = dep[v, u] == 0
+    assert empty.sum() >= 2 and ss.shadow(dep, u[empty], v[empty], f).all()
+    assert ss.shadow(dep[:, ::-1], 1279 - u[empty], v[empty], f).all()
+    hand = dep.copy()
+    hand[:, 940:940 + 2 * width] = 0                          # 모서리에 손이 더 들어왔다
+    empty = hand[v, u] == 0
+    assert not ss.shadow(hand, u[empty], v[empty], f).any()
+    hand = np.full((720, 1280), 343, np.uint16)
+    hand[:, 600:680] = 0                                      # 같은 판 앞에 가까운 손가락
+    empty = hand[v, u] == 0
+    assert empty.any() and not ss.shadow(hand, u[empty], v[empty], f).any()

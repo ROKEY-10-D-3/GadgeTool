@@ -1,6 +1,8 @@
 """board_return: 가상 작업장에서 망치를 찾아 집고 거는 것까지 돌려 본다. 진짜 로봇, 그리퍼, 카메라는 쓰지 않는다."""
 import os
+from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import pytest
 from test_scene_scan import BENCH, TABLE, render
@@ -8,6 +10,7 @@ from test_tool_pick import Sim, hammer
 
 from gt_control import board_return as br
 from gt_control import hang
+from gt_control import tool_pick as tp
 from gt_control.auto_calib import forward
 from gt_control.robot import Stop
 from gt_control.tool_shoot import HOME
@@ -16,7 +19,9 @@ SCENE = os.path.join(os.path.dirname(__file__), "scene")
 
 
 class SimReturn(br.Return, Sim):
-    drop = False
+    ask = Sim.ask
+    drop = got = False
+    clients = {}
 
     def __init__(self, *a, hung=(), **kw):
         Sim.__init__(self, *a, **kw)
@@ -44,14 +49,55 @@ class SimReturn(br.Return, Sim):
         return self.opening if self.opened is not None else super().width()
 
 
+@pytest.mark.parametrize("module, name, args", [(tp, "Pick", []), (br, "Return", ["hammer", "2", "3"])])
+def test_기본값과_같은_roi를_직접_주면_안_넓힘(monkeypatch, module, name, args):
+    p = Mock()
+    monkeypatch.setattr(module, name, lambda cfg: p)
+    monkeypatch.setattr(module.settings, "load", dict)
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    for extra in ([], ["--roi", "160,60,960,580"]):
+        monkeypatch.setattr("sys.argv", [name, "check", *args, *extra])
+        module.main()
+        assert p.roi == tp.ROI and p.widen == (not extra)
+
+
+def test_컬러에서_막히면_같은_사진으로_다시_찾지_않음(monkeypatch):
+    p = object.__new__(br.Return)
+    p.camera, p.K, p.table = lambda _: None, None, TABLE
+    p.hole, p.bgr = dict(size=22), object()
+    blocked = tp.Blocked("손가락이 내려갈 자리에 다른 물건이 있습니다.")
+    ring = Mock(side_effect=blocked)
+    monkeypatch.setattr(tp, "find_ring", ring)
+    p.tool, p.hooks = {"way": "hole"}, [(8, np.zeros(3), "bent")]
+    with pytest.raises(tp.Blocked) as error:
+        p.aim(None, None)
+    assert error.value is blocked
+    ring.assert_called_once()
+
+
+def test_다시_찾을_때_상자를_그리지_않음():
+    p = object.__new__(br.Return)
+    p.go = False
+    p.path, p.aim, p.ask = [], Mock(), Mock(side_effect=["r", "q"])
+
+    def look(note):
+        img = p.paint(np.zeros((720, 1280, 3), np.uint8))
+        assert not img.any()
+        return None, None, None
+
+    p.look = look
+    assert not p.search(None, None)
+
+
 def world(deg=-90.0):
     return [BENCH, *hammer(at=np.array([400.0, 40.0]), deg=deg, width=18.0, thick=20.0)]
 
 
 @pytest.mark.parametrize("deg", [-90.0, 90.0])
 def test_찾아서_집고_걸고_홈으로_옴(deg):
-    f = SimReturn(world(deg), answers=[""] * 5, thing=18.0)
-    assert f.run() is True
+    f = SimReturn(world(deg), answers=[""], thing=18.0)
+    assert f.run() is True and not f.seen                 # 한 번만 물었으면 걸린 것을 본 사람이 없다
     assert np.abs(f.q - HOME).max() < 0.1 and not f.answers
     a = np.radians(deg)
     end = np.array([400.0, 40.0]) + 95 * np.array([np.cos(a), np.sin(a)])        # 진짜 머리 끝
@@ -62,6 +108,23 @@ def test_찾아서_집고_걸고_홈으로_옴(deg):
     off = spot - np.mean([h[1] for h in f.hooks], 0)
     assert abs(off @ f.rack.r) < 3 and 0 < off @ f.rack.u - hang.ROD / 2 < 14
     assert forward(f.opened)[-1][:3, 2] @ f.rack.n < -0.98
+
+
+def test_반납도_단계마다_확인():
+    f = SimReturn(world(), thing=18.0)
+    f.go, f.ask = False, Mock(return_value="")
+    assert f.run() and f.seen
+    assert [c.args[1] for c in f.ask.call_args_list] == [
+        "둘레를 비우고 홈포즈로", "볼 자리로", "잡을 곳을 보세요", "공구 위로", "손가락 벌리기", "내려가기",
+        "잡기", "들어 올리기", "후크 앞으로", "걸기", "내려 걸기", "손가락 벌리기", "뒤로 빠지기", "홈포즈로"]
+
+
+def test_반납_전에_쥐고_있으면_움직이지_않음():
+    f = SimReturn(world())
+    f.got = True
+    with pytest.raises(Stop, match="비어"):
+        f.run()
+    assert not f.moves and not f.log and f.got
 
 
 def test_든_채_떨어뜨리면_멈춤():
@@ -79,11 +142,19 @@ def test_못_잡으면_걸러_가지_않음():
     assert not f.track
 
 
-@pytest.mark.parametrize("answers", [["q"], ["", "q"]])
-def test_그만두면_집지_않고_홈으로(answers):
+def test_폭이_다른_공구를_잡으면_놓고_올라옴():
+    f = SimReturn(world(), answers=[""], thing=28.0)
+    with pytest.raises(Stop, match="아닙니다"):
+        f.run()
+    assert not f.track and f.held is None and f.opening == f.found.grasp.open_to and f.log[-1] > 0
+
+
+@pytest.mark.parametrize("answers", [["q"], ["", "q"], ["", "", "q"]])
+def test_그만두면_집지_않고_멈춤(answers):
     f = SimReturn(world(), answers=answers, thing=18.0)
+    f.go = False
     assert f.run() is False
-    assert not f.log and np.abs(f.q - HOME).max() < 0.1
+    assert not f.log and np.allclose(f.q, br.look_pose() if len(answers) == 3 else HOME) and not f.answers
 
 
 def test_머리에_바짝_잡으면_걸_수_없음(monkeypatch):
@@ -108,16 +179,14 @@ def test_망치와_렌치만_받음():
 
 
 def wrench(at=np.array([400.0, 40.0]), deg=-90.0, hole=22.0, thick=7.0, rest=5.0, floor=TABLE):
-    """손잡이 끝에 구멍 뚫린 링이 달린 렌치. at은 구멍 가운데. 양 끝은 받침(rest mm)에 얹힌다. 상자들"""
+    """양 끝에 고리가 달린 렌치. at은 큰 구멍 가운데. 양 끝은 받침(rest mm)에 얹힌다."""
     a = np.radians(deg)
     R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
     z = floor + rest + thick / 2
-    side, ring = 7.0, hole + 14.0
-    parts = [(-(ring / 2 + 75), 0, (150, 13, thick)),                  # 손잡이(구멍 반대쪽)
-             (0, (hole + side) / 2, (ring, side, thick)), (0, -(hole + side) / 2, (ring, side, thick)),
-             ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))]
-    out = [(np.array([*(at + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2) for x, y, size in parts]
-    for x in (-(ring / 2 + 140), 0):                                  # 받침: 손잡이 끝과 링 밑
+    other = at + R[:2, :2] @ [-150, 0]
+    handle = (np.array([*((at + other) / 2), z]), R, np.array([120, 13, thick]) / 2)
+    out = [handle, *ring(at, R, hole, z, thick), *ring(other, R, 16.0, z, thick)]
+    for x in (-150, 0):                                             # 양쪽 고리 밑의 받침
         out.append((np.array([*(at + R[:2, :2] @ [x, 0]), floor + rest / 2]), R, np.array([20, 20, rest]) / 2))
     return out
 
@@ -168,7 +237,7 @@ def test_배치_이름으로_1차_배치를_고름():
 
 def test_받침_없는_렌치는_lowest를_낮추면_찾아서_건다():
     at = np.array([400.0, 40.0])
-    world = [BENCH, *wrench(at, -90.0, rest=0.0)[:5]]                  # 책상에 바로 누운 7mm 렌치
+    world = [BENCH, *wrench(at, -90.0, rest=0.0)[:-2]]                  # 책상에 바로 누운 7mm 렌치
     f = SimWrench(world, answers=["q"], thing=13.0)
     assert f.run() is False                                          # 기본 8mm로는 못 본다
     f = SimWrench(world, answers=[""] * 5, thing=13.0)
@@ -179,11 +248,15 @@ def test_받침_없는_렌치는_lowest를_낮추면_찾아서_건다():
 
 
 def ring(center, R, hole, z, thick, side=7.0):
-    """구멍 지름 hole인 네모 고리. 상자 4개"""
+    """구멍 지름 hole인 고리. 상자 8개"""
     out = []
     for x, y, size in ((0, (hole + side) / 2, (hole + 2 * side, side, thick)), (0, -(hole + side) / 2, (hole + 2 * side, side, thick)),
                        ((hole + side) / 2, 0, (side, hole, thick)), (-(hole + side) / 2, 0, (side, hole, thick))):
         out.append((np.array([*(center + R[:2, :2] @ [x, y]), z]), R, np.array(size) / 2))
+    c = np.sqrt(0.5)
+    R = R @ np.array([[c, -c, 0], [c, c, 0], [0, 0, 1]])             # 모서리를 막아 구멍을 팔각형으로. 네모는 같은 폭의 원보다 넓게 재진다
+    for x, y in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+        out.append((np.array([*(center + R[:2, :2] @ [x, y] * (hole + side) / 2), z]), R, np.array([side if x else hole * 0.42, hole * 0.42 if x else side, thick]) / 2))
     return out
 
 
@@ -210,7 +283,7 @@ class ColorWrench(SimWrench):
 
 @pytest.mark.parametrize("deg", [0.0, pytest.param(180.0, marks=pytest.mark.xfail(reason="이 자리의 180도 렌치는 안전한 길을 못 찾아 집지 않고 멈춘다"))])
 def test_받침_없는_렌치는_컬러로_큰_고리를_찾아_건다(deg):
-    at = np.array([400.0, 120.0])
+    at = np.array([400.0 if deg == 0 else 300.0, 120.0])                 # 잡을 곳이 상자 가운데 가까이 오게
     parts = two_rings(at, deg)
     f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0)
     f.parts, f.clear = parts, 1.0
@@ -225,3 +298,99 @@ def test_컬러에_공구가_없으면_깊이로_찾음():
     f = ColorWrench([BENCH, *wrench()], answers=[""] * 5, thing=13.0)
     f.parts = []                                                              # 컬러에는 아무것도 안 보인다
     assert f.run() is True                                                    # 받침 위 렌치는 깊이로 찾는다
+
+
+def test_렌치는_높이지_않고_30도_기울여_건다():
+    at = np.array([400.0, 120.0])
+    parts = two_rings(at, 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[("hammer", [5, 6])])
+    f.parts, f.clear = parts, 1.0
+    assert f.run() is True
+    assert f.high == 0 and f.lean == 30
+    lean = [np.degrees(np.arcsin(np.clip(s.tool[:3, 2] @ f.rack.u, -1, 1))) for s in f.steps if s.name in ("밀어 넣기", "내려 걸기")]
+    assert lean[0] == pytest.approx(30, abs=0.5) and lean[-1] == pytest.approx(0, abs=0.5)
+    f.setup("hammer", [5, 6], LAYOUT1)
+    assert f.high == br.UP
+
+
+def test_다른_공구와_섞여_있어도_렌치를_고른다():
+    at = np.array([400.0, 120.0])
+    parts, other = two_rings(at, 0.0), hammer(at=np.array([330.0, -40.0]), deg=0.0, width=18.0, thick=20.0)
+    f = ColorWrench([BENCH, *parts, *other], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear = [*parts, *other], 1.0
+    assert f.run() is True
+    assert np.hypot(f.found.hole[0] - at[0], f.found.hole[1] - at[1]) < 3
+    f = ColorWrench([BENCH, *other, *hammer(at=np.array([400.0, 120.0]), deg=0.0, width=18.0, thick=20.0)], answers=["q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts = other + hammer(at=np.array([400.0, 120.0]), deg=0.0, width=18.0, thick=20.0)
+    assert f.run() is False and not f.log                       # 렌치가 없으면 다른 공구를 집지 않는다
+
+
+class FakeEyes:
+    def __init__(self, f, *names):
+        self.f, self.names, self.asked = f, names, 0
+
+    def see(self, bgr):
+        """그린 공구마다 이름과 윤곽을 준다"""
+        self.asked += 1
+        out = []
+        for name, parts in self.names:
+            m = (render(self.f.camera(self.f.q), parts, step=2) > 0).astype(np.uint8)
+            out.append((name, 0.9, max(cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0].astype(float)))
+        return out
+
+    def close(self):
+        pass
+
+
+def test_YOLO가_렌치라고_본_것에서만_구멍을_찾는다():
+    at = np.array([400.0, 120.0])
+    mine, same = two_rings(at, 0.0), two_rings(np.array([400.0, -10.0]), 0.0)        # 모양이 같은 것이 둘. YOLO만 가릴 수 있다
+    f = ColorWrench([BENCH, *mine, *same], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear = [*mine, *same], 1.0
+    f.eyes = FakeEyes(f, ("wrench", mine), ("monkey_wrench", same))
+    assert f.run() is True and f.eyes.asked >= 2
+    assert np.hypot(f.found.hole[0] - at[0], f.found.hole[1] - at[1]) < 3
+
+
+def test_YOLO가_렌치를_못_찾으면_집지_않는다():
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.eyes = parts, FakeEyes(f, ("monkey_wrench", parts))
+    with pytest.raises(Stop):
+        f.run()
+    assert f.eyes.asked and not f.log
+
+
+def test_다시_찍을_때_YOLO가_꺼지면_사람에게_묻는다():
+    class Once(FakeEyes):
+        def see(self, bgr):
+            if self.asked:
+                raise br.NoEyes("꺼짐")
+            return super().see(bgr)
+
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=["", "q"], thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear, f.eyes = parts, 1.0, Once(f, ("wrench", parts))
+    assert f.run() is False and not f.log and not f.answers
+
+
+def test_YOLO가_꺼지면_구멍_크기로_고른다():
+    class Dead(FakeEyes):
+        def see(self, bgr):
+            raise br.NoEyes("꺼짐")
+
+    parts = two_rings(np.array([400.0, 120.0]), 0.0)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear, f.eyes = parts, 1.0, Dead(f)
+    assert f.run() is True and f.eyes is None
+
+
+def test_다시_찍어_공구가_움직였으면_집지_않음(monkeypatch):
+    p = object.__new__(br.Return)
+    p.found, p.aim, p.ask = object(), Mock(), Mock()
+    p.look = Mock(return_value=(None, "새 사진", "새 자세"))
+    monkeypatch.setattr(br, "same_tool", Mock(return_value=False))
+    with pytest.raises(Stop, match="움직였습니다"):
+        p.search("사진", "자세")
+    assert p.aim.call_args_list == [(("사진", "자세"),), (("새 사진", "새 자세"),)]
+    p.ask.assert_not_called()

@@ -271,7 +271,7 @@ class SideEye:
 class Side:
     """Tilt나 Points 앞에 끼워 쓴다. 바꾸는 것은 재는 자세와 기록뿐이고, 이동과 감시와 정지는 그대로다."""
     side_eye = None
-    turns = None              # J6을 돌릴 두 이동량. 앞의 것은 잡은 채 바닥에서, 뒤의 것(180도)은 들고 공중에서 돈다
+    wrist_turns = None        # J6을 돌릴 두 이동량. 앞의 것은 잡은 채 바닥에서, 뒤의 것(180도)은 들고 공중에서 돈다
     floor_turned = 0.0        # 이번에 공구를 바닥에서 돌린 각(도, 위에서 보아 반시계가 +). 공구는 그 방향 그대로 놓인다
     view = None               # 보는 자리의 (관절각, 180도 돌리는 J6 이동량, 공구가 돌아간 각, TCP 자리, 잡았던 자리 위의 관절각,
                               # 바닥 가까이 옮기지 못하는 까닭 또는 ""). fits가 정한다
@@ -524,7 +524,7 @@ class Side:
             self.view, self.no_turn = got, why
             if got is None:
                 return False
-            self.turns, self.yawed = (0.0, got[1]), got[2]
+            self.wrist_turns, self.yawed = (0.0, got[1]), got[2]
             how = (f"잡고 {HOVER:.0f}mm만 띄운 채 웹캠 앞 {got[3][:2]} 아래까지 옆으로 옮기고, {VIEW_LIFT:.0f}mm만 들어" if not got[5] else
                    f"바닥 가까이 옮길 수 없어({got[5]}) 잡은 자리에서 높이 {got[7]:.0f}mm로 올려 웹캠 앞 {got[3][:2]} 위로 천천히 옮긴 뒤 "
                    f"잡은 높이 + {VIEW_LIFT:.0f}mm로 내려와,")
@@ -543,7 +543,7 @@ class Side:
                 self.no_turn = ""
                 log.info("공구가 돌 자리가 이 화면에는 다 보이지 않습니다. run은 더 위에서 다시 확인합니다.")
             if not self.no_turn:
-                self.turns, self.yawed = (first, second), first * way
+                self.wrist_turns, self.yawed = (first, second), first * way
                 log.info(f"잡고 {HOVER:.0f}mm만 띄워 손목을 {self.yawed:+.0f}도 돌려 웹캠에 옆모습을 보이고, 든 뒤 180도 더 돌립니다.")
                 return True
         return False
@@ -551,7 +551,7 @@ class Side:
     def turn_on_floor(self):
         """들기 전에 HOVER만 띄워 옆모습이 웹캠에 보이게 돌린다. 바닥에 댄 채 돌리면 마찰로 공구가 손끝에서 돌아간다.
         내려놓은 뒤 되돌리지는 않는다."""
-        first = self.turns[0]
+        first = self.wrist_turns[0]
         if abs(first) > 0.5:
             self.line(self.z + HOVER, f"이동: {HOVER:.0f}mm 띄우기")
             self.spin(self.robot.posj() + [0, 0, 0, 0, 0, first], "이동: 띄운 채 옆모습이 보이게 돌리기", FLOOR_SPIN)
@@ -592,7 +592,7 @@ class Side:
                 self.line(where[2], f"이동: 잡은 높이 + {VIEW_LIFT:.0f}mm로 내려가기")
             up = self.robot.posj()                           # 낮은 곳이라 여유 검사(carry) 대신, view_sweep_blocked로 본 자리에서 손목만 돌린다
             self.spin(at, "이동: 웹캠 앞에서 손목 돌리기" + holding, FLOOR_SPIN)
-        here, second = self.robot.posj(), self.turns[1]
+        here, second = self.robot.posj(), self.wrist_turns[1]
         speed = FLOOR_SPIN if self.view is not None else tt_SPIN   # VIEW_LIFT만 들었으면 끝이 바닥에 스칠 수 있어 천천히
         for turned, by in (("", 0.0), (TURNED, second)):
             if turned:
@@ -776,7 +776,7 @@ def main():
     t.options, t.roi, t.force, t.clear, t.yolo = a, WHOLE, a.force, a.clear, not a.no_yolo
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            t.web = Web()
+            t.web = Web(t.ros.node)
         t.check() if a.what == "check" else t.run(a.times)
     except grip.GripError as e:
         raise Stop(str(e))

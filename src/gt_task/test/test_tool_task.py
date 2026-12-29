@@ -1,14 +1,19 @@
 """ROS, 로봇, DB 없이 voice_command 콜백과 작업 스레드를 확인한다."""
+import time
 import threading
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
+import numpy as np
 import pytest
 from std_msgs.msg import String
 
+from gt_control import board_return as br
+from gt_control import hang
 from gt_task import task_state as ts
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
@@ -18,7 +23,9 @@ STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 class FakeReturn(tt.VoiceReturn):
     def __init__(self):
+        self.cfg = dict(table_z=42.639, table_width=1.0)
         self.ros, self.robot = Mock(), Mock()
+        self.robot.clients = {}
         self.ros.node.get_node_names.return_value = ["gt_control"]
         self.run, self.close = Mock(return_value=True), Mock()
         self.setup = Mock(wraps=self.setup)
@@ -27,6 +34,7 @@ class FakeReturn(tt.VoiceReturn):
 class FakeTake(tt.VoiceTake):
     def __init__(self):
         self.ros, self.robot, self.rg, self.expected, self.wide = Mock(), Mock(), Mock(), 17.0, 29.0
+        self.robot.clients = {}
         self.ros.node.get_node_names.return_value = ["gt_control"]
         self.run, self.close, self.setup = Mock(return_value=True), Mock(), Mock()
 
@@ -42,6 +50,7 @@ def task(monkeypatch):
         dict(id=LEFT, no=2, state=EMPTY, tools=[]),
         dict(id=STRAIGHT, no=3, state=FULL, tools=[dict(tool="wrench")])])
     node.get_node_names.return_value = []
+    node.get_parameter.return_value.value = True
     monkeypatch.setattr(tt, "Places", Mock(return_value=db))
     monkeypatch.setattr(tt, "VoiceReturn", Mock(return_value=move))
     monkeypatch.setattr(tt, "VoiceTake", Mock(return_value=take))
@@ -58,7 +67,46 @@ def task(monkeypatch):
     task.close()
 
 
-def test_번호를_바꿔도_같은_후크에_걸고_기록(task):
+def test_YOLO가_없고_물을_수도_없으면_출발하지_않음(task, monkeypatch):
+    move = task.fake
+    monkeypatch.setattr(tt, "ToolEyes", Mock(side_effect=tt.NoEyes("꺼짐")))
+    move.confirm = False
+    with pytest.raises(tt.Stop, match="확인 없이"):
+        move.setup("wrench", [STRAIGHT], tt.SCENE)
+
+
+def test_끝나면_YOLO를_닫음():
+    move = object.__new__(tt.VoiceReturn)
+    move.eyes, move.rg = Mock(), Mock()
+    with pytest.raises(AttributeError):          # 연결한 적이 없어 ROS 쪽은 닫을 것이 없다
+        move.close()
+    move.eyes.close.assert_called_once()
+
+
+def test_사람이_걸린_것을_봤으면_걸림으로_적음(task):
+    task.fake.run.side_effect = lambda: setattr(task.fake, "seen", True) or True
+    task.send("return")
+    task.job.result(3)
+    task.db.hung.assert_called_once_with("hammer", [RIGHT, LEFT], "tool_task")
+    task.db.lost.assert_not_called()
+
+
+def test_반납할_때_얇은_렌치만_낮게_솟은_것도_찾음(task, monkeypatch):
+    eyes = Mock(side_effect=[tt.NoEyes("꺼짐"), Mock()])
+    monkeypatch.setattr(tt, "ToolEyes", eyes)
+    move = task.fake
+    rack, tools = hang.load(tt.SCENE)
+    monkeypatch.setattr(hang, "load", lambda scene: (rack, tools))
+    move.setup("wrench", [STRAIGHT], tt.SCENE)
+    assert (move.clear, move.min_rise) == (0.5, 4)
+    move.setup("hammer", [RIGHT, LEFT], tt.SCENE)
+    assert (move.clear, move.min_rise) == (0.5, 8)
+    tools["wrench"]["thick"] = 12
+    move.setup("wrench", [STRAIGHT], tt.SCENE)
+    assert (move.clear, move.min_rise) == (0.5, 8)
+
+
+def test_반납_후_걸림은_미확인(task):
     action, tool, _ = understand("망치 갖다 놔", {"망치": {"hammer"}}, {1, 2, 3})
     task.send(action, tool)
     task.job.result(3)
@@ -67,7 +115,9 @@ def test_번호를_바꿔도_같은_후크에_걸고_기록(task):
     assert [h[0] for h in task.fake.hooks] == ["2행 15-16열", "2행 17-18열"]
     task.fake.run.assert_called_once()
     task.fake.close.assert_called_once()
-    task.db.hung.assert_called_once_with("hammer", [RIGHT, LEFT], "tool_task")
+    task.db.hung.assert_not_called()
+    task.db.lost.assert_called_once_with("hammer", [RIGHT, LEFT])
+    assert "확인하지 못" in task.state.current()[1] and "확인하지 못" in tt.log.info.call_args.args[0]
 
 
 @pytest.mark.parametrize("result", [False, None, tt.Stop("놓쳤습니다"), RuntimeError("오류")])
@@ -77,19 +127,20 @@ def test_실패하거나_그만두면_기록하지_않음(task, result):
     task.job.result(3)
     task.fake.close.assert_called_once()
     task.db.hung.assert_not_called()
+    task.db.lost.assert_not_called()
     assert tt.log.warning.called or tt.log.error.called
 
 
-def test_다_걸고_온_뒤의_취소는_걸린_것으로_기록(task):
+def test_돌아온_뒤의_취소도_걸림은_미확인(task):
     task.fake.run.side_effect = lambda: task.cancel.set() or True
     task.send("return")
     task.job.result(3)
-    task.db.hung.assert_called_once()
+    task.db.lost.assert_called_once()
     assert not task.stuck
 
 
 def test_걸고_나서_DB가_끊기면_기록_실패를_알림(task):
-    task.db.hung.side_effect = PlaceError("연결 끊김")
+    task.db.lost.side_effect = PlaceError("연결 끊김")
     task.send("return")
     task.job.result(3)
     assert task.state.current()[0] == "잠김" and "저장" in task.state.current()[1]
@@ -159,11 +210,11 @@ def test_이동_직전_취소하면_출발하지_않음(task):
 @pytest.mark.parametrize("eof", [True, False])
 def test_입력이_끊기거나_확인_중_취소하면_끝남(task, monkeypatch, eof):
     waiting = threading.Event()
-    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: ""))
-    monkeypatch.setattr(tt.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr(br.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: ""))
     monkeypatch.setattr(tt.Return, "show", lambda *_: waiting.set())
-    monkeypatch.setattr(tt.select, "select", lambda *_: ([eof] if eof else [], [], []))
-    task.fake.run.side_effect = lambda: task.fake.ask("Enter", "확인") == ""
+    monkeypatch.setattr(br.select, "select", lambda *_: ([eof] if eof and waiting.is_set() else [], [], []))
+    start = Mock()
+    task.fake.run.side_effect = lambda: task.fake.ready_for("시작", np.zeros(6)) and start()
     task.send("return")
     assert waiting.wait(3)
     if not eof:
@@ -171,6 +222,8 @@ def test_입력이_끊기거나_확인_중_취소하면_끝남(task, monkeypatch
     task.job.result(3)
     task.fake.close.assert_called_once()
     task.db.hung.assert_not_called()
+    task.db.lost.assert_not_called()
+    start.assert_not_called()
     assert ("입력" if eof else "정지 요청") in tt.log.warning.call_args.args[0]
 
 
@@ -189,7 +242,7 @@ def gripper(monkeypatch):
 
     def connect(self):
         rg.move, self.rg = raw, rg
-    monkeypatch.setattr(tt.Return, "connect_gripper", connect)
+    monkeypatch.setattr(br.Pick, "connect_gripper", connect)
     rg.sent = raw
     return rg
 
@@ -258,7 +311,8 @@ def test_놓은_뒤에도_돌아와야_끝난_것(task, gripper, monkeypatch, fa
     task.fake.run.side_effect = run
     task.send("return")
     task.job.result(3)
-    assert bool(task.stuck) == fails and task.db.hung.called != fails
+    assert bool(task.stuck) == fails and task.db.lost.called and not task.db.hung.called
+    assert "후크에 걸렸는지는 확인하지 못" in task.state.current()[1]
 
 
 def test_그리퍼_준비를_보는_사이_취소하면_보내지_않음(task, gripper):
@@ -288,10 +342,10 @@ def test_모르는_후크는_묻고_모르는_물건은_거절(task):
 
 def test_비었는지_먼저_묻고_아니라면_그만둠(task, monkeypatch):
     asked, answers = [], iter(["\n", "\n"])
-    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: next(answers)))
-    monkeypatch.setattr(tt.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr(br.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: next(answers)))
     monkeypatch.setattr(tt.Return, "show", lambda self, note: asked.append(note))
-    monkeypatch.setattr(tt.select, "select", lambda *_: ([1], [], []))
+    ready = iter([False, True] * 3)
+    monkeypatch.setattr(br.select, "select", lambda *_: ([1] if next(ready) else [], [], []))
     task.fake.cancel, task.fake.unsure = task.cancel, ["1번 비어 있음"]
     assert task.fake.ask("Enter", "둘레") == "" and asked == ["후크를 확인하세요", "둘레"]
     answers = iter(["n\n"])                     # Enter만 승인이다
@@ -315,10 +369,10 @@ def test_오므리라고_보내기_전에_멈추면_쥔_것이_아님(task, grip
 
 @pytest.mark.parametrize("where", ["닫기", "DB"])
 def test_걸고_난_뒤의_오류로_같은_후크에_또_가지_않음(task, where):
-    (task.fake.close if where == "닫기" else task.db.hung).side_effect = RuntimeError("오류")
+    (task.fake.close if where == "닫기" else task.db.lost).side_effect = RuntimeError("오류")
     task.send("return")
     task.job.result(3)
-    task.db.hung.assert_called_once()
+    task.db.lost.assert_called_once()
     assert bool(task.stuck) == (where == "DB")
 
 
@@ -330,7 +384,7 @@ def test_말한_쪽에_놓고_기록(task, action, x):
     task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [], (x, 0, -90))
     kind, text = task.state.current()
     assert kind == "완료" and {450: "가운데", 550: "왼쪽", 350: "오른쪽"}[x] in text and "렌치를" in text
-    assert any(f"x {x}" in told for told in task.take.unsure)                          # 놓을 자리가 비었는지 묻는다
+    assert f"x {x}" in task.take.plan_text and not task.take.unsure
     task.db.hung.assert_not_called()
     task.db.lies.assert_called_once_with("wrench", "책상", "tool_task", left=EMPTY)
     tt.VoiceReturn.assert_not_called()
@@ -357,7 +411,7 @@ def test_오래된_기록은_움직이기_전에_물음(task):
 def test_빼다가_멈춘_곳에_따라_기록(task, monkeypatch, stage, stuck, lost, desk):
     take, widths = task.take, []
     raw = take.rg.move
-    monkeypatch.setattr(tt.Take, "connect_gripper", lambda self: setattr(self.rg, "move", raw))
+    monkeypatch.setattr(br.Pick, "connect_gripper", lambda self: setattr(self.rg, "move", raw))
     monkeypatch.setattr(tt.Take, "follow", lambda *a: None)
     monkeypatch.setattr(tt.Take, "open_hand", lambda self: self.rg.move(self.wide, 30))
 
@@ -512,7 +566,7 @@ def test_발행이_막혀도_정지하고_기록함(task):
 
 
 def test_터미널이_없으면_중단(task, monkeypatch):
-    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: False))
+    monkeypatch.setattr(br.sys, "stdin", Mock(isatty=lambda: False))
     task.fake.run.side_effect = lambda: task.fake.ask("Enter", "확인")
     task.send("return")
     task.job.result(3)
@@ -520,9 +574,8 @@ def test_터미널이_없으면_중단(task, monkeypatch):
 
 
 def test_확인_중_q로_취소(task, monkeypatch):
-    monkeypatch.setattr(tt.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: "q\n"))
-    monkeypatch.setattr(tt.termios, "tcflush", lambda *_: None)
-    monkeypatch.setattr(tt.select, "select", lambda *_: ([1], [], []))
+    monkeypatch.setattr(br.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: "q\n"))
+    monkeypatch.setattr(br.select, "select", lambda *_: ([1] if shown else [], [], []))
     shown = []
     monkeypatch.setattr(tt.Return, "show", lambda *_: shown.append(task.state.current()))
     task.fake.run.side_effect = lambda: task.fake.ask("팔 둘레를 비우고 Enter (끝내기 q): ", "확인") == ""
@@ -631,7 +684,7 @@ def test_가리면_먼저_옆에_놓고_다시_읽음(covered, action, x, side):
     assert task.take.cancel is task.second.cancel is task.cancel
     task.take.setup.assert_called_once_with("wrench", [STRAIGHT], tt.SCENE, [("hammer", [RIGHT, LEFT])], (side, 0, -90))
     task.second.setup.assert_called_once_with("hammer", [RIGHT, LEFT], tt.SCENE, [], (x, 0, -90), placed=[("wrench", (side, 0, -90))])
-    told = " ".join(task.take.unsure)
+    told = task.take.plan_text
     assert all(s in told for s in ("렌치", "망치", f"x {x}", f"x {side}"))
     assert [c.args[0] for c in task.state.tell.call_args_list].count("완료") == 1
     assert task.state.current()[0] == "완료"
@@ -766,3 +819,121 @@ def test_같은_후크에_뒤_공구가_있어도_거절(covered):
     task.job.result(3)
     assert "같은 후크" in task.state.current()[1]
     tt.VoiceTake.assert_not_called()
+
+
+@pytest.mark.parametrize("args, confirm, count", [([], True, 1), (["--go"], True, 1), (["--step"], True, 4), ([], False, 0)])
+def test_앞_공구까지_한번에_확인(covered, args, confirm, count):
+    task, ask = covered, Mock(return_value="")
+    parser = tt.argparse.ArgumentParser()
+    tt.step_option(parser)
+    task.go = not parser.parse_args(args).step
+    task.node.get_parameter.return_value.value = confirm
+    for move in (task.take, task.second):
+        move.ask = ask
+        move.robot.posj.return_value = np.zeros(6)
+        move.run.side_effect = lambda m=move: m.ready_for("출발", np.zeros(6)) and m.ready_for("잡기", np.zeros(6))
+    task.send("deliver")
+    task.job.result(3)
+    assert task.state.current()[0] == "완료" and ask.call_count == count
+    plan = task.take.plan_text
+    assert "렌치: 3번 후크 → 책상 오른쪽" in plan and "망치: 1, 2번 후크 → 책상 가운데" in plan
+    assert call("확인 중", plan) in task.state.tell.call_args_list and call(plan) in tt.log.info.call_args_list
+    if count:
+        assert plan in ask.call_args_list[0].args[0]
+
+
+def test_답이_필요하면_앞_공구도_빼지_않음(covered):
+    covered.node.get_parameter.return_value.value = False
+    covered.db.state.return_value["hooks"][0]["state"] = "확인 못 함"
+    covered.send("deliver")
+    covered.job.result(3)
+    assert "1번" in covered.state.current()[1]
+    tt.VoiceTake.assert_not_called()
+    covered.db.lies.assert_not_called()
+
+
+def test_다음_명령부터_confirm_변경_반영(task):
+    move = task.fake
+    move.ask = Mock(return_value="")
+    move.robot.posj.return_value = np.zeros(6)
+    move.run.side_effect = lambda: move.ready_for("시작", np.zeros(6))
+    for confirm in (False, True):
+        task.node.get_parameter.return_value.value = confirm
+        task.send("return")
+        task.job.result(3)
+        assert task.state.current()[0] == "완료" and move.ask.call_count == int(confirm)
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("second", [False, True])
+def test_길을_계산하며_후크가_미확인으로_바뀌면_출발하지_않음(covered, confirm, second):
+    covered.node.get_parameter.return_value.value = confirm
+    hook = covered.db.state.return_value["hooks"][0]
+    blocking = tt.board_take.blocking.side_effect
+
+    def change(*args, **kw):
+        if covered.db.lies.called == second:
+            hook["state"] = "확인 못 함"
+        return blocking(*args, **kw)
+
+    tt.board_take.blocking.side_effect = change
+    covered.send("deliver")
+    covered.job.result(3)
+    kind, text = covered.state.current()
+    assert kind == ("중단" if second else "거절") and tt.CHANGED in text
+    assert tt.VoiceTake.call_count == int(second)
+
+
+@pytest.mark.parametrize("key", ["stop", "cancel", "q", "ㅂ"])
+@pytest.mark.parametrize("stage", ["힘", "준비", "팔", "손", "순응"])
+def test_단계_사이_정지_뒤_명령을_보내지_않음(task, gripper, monkeypatch, key, stage):
+    move, start, pending = task.fake, Mock(), []
+    task.node.get_parameter.return_value.value = False
+    monkeypatch.setattr(br.sys, "stdin", Mock(isatty=lambda: True, readline=lambda: pending.pop()))
+    monkeypatch.setattr(br.select, "select", lambda *_: (pending, [], []))
+
+    def interrupt():
+        if key in ("stop", "cancel"):
+            task.send(key)
+        else:
+            pending.append(key + "\n")
+
+    def run():
+        from dsr_msgs2 import srv
+        from gt_control.robot import Robot
+        while task.job is None:                  # 실제로는 한 스레드가 명령을 차례로 받아, 등록된 뒤에만 정지가 온다
+            time.sleep(0.001)
+        client = Mock(call_async=start)
+        move.robot.clients = {"motion/move_joint": (client, srv.MoveJoint),
+                              "force/task_compliance_ctrl": (Mock(call_async=start), srv.TaskComplianceCtrl)}
+        grab(move)
+        move.robot.posj.return_value = np.zeros(6)
+        assert move.ready_for("처음", np.zeros(6))
+        if stage == "순응":
+            move.robot.busy.side_effect = [False, False]
+            assert not move.robot.busy()
+            move.check_stop()
+            move.robot.busy.side_effect = lambda: interrupt() or False
+            move.robot.call = partial(Robot.call, move.robot)
+            Robot.compliance(move.robot, tt.board_take.STIFFNESS)
+        elif stage == "팔":
+            def prepare():
+                interrupt()
+                client.call_async(None)
+            move.watch(prepare, lambda: (0, 0), 1, "이동")
+        elif stage == "힘":
+            move.robot.push.side_effect = interrupt
+            move.watch(start, lambda: (0, 0), 1, "이동")
+        else:
+            if stage == "손":
+                move.sending = lambda width: interrupt() or dict(engaged=True)
+            else:
+                gripper.check_ready.side_effect = interrupt
+            move.fingers(8)
+    move.run.side_effect = run
+    task.send("return")
+    task.job.result(3)
+    start.assert_not_called()
+    gripper.sent.assert_not_called()
+    task.db.lost.assert_not_called()
+    assert "정지" in tt.log.warning.call_args.args[0]

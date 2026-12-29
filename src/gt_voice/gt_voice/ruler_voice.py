@@ -82,7 +82,7 @@ def quick(text, state):
     text = mend(text.strip(" ,.!?~"), state).strip(" ,.!?~")
     if state == "holding":
         return "release" if text == "놔줘" else None
-    ok = re.fullmatch(r"(?:자|이거|그거|이것)?[\s,]*(?:좀|즘|짐|를|을)?\s*(?:꽉|꼭|잘|단단히)?\s*(?:잡아|고정\s*해|고정\s*시켜|눌러)\s*(?:줘|줘요|주세요)", text)
+    ok = re.fullmatch(r"(?:자|이거|그거|이것)?[\s,]*(?:좀|즘|를|을)?\s*(?:꽉|꼭|잘|단단히)?\s*(?:잡아|고정\s*해|고정\s*시켜|눌러)\s*(?:줘|줘요|주세요)", text)
     return "hold" if ok else None
 
 

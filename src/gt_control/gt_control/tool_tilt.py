@@ -542,7 +542,7 @@ def main():
     t.options, t.roi, t.force, t.clear, t.yolo = a, WHOLE, a.force, a.clear, not a.no_yolo
     try:
         if a.web or os.getenv("SSH_CONNECTION"):
-            t.web = Web()
+            t.web = Web(t.ros.node)
         t.check() if a.what == "check" else t.run(a.times)
     except grip.GripError as e:
         raise Stop(str(e))

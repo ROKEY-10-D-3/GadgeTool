@@ -1,6 +1,7 @@
 """가상 작업장에서 조금 들어 무거운 쪽을 찾는다. 진짜 로봇, 그리퍼, 카메라는 쓰지 않는다."""
 import argparse
 import json
+import time
 
 import numpy as np
 import pytest
@@ -326,7 +327,7 @@ class RealScreen(PointsSim):
     def frame(self):
         if self.seen is None or np.abs(self.seen[0] - self.q).max() > 0.01:    # 팔이 멈춰 있으면 다시 그리지 않는다
             self.seen = self.q.copy(), self.look("")[:2]
-        return (0.0, *self.seen[1])
+        return (time.monotonic(), *self.seen[1])            # 진짜 카메라처럼 늘 새 영상이다
 
     def blocked(self, dep):
         self.checked += 1

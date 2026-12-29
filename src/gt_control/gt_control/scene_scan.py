@@ -23,9 +23,10 @@ from rclpy.logging import get_logger
 from scipy.ndimage import label
 from scipy.spatial.transform import Rotation
 
-from gt_control import settings
+from gt_control import grip, settings
 from gt_control.auto_calib import forward, joints_for
 from gt_control.cloud_view import save_ply
+from gt_control.posture import LIMIT
 from gt_control.robot import Stop
 from gt_control.ruler_hover import check_depth, start, wait_depth
 from gt_control.space import AROUND, CABLE, MARGIN, NEAR, Space, TOOL_BALLS, between, body, inside
@@ -34,10 +35,14 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 log = get_logger("scene_scan")
 
 SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤이다
+WAY_STEP = 6.0                # 지나갈 자리를 살필 관절각 간격(도)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
+AGAIN = 3                     # 이동 중 새 화면이 이만큼 잇따라 막혔을 때만 멈춘다(약 0.1초). 한 장만 깊이가 비는 헛경보를 거른다
 HOLE = 0.03                   # 손이 지나갈 자리를 지나는 광선 가운데 이만큼(화면 대비) 깊이가 비면 멈춘다
+EYES = 50.0                   # D435i에서 깊이를 재는 두 눈 사이의 거리(mm)
 BEHIND = -600.0               # 이보다 뒤(-y)에 있는 넓은 면은 걸이판이 아니라 벽이다
+SPARE = 3.0                   # 관절 한계에서 이만큼 안쪽만 쓴다(도). 한계를 넘으면 로봇이 이동을 거절한다
 GOOD = (300.0, 900.0)         # 지도에 쓰는 깊이의 범위(mm). 멀수록 오차가 커진다
 
 # 찍을 자세: 묶음, 카메라 위치(홈포즈에서 옮기는 양 x, y, z mm), 보는 방향(-y로 기울기, +x로 기울기, 도)
@@ -54,12 +59,12 @@ VIEWS = [("bench", (0, 0, 0), (0, 0)), ("bench", (0, 0, 60), (0, 0)),
          ("rack", (0, 100, 130), (75, 12)), ("rack", (0, 100, 130), (80, 0)), ("rack", (0, 60, 180), (80, 0))]
 
 
-def camera_poses(X):
+def camera_poses(X, views=VIEWS):
     """[(묶음, 카메라 4x4)]. X는 TCP에서 본 카메라."""
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     home, out = forward(HOME)[-1] @ off @ X, []
-    for group, shift, (side, front) in VIEWS:
+    for group, shift, (side, front) in views:
         C = np.eye(4)
         C[:3, :3] = Rotation.from_euler("xy", [-side, -front], degrees=True).as_matrix() @ home[:3, :3]
         C[:3, 3] = home[:3, 3] + shift
@@ -72,7 +77,7 @@ def solve(C, X, q):
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     q = joints_for(C @ np.linalg.inv(X) @ np.linalg.inv(off), q)
-    if q is None or (np.abs(q - HOME) > MAX_TURN).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
+    if q is None or (np.abs(q - HOME) > MAX_TURN).any() or (np.abs(q) > LIMIT - SPARE).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
         return None
     return q
 
@@ -80,12 +85,13 @@ def solve(C, X, q):
 class Planner:
     """아직 안 찍은 자세 가운데, 지금 지도에서 안전하게 갈 수 있는 가장 가까운 것을 고른다."""
 
-    def __init__(self, X):
+    def __init__(self, X, views=VIEWS):
         self.todo = []
-        for i, (group, C) in enumerate(camera_poses(X), 1):
+        (_, home), *poses = camera_poses(X, [VIEWS[0], *views])
+        for i, (group, C) in enumerate(poses, 1):
             q = None
             for f in np.linspace(0, 1, 6):                   # 홈포즈에서 조금씩 옮겨 가며 푼다
-                q = solve(mix(camera_poses(X)[0][1], C, f), X, HOME if q is None else q)
+                q = solve(mix(home, C, f), X, HOME if q is None else q)
                 if q is None:
                     break
             if q is None:
@@ -101,6 +107,30 @@ class Planner:
                     self.todo = [v for v in self.todo if v[0] != i]
                     return i, path
         return None
+
+
+def upright(T):
+    """카메라 자세 T에서 찍은 사진을 바로 세우려면 시계 방향으로 90도씩 몇 번 돌리는지. 책상을 내려다볼 때는 0"""
+    x, y = T[2, 0], T[2, 1]                                  # 로봇의 위쪽이 화면에서 오른쪽(x), 아래쪽(y)으로 얼마나 가는지
+    if np.hypot(x, y) < 0.5:
+        return 0
+    return (3 if x > 0 else 1) if abs(x) > abs(y) else (2 if y > 0 else 0)
+
+
+def shadow(dep, u, v, f):
+    """깊이가 빈 픽셀 (u, v)가 앞 물체의 모서리에 가려 한쪽 눈만 본 자리인지. 걸이판 모서리 옆에 늘 생긴다.
+
+    그 폭은 두 눈 사이 거리와 앞뒤 깊이로 정해진다. 가까운 손은 그보다 넓게 비므로 여기에 들지 않는다."""
+    out = np.zeros(len(u), bool)
+    for i, (x, y) in enumerate(zip(u, v)):
+        seen = np.flatnonzero(dep[y])
+        k = np.searchsorted(seen, x)
+        left, right = seen[max(k - 5, 0):k], seen[k:k + 5]
+        if len(left) < 5 or len(right) < 5:
+            continue
+        near, far = sorted((np.median(dep[y, left]), np.median(dep[y, right])))
+        out[i] = near >= NEAR and right[0] - left[-1] - 1 <= 1.4 * f * EYES * (1 / near - 1 / far) + 8
+    return out
 
 
 def mix(A, B, f):
@@ -276,10 +306,15 @@ class Blocked(Stop):
 class Scan(Shoot):
     """연결, 상태 확인, 이동 감시, 화면은 tool_shoot의 것을 쓴다."""
     space = None
+    area = "all"
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
+    route = ()                  # 그 길의 관절각. ahead는 이 순서대로 자세마다 같은 수의 공이다
     watch_path = True         # 가는 길을 손목 카메라로 지켜보다 무언가 들어오면 멈춘다. 깨끗한 작업장에서 도는 흐름은 끈다
     last_depth = None
+    turns = 0                 # 화면을 바로 세우려고 시계 방향으로 90도씩 돌리는 횟수
+    max_tilt = 45             # 시작할 때 그리퍼가 이보다 기울어 있으면 움직이지 않는다(도)
+    seen_at, hits = None, 0   # 마지막으로 살핀 깊이의 시각과, 잇따라 막힌 장수
 
     def watch(self, start, left, limit, note):
         if not len(self.ahead):
@@ -288,6 +323,7 @@ class Scan(Shoot):
         def go():
             self.last_depth = wait_depth(self, time.monotonic)
             start()
+        self.hits = 0             # 앞 이동에서 센 것을 이어 세지 않는다
         try:
             return super().watch(go, left, limit, note)
         finally:
@@ -300,9 +336,15 @@ class Scan(Shoot):
                 raise Stop(self.what)
             if len(self.ahead):
                 self.last_depth = check_depth(t, dep, time.monotonic(), self.last_depth)
-                if dep is not None and self.blocked(dep):
+                depth = getattr(self.ros, "depth", None)
+                at = depth[0] if isinstance(depth, tuple) else t     # t는 컬러만 새로 와도 바뀌어 같은 깊이를 두 번 세게 된다
+                if dep is not None and at != self.seen_at:
+                    self.seen_at, self.hits = at, self.hits + 1 if self.blocked(dep) else 0
+                if self.hits >= AGAIN:
+                    self.hits = 0
                     raise Blocked("손이 지나갈 자리에 무언가 들어온 것 같습니다.")
-        img = self.pen.write(draw(bgr.copy()) if draw else bgr.copy(), [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
+        img = np.rot90(draw(bgr.copy()) if draw else bgr.copy(), -self.turns).copy()     # 보여 줄 때만 돌린다
+        img = self.pen.write(img, [(note + ("    [터미널에서 Ctrl+C = 정지]" if self.web else "    [Esc = 정지]"), 14, 8, (255, 255, 255), 28)])
         img = cv2.resize(img, None, fx=0.75, fy=0.75)
         if self.web:
             self.web.show(img)
@@ -323,6 +365,10 @@ class Scan(Shoot):
 
         카메라에서 28cm보다 가까운 물체는 깊이가 비어서 나온다. 그래서 그 자리를 지나는 광선이 뭉텅이로 비어도 막힌 것으로 본다."""
         q, (c, r) = self.robot.posj(), self.ahead
+        if len(self.route):                                    # 지나온 자리는 뺀다. 바로 앞 자세부터 남은 길만 본다
+            k = max(int(np.abs(self.route - q).max(1).argmin()) - 1, 0)
+            n = k * (len(c) // len(self.route))
+            c, r = c[n:], r[n:]
         T = self.camera(q)
 
         def hit(P):
@@ -333,6 +379,7 @@ class Scan(Shoot):
             return True
         v, u = np.mgrid[2:dep.shape[0]:24, 2:dep.shape[1]:24].reshape(2, -1)
         empty = dep[v, u] == 0
+        empty[empty] = ~shadow(dep, u[empty], v[empty], self.K[0, 0])
         ray = np.stack([(u - self.K[0, 2]) / self.K[0, 0], (v - self.K[1, 2]) / self.K[1, 1], np.ones(len(u))], 1)[empty] @ T[:3, :3].T
         own, cross = np.zeros(len(ray), bool), np.zeros(len(ray), bool)
         for t in np.arange(100.0, NEAR, 30.0):
@@ -344,28 +391,63 @@ class Scan(Shoot):
         """확인한 길을 관절 이동으로 간다. 관절 이동은 계산한 길 그대로 움직인다."""
         if np.abs(self.robot.posj() - path[0]).max() > 0.5:
             raise Stop("계산한 뒤 팔이 움직였습니다. 다시 실행하세요.")
-        here = path[0]
+        here, self.turns = path[0], upright(self.camera(path[-1]))
         for goal in corners_of(path):
             turn = np.abs(goal - here).max()
-            if turn > 0.05 and self.watch_path:
-                swept = [body(q, TOOL_BALLS) for q in between(here, goal, 6.0)]
-                self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
             if turn > 0.05:
+                self.route = between(here, goal, WAY_STEP)       # 길에서 벗어나지 않는지는 늘 본다(reach)
+                if self.watch_path:                               # 손이 지나갈 자리에 무언가 들어오는지는 켰을 때만 본다
+                    swept = [body(q, TOOL_BALLS) for q in self.route]
+                    self.ahead = np.concatenate([s[0] for s in swept]), np.concatenate([s[1] for s in swept])
                 self.reach(goal, note)
             here = goal
-        self.ahead = ()
+        self.ahead = self.route = ()
 
     def reach(self, goal, note):
         """관절 이동 하나. 막혀서 멈췄으면 치운 뒤 이어 간다. 남은 길은 처음 확인한 길의 일부다."""
+        paused = None
+
+        def wait_stop():
+            end = time.monotonic() + 3
+            while (left := end - time.monotonic()) > 0:
+                # busy()와 같은 조회지만 응답도 남은 시간만 기다린다.
+                motion = self.robot.call("motion/check_motion", timeout=left, check=False)
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                if int(motion.status) == 0:
+                    return
+                time.sleep(min(0.05, left))
+            raise Stop("팔이 멈추지 않았습니다.")
+
+        def position():
+            q = self.robot.posj()
+            if paused is not None and not np.abs(q - paused).max() <= 0.5:
+                raise Stop("기다리는 동안 팔이 움직였습니다.")
+            return q
+
         while True:
-            turn = np.abs(goal - self.robot.posj()).max()
+            q = position()                   # 취소 확인과 출발 사이에 응답을 기다리지 않게 먼저 본다
+            if not len(self.route) or not np.abs(self.route - q).max(1).min() <= WAY_STEP:
+                raise Stop("팔이 확인한 길에서 벗어났습니다.")
+            turn = np.abs(goal - q).max()
             try:
                 return self.watch(lambda: self.robot.start_joint(goal, SPEED),
-                                  lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0), turn / SPEED * 2 + 8, note)
+                                  lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0),
+                                  turn / SPEED * 2 + 8, note)
             except Blocked as e:
                 log.info(f"멈춤: {e}")
-                if self.ask("  치운 뒤 Enter = 이어서, q = 끝내기: ", "멈춤. 터미널을 보세요") in ("q", "ㅂ"):
-                    raise
+                wait_stop()
+                paused = self.robot.posj()
+                while True:
+                    if self.ask("  치운 뒤 Enter = 이어서, q = 끝내기: ", "멈춤. 터미널을 보세요") in ("q", "ㅂ"):
+                        raise
+                    wait_stop()
+                    position()
+                    _, dep = self.fresh()
+                    if not self.blocked(dep):
+                        break
+                    log.info("아직 길이 막혀 있습니다.")
 
     def look(self, note):
         """멈춘 자리에서 한 장 찍는다."""
@@ -379,11 +461,25 @@ class Scan(Shoot):
             raise Stop("찍는 동안 팔이 움직였습니다.")
         return bgr, np.asarray(dep).astype(np.uint16), q
 
-    def begin(self):
+    def check_empty(self):
+        """공구를 쥐었으면 움직이지 않는다. 카메라는 쥔 공구와 걸린 후크를 못 봐서, 걸다 멈춘 공구를 끌고 갈 수 있다."""
+        os.environ.setdefault("GT_RULER_CONFIG", settings.config_file())
+        client = grip.connect()
+        try:
+            rg = grip.Rg2(client)
+            rg.check_ready()
+            width = rg.width()
+            if rg.status() & grip.GRIPPED:
+                raise Stop(f"그리퍼가 무언가를 쥐고 있어 움직이지 않습니다(폭 {width:.0f}mm). 후크에 걸려 있으면 손으로 받치고 gripopen으로 연 뒤, "
+                           "직접교시로 빼고 다시 실행하세요.")
+        finally:
+            client.close()
+
+    def begin(self, views=VIEWS):
         """움직이지 않고 첫 장을 찍어 지도를 만든다."""
-        self.load(max_tilt=45, min_tip=100)
+        self.load(max_tilt=self.max_tilt, min_tip=100)
         self.space = Space(self.table, self.q_now)
-        self.planner = Planner(self.X)
+        self.planner = Planner(self.X, views)
         if self.only:
             self.planner.todo = [v for v in self.planner.todo if v[0] in self.only]
         self.shots = [self.look("첫 화면 확인")]
@@ -398,6 +494,7 @@ class Scan(Shoot):
         return back
 
     def check(self):
+        self.check_empty()
         back = self.begin()
         todo = [i for i, _, goal in self.planner.todo if self.space.clear(np.r_[back, between(HOME, goal)[1:]])]
         log.info(f"홈포즈까지 {np.abs(back[-1] - back[0]).max():.0f}도 돌면 됩니다. 계산이 닿는 자세 {len(self.planner.todo)}개, "
@@ -407,20 +504,29 @@ class Scan(Shoot):
         views = []
         for n, (bgr, dep, q) in enumerate(self.shots, 1):
             name = f"{n:02d}"
-            if not os.path.exists(f"{folder}/{name}.png"):
-                cv2.imwrite(f"{folder}/{name}.png", bgr)
-                cv2.imwrite(f"{folder}/{name}_depth.png", dep)
+            for suffix, img in ((".png", bgr), ("_depth.png", dep)):
+                file = f"{folder}/{name}{suffix}"
+                try:
+                    if not os.path.exists(file) and not cv2.imwrite(file, img):
+                        raise Stop(f"사진을 저장하지 못했습니다: {file}")
+                except cv2.error as e:
+                    raise Stop(f"사진을 저장하지 못했습니다: {file}") from e
             views.append(dict(name=name, joints=q.tolist(), camera=self.camera(q).tolist()))
-        with open(f"{folder}/views.json", "w") as f:
+        path = f"{folder}/views.json"
+        with open(path + ".tmp", "w") as f:
             json.dump(dict(K=self.K.tolist(), table=self.table, views=views), f, indent=1)
+        os.replace(path + ".tmp", path)
 
     def run(self):
+        self.check_empty()
         back = self.begin()
         log.info(f"로봇 둘레 {AROUND / 10:.0f}cm 안에 사람, 케이블, 물건이 없는지 보세요. 손끝은 초속 8cm쯤으로 움직입니다.")
         if self.ask("  시작하려면 Enter (끝내기 q): ", "둘레를 확인하세요") in ("q", "ㅂ"):
             return
         self.folder = os.path.join(settings.DATA_DIR, time.strftime("scene_%m%d_%H%M%S"))
         os.makedirs(self.folder)
+        if self.area == "rack":
+            self.shots.clear()                               # 첫 화면은 길을 확인할 때만 쓴다
         if self.before:                                       # 지난 사진은 결과에만 쓴다. 길이 비었는지는 지금 본 것으로만 판단한다
             with open(f"{self.before}/views.json") as f:
                 self.shots += [(cv2.imread(f"{self.before}/{v['name']}.png"), cv2.imread(f"{self.before}/{v['name']}_depth.png", -1),
@@ -451,6 +557,8 @@ class Scan(Shoot):
             self.travel(between(here, HOME), "이동: 홈포즈로")
         else:
             log.warning("홈포즈까지의 길에 여유가 부족해 이 자리에 멈춰 있습니다. 직접교시로 옮겨 주세요.")
+        if not os.path.isfile(f"{self.folder}/views.json"):
+            raise Stop("고른 자세에서 찍은 사진이 없습니다.")
         log.info("다 찍었습니다. 이제 로봇은 움직이지 않습니다.")
         calc(self.folder)
 
@@ -464,17 +572,23 @@ def main():
         sys.exit(__doc__)
     for k in (signal.SIGHUP, signal.SIGTERM):                # SSH가 끊겨 터미널이 닫혀도 정지 명령을 보내고 끝나게
         signal.signal(k, signal.default_int_handler)
-    more = argparse.ArgumentParser()
-    more.add_argument("--only", type=lambda t: tuple(int(v) for v in t.split(",")), default=())
+    more = argparse.ArgumentParser(prog="scene_scan", allow_abbrev=False)
+    pick = more.add_mutually_exclusive_group()
+    pick.add_argument("--only", type=lambda t: tuple(int(v) for v in t.split(",")), default=())
+    pick.add_argument("--area", choices=("desk", "rack", "all"))
     more.add_argument("--with", dest="before", type=os.path.expanduser, default="")
-    more = more.parse_known_args(sys.argv[2:])[0]
+    more.add_argument("--web", action="store_true")
+    more = more.parse_args(sys.argv[2:])
+    if more.area in ("desk", "rack"):
+        group = "bench" if more.area == "desk" else "rack"
+        more.only = tuple(i for i, view in enumerate(VIEWS, 1) if view[0] == group)
     if more.before and not os.path.exists(f"{more.before}/views.json"):
         raise Stop(f"지난 스캔이 없습니다: {more.before}")
     s = Scan(settings.load())
-    s.only, s.before = more.only, more.before
+    s.area, s.only, s.before = more.area or "all", more.only, more.before
     try:
         if "--web" in sys.argv or os.getenv("SSH_CONNECTION"):
-            s.web = Web()
+            s.web = Web(s.ros.node)
         getattr(s, what)()
     finally:
         s.close()

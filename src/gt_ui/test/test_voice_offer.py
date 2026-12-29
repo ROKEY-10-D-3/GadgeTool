@@ -5,11 +5,34 @@ from unittest.mock import Mock
 import pytest
 from gt_ui.server import Desk, ShelfDesk
 from gt_ui.shelf import Shelf
-from gt_ui.voice import Voice
+from gt_task.places import understand
+from gt_ui.voice import TOOLS, Voice
+from gt_voice.command import parse
 from gt_voice.listen_node import ListenNode
-from gt_voice.tool_db import ToolDB
+from gt_voice.tool_db import ToolDB, ToolDBError
 
 BOLT = "볼트 조이려면 뭐 써?"
+
+
+def test_DB_없이_몽키_구별(monkeypatch):
+    monkeypatch.setattr(ToolDB, "tool_aliases", Mock(side_effect=ToolDBError))
+    aliases = Voice(Mock()).names()
+    result = parse("몽키 줘", aliases)
+    assert not result.action and "검은 몽키" in result.ask and "파란 몽키" in result.ask
+    assert parse("파란 몽키 줘", aliases).tool == "monkey_wrench_blue"
+
+
+def test_몽키_버튼_전달과_걸기(monkeypatch):
+    black, blue = "monkey_wrench", "monkey_wrench_blue"
+    old = {"몽키": {black}}
+    new = {"몽키": {black, blue}, "검은몽키": {black}, "파란몽키": {blue}}
+    for db in (old, new):
+        monkeypatch.setattr(ToolDB, "tool_aliases", Mock(return_value=db))
+        aliases = Voice(Mock()).names()
+        for tool in db["몽키"]:
+            label = TOOLS[tool]
+            assert parse(f"{label} 가져다줘", aliases)[:2] == ("deliver", tool)
+            assert understand(f"{label} 걸어 놔", aliases, set()) == ("return", tool, [])
 
 
 @pytest.fixture(params=[False, True], ids=["글", "음성노드"])

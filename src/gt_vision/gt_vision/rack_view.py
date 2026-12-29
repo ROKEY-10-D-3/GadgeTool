@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """걸이 자리마다 공구가 있는지 화면에 보여 준다. 로봇에 연결하지 않고 움직이지도 않는다.
 
-yolo-detection 컨테이너 안에서 실행한다(docs/rack.md).
+yolo-detection 컨테이너 안에서 실행한다(docs/scene_scan.md).
 
   python3 -m gt_vision.rack_view                         카메라로 본다. 자리 등록도 여기서 한다
   python3 -m gt_vision.rack_view --images 폴더           같은 자세에서 찍은 사진(images) 전체로 한 번 판단한다

@@ -2,7 +2,7 @@ import pytest
 
 from gt_voice.command import parse
 
-# db/tools.cypher의 공구 목록과 맞춘다
+# 파란 몽키를 넣기 전 DB
 ALIASES = {
     '망치': {'hammer'}, '해머': {'hammer'}, '장도리': {'hammer'},
     '커터칼': {'cutter'}, '커터': {'cutter'}, '칼': {'cutter'},
@@ -77,7 +77,26 @@ def test_확실하지_않으면_되묻기(text):
 
 
 def test_한_별명이_두_공구를_가리키면_되묻기():
-    assert parse('집게 줘', {'집게': {'pliers', 'clamp'}}).ask
+    result = parse('집게 줘', {'집게': {'pliers', 'clamp'}})
+    assert result.ask and not result.action and not result.tool
+    aliases = {'집게': {'pliers', 'clamp'}, '펜치': {'pliers'}, '클램프': {'clamp'}}
+    result = parse('집게 줘', aliases)
+    assert '펜치' in result.ask and '클램프' in result.ask and not result.action
+
+
+def test_몽키_전달():
+    for name in ('몽키', '검은 몽키'):
+        assert parse(name + ' 가져다줘', ALIASES)[:2] == ('deliver', 'monkey_wrench')
+    assert not parse('파란 몽키 줘', ALIASES).action
+    black, blue = 'monkey_wrench', 'monkey_wrench_blue'
+    aliases = {a: {black, blue} for a in ('몽키', '몽키렌치', '몽키스패너')}
+    aliases.update({'검은몽키': {black}, '파란몽키': {blue}, '파란색몽키': {blue}})
+    for text in ('몽키 줘', '몽키 렌치 줘', '몽키스패너 줘'):
+        result = parse(text, aliases)
+        assert not result.action and not result.tool
+        assert '검은 몽키' in result.ask and '파란 몽키' in result.ask
+    for text, tool in [('검은 몽키 줘', black), ('파란 몽키 줘', blue), ('파란색 몽키 줘', blue)]:
+        assert parse(text, aliases)[:2] == ('deliver', tool)
 
 
 @pytest.mark.parametrize('text, action', [

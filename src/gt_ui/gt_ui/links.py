@@ -135,6 +135,7 @@ class RosLink(Link):
         from rclpy.qos import QoSProfile, ReliabilityPolicy
         from std_msgs.msg import String
         self.node, self.kind, self.sub, self.next, self.lan = node, VoiceCommand, None, 0.0, lan
+        self.program_sub, self.program_until = None, 0.0
         self.tasks = {}
         self.pending, self.reply = deque(), object()       # 발행 전과 같은 표시면 아직 답이 없다
         self.offset, self.first_stamp = None, 0
@@ -233,15 +234,20 @@ class RosLink(Link):
         return any(name.endswith("/" + service) for name, _ in self.node.get_service_names_and_types())
 
     def camera(self):
-        """보는 사람이 있을 때만 원본 영상을 받는다. 원본은 초당 80MB라 늘 받으면 노트북이 느려진다."""
+        """프로그램은 구독자가 있으면 사람이 보고 있다고 판단한다."""
         if self.viewers and self.sub is None:
             from rclpy.qos import qos_profile_sensor_data
             from sensor_msgs.msg import CompressedImage, Image
             kind, name, work = (CompressedImage, LAN_CAMERA, self.small) if self.lan else (Image, CAMERA, self.image)
             self.sub = self.node.create_subscription(kind, name, work, self.newest if self.lan else qos_profile_sensor_data)
+            if not self.lan:
+                self.program_sub = self.node.create_subscription(CompressedImage, "program_view/compressed", self.program, self.newest)
         elif not self.viewers and self.sub is not None:
+            if self.program_sub is not None:
+                self.node.destroy_subscription(self.program_sub)
+                self.program_sub, self.program_until = None, 0.0
             self.node.destroy_subscription(self.sub)
-            self.sub = None
+            self.sub, self.count = None, 0                   # 다시 열 때 지난 화면을 먼저 보내지 않는다
 
     def space(self):
         """3D 화면을 볼 때만 받는다. cloud_share는 받는 쪽이 없으면 계산도 하지 않는다."""
@@ -295,6 +301,12 @@ class RosLink(Link):
         if len(q) == 6 and np.isfinite(q).all():
             self.scans["joints"] = (time.monotonic(), q)
 
+    def program(self, message):
+        now = time.monotonic()
+        self.program_until = now + 1.0
+        self.jpeg = bytes(message.data)
+        self.count, self.seen = self.count + 1, now
+
     def small(self, message):
         when = self.captured(stamp(message), 2.0)
         if when is None:
@@ -306,7 +318,7 @@ class RosLink(Link):
         import cv2
         import numpy as np
         now = time.monotonic()
-        if now < self.next or message.encoding not in ("rgb8", "bgr8"):
+        if now < self.program_until or now < self.next or message.encoding not in ("rgb8", "bgr8"):
             return
         when = self.captured(stamp(message), 2.0)
         if when is None:
