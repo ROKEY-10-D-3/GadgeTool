@@ -19,6 +19,7 @@
 결과는 docs/devlog/files/날짜-시각-balance-이름/ 에 남는다. 영상 창에서 Esc 또는 터미널에서 Ctrl+C = 정지.
 """
 import argparse
+import csv
 import json
 import os
 import re
@@ -183,6 +184,9 @@ def call(point, top, webcam=(None, None), weight_g=None, length=None, lift=LIFT)
     if weight_g and felt < LIGHT * weight_g:
         return Call("grounded", torque_side, True, "; ".join([f"느껴진 무게 {felt:.0f}g가 저울 {weight_g:g}g의 {felt / weight_g:.0%}", *notes]))
 
+    if mean is not None and abs(mean) <= LEVEL:              # 웹캠으로 수평이면 성공으로 본다. 토크 기준은 balance_log.csv를 모아 정한다
+        other = "" if not torque_side else f", 토크는 {'화살표' if torque_side > 0 else '반대'} 쪽이 무겁다고 봄"
+        return Call("balanced", 0, True, "; ".join([f"웹캠 {mean:+.1f}도로 수평, 기우는 힘 {moment:+.3f}Nm{other}", *notes]))
     if torque_side:
         if eye_side and eye_side != torque_side:
             return Call("heavy", torque_side, False, "; ".join([f"토크와 웹캠({mean:+.1f}도)이 가리키는 쪽이 다름", *notes]))
@@ -208,6 +212,7 @@ def slide(profile, first):
 class Balance(Tilt):
     """공구 하나를 옮겨 잡으며 잰다. 한 곳을 재는 순서는 Tilt와 같다."""
     side_eye = None           # 웹캠을 쓰면 webcam_tilt의 Side가 채운다
+    capture_later = True      # 웹캠 화면은 판단까지 적어서 남긴다(Side.save_captures)
     axis = middle = goal = verdict = next = first = None
     now_doing = ""            # 화면에 보여 주는 지금 하는 일
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
@@ -306,6 +311,25 @@ class Balance(Tilt):
         self.now_doing = text
         return super().show(text, marks, draw)
 
+    def write_row(self, p, c, win):
+        """잡을 때마다 한 줄씩 docs/devlog/files/balance_log.csv에 쌓는다. 웹캠으로 수평일 때의 토크 값을 모아 토크만으로 쓸 기준을 정한다."""
+        o, (a, b) = self.options, self.webcam_angles()
+        mean = (a + b) / 2 if a is not None and b is not None else None
+        row = dict(time=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), commit=torque_log.commit(), tool=o.tool, weight_g=o.weight_g,
+                   force=self.force, clear=self.clear, grip_mm=round(p.offset, 1), moment_Nm=round(p.moment, 4), limit_Nm=round(p.limit, 4),
+                   felt_g=round(p.weight / 9.80665e-3, 1), webcam_before=a, webcam_after=b, webcam_mean=mean, webcam=bool(self.side_eye),
+                   state=c.state, side=c.side, sure=c.sure, success=win, why=c.why)
+        file = torque_log.OUT / "balance_log.csv"
+        try:
+            new = not file.exists()
+            with open(file, "a", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=list(row))
+                if new:
+                    w.writeheader()
+                w.writerow({k: "" if v is None else v for k, v in row.items()})
+        except OSError as e:
+            log.warning(f"balance_log.csv에 쓰지 못했습니다: {e}")
+
     def called(self, at):
         c = self.calls.get(at)
         if c is None:
@@ -381,12 +405,16 @@ class Balance(Tilt):
                      f"{'' if c.sure else ' (확인 안 됨)'}. {c.why}")
             if c.state == "grounded" and c.why.startswith("웹캠"):
                 self.grounded.append(at)
+            win = bool(self.side_eye) and c.state == "balanced" and c.sure
+            self.write_row(self.moments[-1], c, win)
+            if hasattr(self, "save_captures"):
+                self.save_captures([f"판단: {self.called(at)}", "성공: 웹캠으로 수평" if win else f"까닭: {c.why}"])
         n = None
         if self.side_eye and self.moments:
             n = climb([(p, self.calls[p.offset]) for p in self.moments], self.fell, self.barred)
             if n is not None and n.goal is None and n.checked == (True, True):
                 self.settled = at
-                log.info(f"{at:+.0f}mm까지 잡아 보고 무게중심을 찾았습니다." if self.calls[at].state != "balanced" else f"{at:+.0f}mm에서 균형이 확인되어 끝냅니다.")
+                log.info(f"{at:+.0f}mm까지 잡아 보고 무게중심을 찾았습니다." if self.calls[at].state != "balanced" else f"성공: {at:+.0f}mm에서 웹캠으로 수평이 확인되어 끝냅니다.")
         if n is None:
             n = decide(self.moments, self.fell, self.barred, self.grounded)
         self.next = n

@@ -22,7 +22,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 from gt_vision.coordinate_transform import BadCalibration, Webcam
-from gt_vision.webcam_tool import tilt, turn_to_side
+from gt_vision.webcam_tool import SHORT, tilt, turn_to_side
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings, torque_log
@@ -44,6 +44,10 @@ HOVER = 3.0                   # 옆모습 쪽으로 돌리기 전에 띄우는 �
 NEAR = 60.0                   # 잡은 곳에서 이보다 먼(픽셀) 것은 다른 공구로 본다
 CLOSE_UP = 180                # 기록으로 남기는 사진의 절반 크기(픽셀). 공개 저장소에 올리므로 사람이 있는 둘레는 자른다
 TILTED, AGREE = 3.0, 8.0      # 기울기가 이보다 작으면(도) 수평으로 보고, 두 번 잰 것이 이보다 다르면 믿지 않는다
+DIFF = 35                     # 빈손 사진과 이만큼(0~255) 넘게 다른 픽셀을 공구로 본다. 임시값
+REACH, DROOP = 180.0, 70.0    # 잡은 곳에서 좌우로, 위아래로 이만큼(mm)까지만 공구를 찾는다. 뒤에서 사람이 움직여도 덜 섞이게
+FINGER = 25.0                 # 잡은 곳 좌우로 이만큼(mm)은 손가락과 손이라 뺀다. 빈손일 때는 손가락을 벌려 모양이 다르다
+MIN_AREA = 150.0              # 이보다 작은(mm2) 차이는 잡음으로 본다
 
 
 def side_turns(q, turn):
@@ -54,6 +58,40 @@ def side_turns(q, turn):
     out = [(a, b) for a in (first, first - 180 if first > 0 else first + 180) for b in (180.0, -180.0)
            if max(abs(q[5] + a), abs(q[5] + a + b)) <= LIMIT[5] + 1e-6]
     return sorted(out, key=lambda t: (np.ptp([0, t[0], sum(t)]), abs(t[0]))), way
+
+
+def held_outline(held, empty, grip, scale):
+    """들고 찍은 웹캠 사진과 같은 자세의 빈손 사진의 차이로 잡은 공구의 윤곽(볼록 껍질, 픽셀)을 찾는다. (윤곽 또는 None, 까닭)
+    grip: 잡은 곳의 픽셀, scale: 잡은 곳 둘레에서 1mm가 몇 픽셀인지. 그리퍼와 배경은 두 사진에 똑같이 찍혀 빠진다.
+    YOLO는 위에서 본 공구로 배워 들린 공구의 옆모습을 찾지 못해(2026-12-29) 이렇게 찾는다."""
+    h, w = held.shape[:2]
+    u, v = (int(round(c)) for c in grip)
+    box = np.zeros((h, w), np.uint8)
+    box[max(0, int(v - DROOP * scale)):max(0, int(v + DROOP * scale)), max(0, int(u - REACH * scale)):max(0, int(u + REACH * scale))] = 1
+    f = int(FINGER * scale)
+    box[:max(0, int(v + 8 * scale)), max(0, u - f):max(0, u + f)] = 0        # 손가락과 손은 잡은 곳 위로 서 있다
+    if not box.any():
+        return None, "잡은 곳이 웹캠 화면 밖"
+    diff = ((cv2.absdiff(held, empty).max(2) > DIFF) & (box > 0)).astype(np.uint8)
+    diff = cv2.morphologyEx(diff, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    diff = cv2.morphologyEx(diff, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    if diff.sum() > 0.5 * box.sum():
+        return None, "빈손 사진과 너무 많이 다름(조명이 바뀌었거나 무엇이 지나갔을 수 있음)"
+    n, label, stat, _ = cv2.connectedComponentsWithStats(diff)
+    parts = [k for k in range(1, n) if stat[k, 4] >= MIN_AREA * scale ** 2]
+    if not parts:
+        return None, "빈손 사진과 다른 곳이 없음"
+    points = np.column_stack(np.nonzero(np.isin(label, parts)))[:, ::-1]
+    if np.ptp(points[:, 0]) < SHORT * scale:
+        return None, "공구가 너무 짧게 보임"
+    return cv2.convexHull(points.astype(np.int32))[:, 0].astype(float), ""
+
+
+def lean(deg):
+    """웹캠으로 본 기울기를 사람이 읽을 글로. +면 화살표 쪽이 올라간 것이다."""
+    if abs(deg) < TILTED:
+        return f"{deg:+.1f}도, 거의 수평"
+    return f"{abs(deg):.1f}도, {'화살표 반대쪽' if deg > 0 else '화살표 쪽'}이 내려감"
 
 
 def see_side(looks):
@@ -122,6 +160,7 @@ class SideEye:
     def __init__(self):
         """팔이 움직이기 전에 웹캠과 YOLO를 켜고 한 번 돌려 둔다."""
         self.cam = self.yolo = None
+        self.drawn, self.lines = None, []                    # 웹캠 화면에 그릴 마지막 윤곽과 글
         try:
             self.webcam = Webcam.load()
             around(self.webcam, 400.0)                       # 맞춘 값이 모자라면 여기서 멈춘다
@@ -137,32 +176,45 @@ class SideEye:
         """옆모습이 보이려면 위에서 보아 반시계로 돌릴 각"""
         return turn_to_side(heading, x, y, self.webcam)
 
-    def look(self, x, y, z, heading):
-        """(기운 각 또는 None, 사진 또는 None, 까닭). (x, y, z)를 잡아 heading을 향한 공구. +면 heading 쪽 끝이 올라간 것이다.
-        공구를 들고 있을 때 부르므로, 웹캠이 말썽이어도 멈추지 않고 못 쟀다고만 한다."""
+    def grab(self, x, y, z, heading):
+        """지금 웹캠 사진(SHOTS장의 픽셀마다 중앙값)과 그때 잡은 곳 (x, y, z)과 공구의 방향 heading"""
+        self.cam.fresh()
+        img = np.median(np.stack([self.cam.read() for _ in range(SHOTS)]), axis=0).astype(np.uint8)
+        return dict(img=img, at=(x, y, z, heading))
+
+    def measure(self, held, empty):
+        """들고 찍은 것(grab)과 같은 자세의 빈손 사진으로 기울기를 잰다. 빈손 사진이 없거나 못 찾으면 YOLO로도 찾아본다.
+        dict(deg: 기운 각 또는 None(+면 heading 쪽 끝이 올라감), why: 못 잰 까닭, how: 찾은 방법, full: 그린 전체 사진,
+        crop: 기록용으로 잡은 곳 둘레만 자른 사진, outline: 윤곽). 웹캠이 말썽이어도 멈추지 않고 못 쟀다고만 한다."""
+        x, y, z, heading = held["at"]
+        img, out = held["img"], dict(deg=None, why="", how="", full=None, crop=None, outline=None)
         try:
-            grip = self.webcam.to_pixel([[x, y]], z)[0]
-            box, found, picture = around(self.webcam, x), [], None
-            self.cam.fresh()
-            for _ in range(SHOTS):
-                img = self.cam.read()
+            a = np.radians(heading)
+            grip, end = self.webcam.to_pixel([[x, y], [x + 50 * np.cos(a), y + 50 * np.sin(a)]], z)
+            scale = float(np.linalg.norm(end - grip)) / 50
+            outline, why = held_outline(img, empty["img"], grip, scale) if empty is not None else (None, "빈손 사진이 없음")
+            how = "빈손 사진과 비교"
+            if outline is None and self.yolo:
                 tools = [(abs(min(0.0, cv2.pointPolygonTest(t["outline"].astype(np.float32), tuple(map(float, grip)), True))), i, t)
-                         for i, t in enumerate(self.yolo.find(img, box, wait=3.0))]
+                         for i, t in enumerate(self.yolo.find(img, around(self.webcam, x), wait=5.0))]
                 far, _, tool = min(tools, default=(np.inf, 0, None))
-                got = tilt(tool["outline"], self.webcam, x, y, heading) if far < NEAR else None
-                if got:
-                    found.append(got.degrees)
-                    cv2.polylines(img, [tool["outline"].astype(np.int32)], True, (0, 210, 0), 1)
-                if got or picture is None:
-                    picture = img
+                if far < NEAR:
+                    outline, how = tool["outline"], "YOLO"
+            got = tilt(outline, self.webcam, x, y, heading) if outline is not None else None
+            shown = img.copy()
+            if outline is not None:
+                cv2.polylines(shown, [outline.astype(np.int32)], True, (0, 220, 0), 2)
+            cv2.circle(shown, tuple(int(c) for c in grip), 7, (0, 140, 255), -1)
             u, v = (int(np.clip(c, CLOSE_UP, n - CLOSE_UP)) for c, n in zip(grip, self.webcam.size))
-            picture = picture[v - CLOSE_UP:v + CLOSE_UP, u - CLOSE_UP:u + CLOSE_UP]
-            if len(found) < ENOUGH:
-                return None, picture, f"웹캠에서 공구를 {SHOTS}장 가운데 {len(found)}장에서만 찾음"
-            return float(np.median(found)), picture, ""
+            out.update(full=shown, crop=shown[v - CLOSE_UP:v + CLOSE_UP, u - CLOSE_UP:u + CLOSE_UP], outline=outline, how=how)
+            if got is None:
+                out["why"] = why if outline is None else "기울기를 잴 수 없는 모양(옆모습이 아니거나 너무 짧음)"
+            else:
+                out["deg"] = float(got.degrees)
         except (Stop, BadCalibration, cv2.error) as e:
             log.warning(f"웹캠으로 재지 못했습니다: {e}")
-            return None, None, str(e)
+            out["why"] = str(e)
+        return out
 
     def close(self):
         for part in (self.yolo, self.cam):
@@ -200,13 +252,20 @@ class Side:
         side = cam.latest() if getattr(self, "live", False) and hasattr(cam, "latest") else None
         if side is None:
             return img
+        eye = self.side_eye
+        if getattr(eye, "drawn", None) is not None:
+            cv2.polylines(side, [eye.drawn], True, (0, 220, 0), 3)
         h = img.shape[0]
         side = cv2.resize(side, (round(side.shape[1] * h / side.shape[0]), h))
-        cv2.putText(side, "webcam", (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+        side = self.pen.write(side, [("웹캠", 14, h - 44, (255, 255, 255), 28),
+                                     *((text, 14, 14 + 36 * k, (0, 230, 255), 28) for k, text in enumerate(getattr(eye, "lines", [])))])
         return np.hstack([img, side])
 
     def once(self):
         self.looks, self.pictures, self.rows, self.saved, self.floor_turned = {}, {}, {}, None, 0.0
+        self.frames, self.backs, self.captures, self.how = {}, {}, {}, {}
+        if self.side_eye and hasattr(self.side_eye, "lines"):
+            self.side_eye.lines, self.side_eye.drawn = [], None          # 지난번에 잡았을 때의 글과 윤곽은 지운다
         when, why = datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ""
         try:
             ok, why = super().once()
@@ -216,7 +275,7 @@ class Side:
             why = str(e) or type(e).__name__
             raise
         finally:
-            if self.saved is None and (self.pictures or self.rows):
+            if self.saved is None and (self.pictures or self.rows or self.frames):
                 try:
                     self.keep(when, why)
                 except Exception as e:                       # 기록을 못 해도 멈춘 까닭을 가리지 않는다
@@ -272,6 +331,8 @@ class Side:
             rows[key + turned] = self.measure(f"재는 중: {PHASES[key]}{', 돌림' if turned else ''}")
             if key == "held":
                 self.see(turned)
+            elif turned in self.frames:                      # 들고 찍은 것과 같은 자세의 빈손 사진
+                self.backs[turned] = self.side_eye.grab(*self.frames[turned]["at"])
         self.spin(here, "이동: 손목 되돌리기")
 
     def webcam_angles(self):
@@ -279,17 +340,72 @@ class Side:
         return tuple(getattr(self, "looks", {}).get(k, (None, ""))[0] for k in ("held", "held" + TURNED))
 
     def see(self, turned):
+        """들고 있는 공구를 웹캠으로 찍어 둔다. 기울기는 놓은 뒤 같은 자세의 빈손 사진과 견줘 잰다(webcam_now)."""
         self.check_held()
         x, y, z = self.robot.posx()[:3]
         heading = self.found.grasp.handle_deg + self.yawed + (180 if turned else 0)
-        deg, self.pictures["webcam" + turned], why = self.side_eye.look(x, y, z - TIP, heading)
-        self.looks["held" + turned] = deg, why
+        eye = self.side_eye
+        self.frames[turned] = eye.grab(x, y, z - TIP, heading)
+        name = "180도 돌린 뒤: " if turned else "돌리기 전: "
+        eye.lines = [*(eye.lines[:1] if turned else []), name + "찍음. 놓은 뒤 빈손 사진과 견줘 잽니다"]
+        eye.drawn = None
         self.check_held()
-        log.info("웹캠으로 본 기울기: " + (f"{deg:+.1f}도 (화살표 쪽이 올라가면 +)" if deg is not None else f"못 잼, {why}"))
+        log.info(f"웹캠 사진을 찍었습니다({name[:-2]}). 놓은 뒤 같은 자세의 빈손 사진과 견줘 기울기를 잽니다.")
+
+    def webcam_now(self):
+        """찍어 둔 사진으로 기울기를 잰다. 빈손 사진이 없으면(도중에 놓쳤으면) YOLO로만 찾아본다."""
+        eye, lines = self.side_eye, []
+        for turned in ("", TURNED):
+            if turned not in self.frames or "held" + turned in self.looks:
+                continue
+            got = eye.measure(self.frames[turned], self.backs.get(turned))
+            deg, why = got["deg"], got["why"]
+            self.looks["held" + turned] = deg, why
+            self.how[turned] = got["how"]
+            self.pictures["webcam" + turned] = got["crop"]
+            self.captures[turned] = got["full"]
+            if got["outline"] is not None:
+                eye.drawn = got["outline"].astype(np.int32)
+            name = "180도 돌린 뒤: " if turned else "돌리기 전: "
+            lines.append(name + (lean(deg) + f" ({got['how']})" if deg is not None else f"못 잼 ({why})"))
+            log.info(f"웹캠으로 본 기울기({name[:-2]}): " + (f"{deg:+.1f}도 (화살표 쪽이 올라가면 +, {got['how']})" if deg is not None else f"못 잼, {why}"))
+        if lines:
+            heavy, mean, note = see_side(self.looks)
+            eye.lines = [*lines, "둘의 평균: " + (lean(mean) if mean is not None else "모름") + (f" ({note})" if note else "")]
+
+    def save_captures(self, extra=()):
+        """잴 때의 웹캠 화면 전체를, 잰 값과 판단을 적어 ~/gadgetool_data/webcam_captures/에 남긴다.
+        사람이 찍힐 수 있어 저장소(docs/devlog/files)에는 넣지 않는다. 저장소에는 잡은 곳 둘레만 자른 사진이 들어간다."""
+        if not self.captures:
+            return
+        try:
+            folder = os.path.join(settings.DATA_DIR, "webcam_captures")
+            os.makedirs(folder, exist_ok=True)
+            v, o = getattr(self, "verdict", None), self.options
+            heavy, mean, note = see_side(self.looks)
+            common = [f"{o.tool or '공구'}  {datetime.now():%Y-%m-%d %H:%M:%S}",
+                      f"잡은 곳: 가운데에서 화살표 쪽으로 {self.offset():+.0f}mm, 쥐는 힘 {self.force:g}N",
+                      f"기우는 힘 {v.moment:+.3f}Nm (오차 {v.limit:.3f}), 느껴진 무게 {v.weight / 9.80665e-3:.0f}g" if v else "토크: 판단 못 함",
+                      "웹캠 평균: " + (lean(mean) if mean is not None else "모름") + (f" ({note})" if note else ""), *extra]
+            stamp = datetime.now().strftime("%m%d_%H%M%S")
+            for turned, img in self.captures.items():
+                if img is None:
+                    continue
+                deg, why = self.looks.get("held" + turned, (None, ""))
+                head = ("180도 돌린 뒤: " if turned else "돌리기 전: ") + (lean(deg) + f" ({self.how.get(turned, '')})" if deg is not None else f"못 잼 ({why})")
+                shown = self.pen.write(img.copy(), [(t, 14, 10 + 34 * k, (0, 230, 255), 28) for k, t in enumerate([head, *common])])
+                file = os.path.join(folder, f"{stamp}_{o.tool or 'tool'}_{self.offset():+.0f}mm_{'turned' if turned else 'before'}.jpg")
+                cv2.imwrite(file, shown, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                log.info(f"웹캠 화면 저장: {file}")
+        except Exception as e:                               # 사진을 못 남겨도 재기는 계속한다
+            log.warning(f"웹캠 화면을 저장하지 못했습니다: {e}")
 
     def conclude(self, when, rows, width):
+        self.webcam_now()
         answer = super().conclude(when, rows, width)
         self.record()
+        if not getattr(self, "capture_later", False):        # tool_balance는 판단까지 적어 따로 남긴다
+            self.save_captures()
         return answer
 
     def record(self):
@@ -322,6 +438,8 @@ class Side:
 
     def keep(self, when, why):
         """끝까지 못 했을 때, 그때까지의 웹캠 사진과 잰 토크를 따로 남긴다. 토크로 무거운 쪽을 판단하지는 않는다."""
+        self.webcam_now()
+        self.save_captures([f"끝까지 못 함: {why}"])
         g, o = self.found.grasp, self.options
         meta = dict(name=f"tilt-{o.tool or 'tool'}-failed", time=when, commit=torque_log.commit(), tool=o.tool, weight_g=o.weight_g,
                     note=o.note, force=self.force, clear=self.clear, axis_deg=g.handle_deg, head=g.head, grip_offset=self.offset(),

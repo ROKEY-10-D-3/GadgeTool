@@ -1,6 +1,7 @@
 """가상 작업장에서 공구를 들고 옆모습을 웹캠에 보인다. 진짜 로봇, 그리퍼, 카메라는 쓰지 않는다."""
 import json
 
+import cv2
 import numpy as np
 import pytest
 from test_scene_scan import BENCH, TABLE, box
@@ -25,7 +26,7 @@ class SideSlips(Slips, SideSim):
 
     def start_joint(self, goal, vel):
         super().start_joint(goal, vel)
-        if self.held is not None and self.when == "되돌리기" and len(self.looks) == 2:
+        if self.held is not None and self.when == "되돌리기" and len(self.frames) == 2:
             self.lose()
         if self.held is not None and self.when == "돌리기":
             self.lose()
@@ -44,14 +45,21 @@ class FakeSide:
     def turn(self, heading, x, y):
         return float((90 - heading + 90) % 180 - 90)         # 웹캠은 로봇을 마주 보므로 Y축 방향이 옆모습이다
 
-    def look(self, x, y, z, heading):
+    def grab(self, x, y, z, heading):
+        """찍는 순간의 실제 방향을 기억해 둔다. 빈손일 때도 불린다."""
         true = self.sim.deg + tt.forward(self.sim.q)[-1][:2, 0] @ [0, 0]
         a, b = (tt.forward(q)[-1][:2, 0] for q in (np.r_[self.sim.q[:5], self.sim.taken], self.sim.q))
         true += np.degrees(np.arctan2(a[0] * b[1] - a[1] * b[0], a @ b))
-        self.seen.append(((true + 180) % 360 - 180, (heading - true + 180) % 360 - 180))
+        if self.sim.held is not None:
+            self.seen.append(((true + 180) % 360 - 180, (heading - true + 180) % 360 - 180))
+        return dict(true=true, at=(x, y, z, heading))
+
+    def measure(self, held, empty):
+        picture = np.zeros((9, 9, 3), np.uint8)
         if self.lost:
-            return None, None, "못 찾음"
-        return self.up + self.bias * np.sign(np.sin(np.radians(true))), np.zeros((9, 9, 3), np.uint8), ""
+            return dict(deg=None, why="못 찾음", how="", full=picture, crop=picture, outline=None)
+        deg = self.up + self.bias * np.sign(np.sin(np.radians(held["true"])))
+        return dict(deg=deg, why="", how="가짜", full=picture, crop=picture, outline=None)
 
 
 @pytest.mark.parametrize("deg", [0, 45, 90, 135, 180, 200, 270, 330])
@@ -94,13 +102,14 @@ def test_옆모습으로_돌_때도_관절_범위_안(j6, turn):
     assert plans and all(abs(j6 + a) <= wt.LIMIT[5] + 1e-6 and abs(j6 + a + b) <= wt.LIMIT[5] + 1e-6 and abs(b) == 180 for a, b in plans)
 
 
-@pytest.mark.parametrize("when, log", [("재기", [60, 90]), ("돌리기", [60, 90])])
-def test_웹캠을_쓸_때도_놓치면_올라감(tmp_path, when, log):
+@pytest.mark.parametrize("when", ["재기", "돌리기"])
+def test_웹캠을_쓸_때도_놓치면_올라감(tmp_path, when):
     f = SideSlips(30, 0.04)
     f.when, f.stuck = when, False
     f.side_eye = FakeSide(f, 0.0)
     f.run(1)
-    assert np.abs(np.subtract(f.log, [-150, *log])).max() <= 1 and not list(tmp_path.glob("*-tilt-*"))       # 아직 잰 것이 없다
+    assert f.log[:2] == [-150, 3] and abs(sum(f.log[1:]) - tp.ABOVE) <= 1      # 3mm 띄운 뒤, 놓치면 잡은 높이에서 150mm 위로 올라간다
+    assert not list(tmp_path.glob("*-tilt-*"))                                # 아직 잰 것이 없다
 
 
 @pytest.mark.parametrize("when, looks, rows", [("다시 재기", 1, 1), ("되돌리기", 2, 2)])
@@ -123,10 +132,10 @@ def test_웹캠을_본_뒤_멈춰도_기록하고_멈춘_까닭은_그대로_알
     f.side_eye = FakeSide(f, -10.0)
     spin = f.spin
 
-    def stop(goal, text):
-        if len(f.looks) == 2:
+    def stop(goal, text, speed=tt.SPIN):
+        if len(f.frames) == 2:
             raise Stop("로봇이 멈췄습니다")
-        spin(goal, text)
+        spin(goal, text, speed)
     f.spin = stop
     if broken:
         monkeypatch.setattr(wt.torque_log, "OUT", tmp_path / "없는폴더")
@@ -146,6 +155,7 @@ def test_웹캠을_쓸_때는_더_도는_자리도_비어_있어야_함(tmp_path
 def test_두_곳을_잡을_때도_점마다_웹캠_기록이_남음(tmp_path):
     f = SidePointsSim(0, 0.02)                               # 앞뒤로 놓는다. 비스듬하거나 가로면 끝을 잡고 돌 자리가 화면을 벗어나 거절할 수 있다
     f.side_eye = FakeSide(f, -5.0)
+    f.side_eye.turn = lambda *a: 0.0                         # 가상 작업장은 놓은 공구를 돌려 두지 못해, 돌리지 않아도 되는 것으로 한다
     f.run()
     meta, _ = summary(tmp_path)
     assert len(meta["points"]) == 2 and abs(meta["center_mm"] - (20 - middle(f))) < 8 and len(list(tmp_path.glob("*-tilt-hammer/webcam_turned.png"))) == 2
@@ -222,3 +232,22 @@ def test_웹캠을_뒤에서_읽어도_재기에는_새_영상을_줌(monkeypatc
     finally:
         cam.close()
     assert not cam.thread.is_alive()
+
+
+def test_빈손_사진과의_차이로_들린_공구의_윤곽을_찾음():
+    """그리퍼(세로 막대)는 두 사진에 다 있어 빠지고, 기운 공구(가로 막대)만 남는다. 빈손일 때 손가락이 벌어진 것도 뺀다."""
+    empty = np.full((720, 1280, 3), 200, np.uint8)
+    cv2.rectangle(empty, (620, 0), (660, 400), (60, 60, 60), -1)         # 그리퍼
+    cv2.rectangle(empty, (600, 380), (680, 410), (60, 60, 60), -1)       # 벌린 손가락
+    held = empty.copy()
+    cv2.rectangle(held, (620, 380), (660, 405), (200, 200, 200), -1)     # 오므린 손가락은 모양이 다르다
+    a = np.radians(8)
+    line = np.array([[640 - 300 * np.cos(a), 400 + 300 * np.sin(a)], [640 + 300 * np.cos(a), 400 - 300 * np.sin(a)]])
+    cv2.line(held, tuple(map(int, line[0])), tuple(map(int, line[1])), (40, 90, 160), 22)
+    outline, why = wt.held_outline(held, empty, (640, 400), 2.0)
+    assert why == "" and np.ptp(outline[:, 0]) > 500
+    vx, vy = cv2.fitLine(outline.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01)[:2, 0]
+    assert abs(np.degrees(np.arctan2(-vy, vx)) % 180 - 8) < 3
+    assert wt.held_outline(empty, empty, (640, 400), 2.0)[0] is None
+    bright = np.clip(held.astype(int) + 90, 0, 255).astype(np.uint8)    # 조명이 크게 바뀌면 믿지 않는다
+    assert "너무 많이" in wt.held_outline(bright, empty, (640, 400), 2.0)[1]
