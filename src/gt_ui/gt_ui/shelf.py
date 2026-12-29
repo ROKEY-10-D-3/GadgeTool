@@ -4,7 +4,7 @@ import threading
 import time
 
 from gt_task import hook_update, rack_words
-from gt_task.places import SCENE, Board, PlaceError, named, revision, understand
+from gt_task.places import NAMES, SCENE, Board, PlaceError, named, revision, understand
 from gt_task.rack_words import told
 from gt_voice.command import parse
 
@@ -184,10 +184,14 @@ class Shelf:
         whole = re.sub(r"[\W_]", "", text)
         if asked and time.monotonic() < asked[0] and whole in YES | NO:
             _, kind, what = asked
-            if whole in NO or kind != "return" and whole not in PLAIN:
+            if whole in NO or kind not in ("return", "place") and whole not in PLAIN:
                 self.desk.turn(how, text, "ask", "그대로 둘게요.")
             elif kind == "return":
                 self.hang(how, text, what, stops)
+            elif kind == "place":
+                self.place(how, text, stops, *what)
+            elif kind == "base":
+                self.base(how, text, stops, what)
             elif kind == "deliver":
                 self.deliver(how, text, stops, *what)
             else:
@@ -310,6 +314,50 @@ class Shelf:
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), "return", tool)
 
+    def place(self, how, text, stops, tool, ids):
+        """자리 없는 공구에 물어본 빈 후크를 자리로 정하고 건다. 그 사이 바뀌었으면 정하지 않는다."""
+        try:
+            state = self.places.state()
+            steps = rack_words.tidy(state, self.places.board, state["homes"])
+            if not any(s["tool"] == tool and s["to"] == ids and s.get("new") and not s["why"] for s in steps):
+                raise PlaceError("걸이판이 바뀌었어요. 다시 말해 주세요.")
+            if self.stopped(how, text, stops):
+                return
+            self.home(tool, ids)
+        except PlaceError as why:
+            self.desk.turn(how, text, "error", str(why), "return", tool)
+            return
+        self.hang(how, text, tool, stops)
+
+    def base(self, how, text, stops, asked):
+        """물어본 그대로일 때만 지금 걸린 곳을 기준 배치로 쓴다."""
+        try:
+            if rack_words.baseline(self.places.state(), self.places.board) != asked:
+                raise PlaceError("걸이판이 바뀌었어요. 다시 말해 주세요.")
+            if self.stopped(how, text, stops):
+                return
+            self.change(self.places.set_homes, *asked)
+            self.desk.say("info", f"기준 배치: {asked[0]}, 자리 지움: {asked[1]}")
+            self.desk.turn(how, text, "command", "지금 배치를 기준으로 정했어요. \"정리해 줘\"라고 하면 여기에 맞춰요.", "look", "", [])
+        except PlaceError as why:
+            self.desk.turn(how, text, "error", str(why))
+
+    def ask_base(self, how, text, stops, answer):
+        """저장한 뒤 정리 기준으로도 삼을지 묻는다."""
+        try:
+            plan = rack_words.baseline(self.now, self.places.board)
+        except PlaceError as why:
+            self.desk.turn(how, text, "command", f"{answer} {why}", "look", "", [])
+            return
+        if not any(plan):
+            self.desk.turn(how, text, "command", answer + " 기준 배치와 같아요.", "look", "", [])
+            return
+        if self.stopped(how, text, stops):
+            return
+        lose = f" {', '.join(NAMES[t] for t in plan[1])} 자리는 지워져요." if plan[1] else ""
+        self.desk.turn(how, text, "ask", f"{answer} 이 배치를 정리할 때의 기준으로 삼을까요?{lose}", "look", "", [])
+        self.ask(stops, "base", plan)
+
     def whole(self, how, text, stops, kind, what):
         """걸이판 전체를 보거나 저장하거나 정리해 달라는 말. 마지막 값은 화면에서 짚어 줄 후크들이다."""
         state, turn = self.now, self.desk.turn
@@ -326,7 +374,11 @@ class Shelf:
             if kind == "save":
                 self.change(self.places.save, "사람")
                 answer = note or (rack_words.everything(self.now) if self.now["ok"] else self.now["note"])
-                turn(how, text, "command", "지금 상태를 저장했어요. " + answer, "look", "", [])
+                answer = "지금 상태를 저장했어요. " + answer
+                if note or not self.now["ok"]:
+                    turn(how, text, "command", answer, "look", "", [])
+                else:
+                    self.ask_base(how, text, stops, answer)
             elif kind == "look":
                 turn(how, text, "command", rack_words.look(state, what), "look", "", [h["id"] for h in state["hooks"] if h["no"] in what])
             elif kind == "list":
@@ -347,11 +399,13 @@ class Shelf:
                     for i, h in saved["hooks"].items():
                         for tool in h["tools"]:
                             target.setdefault(tool, []).append(i)
-                answer, tool = rack_words.tidy_words(state, rack_words.tidy(state, self.places.board, target))
+                steps = rack_words.tidy(state, self.places.board, target)
+                answer, tool = rack_words.tidy_words(state, steps)
+                step = next((s for s in steps if s["tool"] == tool), {"to": []})
                 if self.stopped(how, text, stops):
                     return
-                turn(how, text, "ask" if tool else "command", answer, "look", tool, target.get(tool, []))
+                turn(how, text, "ask" if tool else "command", answer, "look", tool, step["to"])
                 if tool:
-                    self.ask(stops, "return", tool)
+                    self.ask(stops, "place", (tool, step["to"])) if step.get("new") else self.ask(stops, "return", tool)
         except PlaceError as why:
             turn(how, text, "error", str(why))

@@ -132,6 +132,14 @@ def test_공구에_없는_치수는_지우고_손으로_넣은_값은_남김(pla
         assert row == {"name": "hammer", "ko": "망치", "memo": "메모", **BOARD.sizes["hammer"]}
 
 
+def test_기준_배치를_한_번에_바꿈(places):
+    places.set_home("wrench", [LEFT])
+    places.set_home("saw", [STRAIGHT])
+    places.set_homes({"hammer": [LEFT, RIGHT]}, ["wrench"])
+    homes = places.state()["homes"]
+    assert set(homes["hammer"]) == {LEFT, RIGHT} and not homes.get("wrench") and homes["saw"] == [STRAIGHT]
+
+
 def test_자리를_정하고_걸_준비를_확인함(places):
     with pytest.raises(p.PlaceError, match="아직 없어요"):
         places.ready("hammer")

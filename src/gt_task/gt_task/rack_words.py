@@ -11,12 +11,12 @@ _SMALL = f"지금|현재|이제|한번|다시|좀|저기|거기|{_RACK}|에는|�
 _SEE = "(?:봐봐|봐|보여|확인해봐|확인해|확인|알려|말해|살펴봐)(?:줘|줘봐|줄래|주세요)?요?"
 _HANGING = "(?:걸려|걸린|달려)?(?:있는지|있나|있는거|거|있는공구|공구)|걸렸는지|비었는지|비어있는지"
 _LOOK = re.compile(f"(?:{_SMALL}|뭐|무엇|무슨|어떤|공구|상태|상황|{_HANGING})*(?:{_SEE}|(?:뭐야|뭐있어|(?:걸려|비어|달려)있어|걸렸어|비었어|어때)요?)")
-_KEEP = re.compile(f"(?:{_SMALL}|상태|상황|모습|이대로|대로)*(?:저장|기억|기록){_PLEASE}")
+_KEEP = re.compile(f"(?:{_SMALL}|상태|상황|모습|이대로|대로|배치|기준|으로|로)*(?:저장|기억|기록){_PLEASE}")
 _SAVED = "저장(?:한|해둔|해놓은|된)?(?:거|것|상태|때)?|아까|그때"
 _DIFF = re.compile(f"(?:{_SMALL}|{_SAVED}|하고|이랑|랑|과|와|상태|뭐)*(?:비교{_PLEASE}|(?:달라진|바뀐|다른)(?:거|것|데|점)(?:이|가)?(?:있어요?|뭐야|{_SEE})?"
                    f"|(?:달라졌|바뀌었|바꼈)(?:어요?|나요?|는지{_SEE}))")
 _DONE = "(?:(?:작업|일)[이은]?다?)?끝났(?:어요?|으니까?)"
-_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
+_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
 _WHERE = re.compile("(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
 
 
@@ -95,7 +95,7 @@ def understand(text, aliases, known):
             return "ask", f"{missing[0]}번 후크는 없어요. 있는 번호는 {', '.join(map(str, sorted(known)))}번이에요."
         return "look", nos
     rack, saved = re.search(_RACK, whole), re.search("저장|아까|그때", whole)
-    if _KEEP.fullmatch(whole) and (rack or re.search("상태|이대로", whole)):
+    if _KEEP.fullmatch(whole) and (rack or re.search("상태|이대로|배치|기준", whole)):
         return "save", []
     if _DIFF.fullmatch(whole) and (rack or saved):
         return "diff", []
@@ -245,8 +245,32 @@ def changes(saved, state):
     return out + ([f"{told(new)}에 모르는 물건이 있어요."] if new else [])
 
 
+def baseline(state, board):
+    """지금 걸린 곳을 기준 배치로 삼을 때 (새로 정할 {공구: 후크들}, 자리를 내줄 공구들). 후크 하나에 공구 하나만 둔다."""
+    now = hanging(state)
+    if not now:
+        raise PlaceError("걸려 있다고 아는 공구가 없어 기준 배치로 삼을 수 없어요.")
+    for h in state["hooks"]:
+        if len(h["tools"]) > 1:
+            raise PlaceError(f"{h['no']}번에 공구가 겹쳐 있어 기준 배치로 삼을 수 없어요. 후크 하나에 공구 하나만 걸어 주세요.")
+    for tool, ids in now.items():
+        ok, _, _, why = board.fit(tool, ids)
+        if ok is False:
+            raise PlaceError(f"{named(tool, '은는')} 지금 걸린 곳을 자리로 정할 수 없어요. {why}.")
+    used = {i for ids in now.values() for i in ids}
+    homes = {t: ids for t, ids in now.items() if set(state["homes"].get(t, [])) != set(ids)}
+    return homes, sorted(t for t, ids in state["homes"].items() if t not in now and used & set(ids))
+
+
+def spare(state, board, tool, taken):
+    """자리 없는 공구를 걸 빈 후크들. 비었다고 확인했고 다른 공구 자리가 아닌 곳만 고른다. 없으면 빈 목록"""
+    free = {h["id"] for h in state["hooks"] if h["state"] == EMPTY and not h["tools"]} - taken
+    return next((ids for ids, _, way in board.choices(tool) if free >= set(ids) and board.sizes[way]["way"] in ("head", "hole")), [])
+
+
 def tidy(state, board, target):
-    """제자리에 없는 공구들 [{"tool", "to": 후크들, "why": 로봇이 못 거는 까닭}]. target은 {공구: 후크들}. 로봇이 할 수 있는 것부터"""
+    """제자리에 없는 공구들 [{"tool", "to": 후크들, "why": 로봇이 못 거는 까닭, "new": 새로 고른 자리인지}]. target은 {공구: 후크들}.
+    위치만 보고 앞뒤 순서는 보지 않는다. 로봇이 할 수 있는 것부터"""
     by, now, out = {h["id"]: h for h in state["hooks"]}, hanging(state), []
     for tool, ids in target.items():
         if set(now.get(tool, [])) == set(ids):
@@ -268,9 +292,22 @@ def tidy(state, board, target):
             if not ok or board.sizes[way]["way"] not in ("head", "hole"):
                 why = "아직 로봇이 걸 줄 몰라요"
         out.append({"tool": tool, "to": ids, "why": why})
+    taken = {i for ids in [*state["homes"].values(), *target.values()] for i in ids}
     for t in [*now, *(r["tool"] for r in state["lying"])]:
-        if t not in target:
-            out.append({"tool": t, "to": [], "why": "정해 둔 자리가 없어요"})
+        if t in target:
+            continue
+        ids = []
+        if t in now:
+            why = "정해 둔 자리가 없어요"
+        elif state["homes"].get(t):
+            why = "저장한 상태에는 없던 공구예요"
+        elif board.fit(t, [])[0] is None:
+            why = "치수를 몰라 걸 수 없어요"
+        else:
+            ids = spare(state, board, t, taken)
+            taken |= set(ids)
+            why = "" if ids else "걸 수 있는 빈 후크가 없어요"
+        out.append({"tool": t, "to": ids, "why": why, "new": True})
     return sorted(out, key=lambda s: bool(s["why"]))
 
 
@@ -287,5 +324,7 @@ def tidy_words(state, steps):
         return hard, ""
     first = easy[0]
     more = f" 다음은 {', '.join(NAMES[s['tool']] for s in easy[1:])}예요." if easy[1:] else ""
-    ask = f"{named(first['tool'], '을를')} {told(no[i] for i in first['to'])}에 걸까요? 책상 위에 있으면 \"응\"이라고 말해 주세요."
+    where = told(no[i] for i in first["to"])
+    where = f"빈 {where}을 자리로 정하고 거기" if first.get("new") else where
+    ask = f"{named(first['tool'], '을를')} {where}에 걸까요? 책상 위에 있으면 \"응\"이라고 말해 주세요."
     return " ".join(filter(None, (ask + more, hard))), first["tool"]

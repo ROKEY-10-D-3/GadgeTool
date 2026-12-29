@@ -312,6 +312,13 @@ class Places:
                         {"tool": tool, "ids": ids, "at": time.time()}))
         return why
 
+    def set_homes(self, homes, dropped=()):
+        """기준 배치를 한 번에 바꾼다. homes는 {공구: 후크들}, dropped는 자리를 지울 공구들. 나머지 공구의 자리는 둔다."""
+        rows = [{"tool": t, "ids": ids} for t, ids in homes.items()]
+        self.graph.run(("MATCH (t:Tool)-[r:HOME]->() WHERE t.name IN $tools DELETE r", {"tools": [*homes, *dropped]}),
+                       ("UNWIND $rows AS row MATCH (t:Tool {name: row.tool}) UNWIND row.ids AS id MATCH (h:Hook {id: id}) MERGE (t)-[r:HOME]->(h) SET r.set_at = $at",
+                        {"rows": rows, "at": time.time()}))
+
     def ready(self, tool):
         """걸어 달라는 말에 쓸 후크 번호들. 자리가 없거나 다른 공구가 걸려 있으면 PlaceError"""
         now = self.state()

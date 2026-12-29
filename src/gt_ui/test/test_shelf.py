@@ -55,6 +55,11 @@ class Memory(Places):
             raise PlaceError("걸 수 없습니다.")
         self.homes[tool] = ids
 
+    def set_homes(self, homes, dropped=()):
+        for t in dropped:
+            self.homes.pop(t, None)
+        self.homes.update(homes)
+
     def hung(self, tool, ids, by, at=None, *, front=False):
         self.lost(tool, [])
         self.hangs[tool] = ids
@@ -510,3 +515,33 @@ def test_걸린_곳이_같아도_가림을_다시_계산함(editor, monkeypatch)
     assert not s.edit_hooks(s.now["version"], rows)
     prepared(s)
     assert s.paths["hammer"] == ["wrench"]
+
+
+def test_저장하면_기준으로_삼을지_묻고_응일_때만_바꿈(desk):
+    s = desk.shelf
+    s.home("wrench", [B])
+    s.hung("hammer", [B, C])
+    kind, text = hear(desk, "지금 배치를 기준으로 저장해")[1]
+    assert kind == "ask" and "렌치 자리는 지워져요" in text and s.places.kept and s.places.homes == {"wrench": [B]}
+    hear(desk, "아니")
+    assert not hear(desk, "응")[0] and s.places.homes == {"wrench": [B]}
+    hear(desk, "지금 배치를 기준으로 저장해")
+    s.hung("hammer", [])                                             # 묻는 사이에 바뀌면 쓰지 않는다
+    assert hear(desk, "응")[1][0] == "error" and s.places.homes == {"wrench": [B]}
+    s.hung("hammer", [B, C])
+    hear(desk, "지금 배치를 기준으로 저장해")
+    assert hear(desk, "응")[1][0] == "command" and s.places.homes == {"hammer": [B, C]}
+    assert "기준 배치와 같아요" in hear(desk, "지금 배치를 기준으로 저장해")[1][1] and desk.sent == []
+
+
+def test_자리_없는_공구는_물은_빈_후크에_검(desk):
+    s = desk.shelf
+    s.lies("wrench")
+    assert "자리로 정하고" in hear(desk, "정리해")[1][1] and not s.places.homes
+    spot = s.asked[2][1]
+    s.hung("saw", spot)                                              # 그 사이 찼으면 자리도 정하지 않는다
+    assert hear(desk, "응")[1][0] == "error" and not s.places.homes and desk.sent == []
+    s.hung("saw", [])
+    hear(desk, "정리해")
+    s.places.ready = lambda tool: [1]
+    assert hear(desk, "응")[1][0] == "command" and s.places.homes == {"wrench": spot} and desk.sent == [("return", "wrench")]
