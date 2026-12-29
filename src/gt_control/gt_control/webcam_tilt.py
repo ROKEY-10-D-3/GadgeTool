@@ -478,14 +478,15 @@ class Side:
         return near & (pts[:, 2] < self.found.floor + self.found.top + 40)
 
     def rise_empty(self):
-        """보는 자리에서 놓쳤으면 잡았던 자리 위로 천천히 돌아온 뒤 올라간다. 거기서 바로 올라가거나 홈포즈로 가면
+        """보는 자리에서, 또는 거기로 옮기거나 올리다 놓쳤으면 그 자리에서 옮기는 높이로 올라가 잡았던 자리 위로 천천히 돌아온 뒤 올라간다. 거기서 바로 올라가거나 홈포즈로 가면
         보는 자리 둘레만 비어 있음을 확인했으므로 막힌다(2026-12-29 가상 시험)."""
         if self.away is None:
             return super().rise_empty()
         up, self.away = self.away, None
         self.settle_drop()
-        if np.abs(self.robot.posj() - self.view[0]).max() > 0.5:           # 180도 돌린 채였으면 그 자리에서 손목부터 되돌린다
-            self.spin(self.view[0], "이동: 놓친 뒤 손목 되돌리기")
+        q = self.robot.posj()
+        if np.abs(q[:5] - self.view[0][:5]).max() <= 0.5 and abs(q[5] - self.view[0][5]) > 0.5:
+            self.spin(self.view[0], "이동: 놓친 뒤 손목 되돌리기")   # 보는 자리에서 180도 돌린 채였으면 손목만 되돌린다. 옮기거나 올리던 중이면 그대로 올라간다
         self.line(max(self.view[7], self.robot.posx()[2]), "이동: 놓친 뒤 옮기는 높이로 올라가기")
         self.carry(up, "이동: 놓친 뒤 잡았던 자리 위로 돌아가기")
         self.line(max(self.z + ABOVE, self.robot.posx()[2]), "이동: 올라가기")
@@ -580,6 +581,8 @@ class Side:
             sliding = key == "held" and not no_slide
             holding = " (공구를 들고 천천히)" if key == "held" else " (빈손)"
             if sliding:                                      # 놓쳐도 HOVER만 떨어지게 바닥 가까이에서 옮긴 뒤 올린다
+                self.away = top                              # 옮기거나 올리다 놓쳐도 잡았던 자리 위로 천천히 돌아온다(rise_empty).
+                # 2026-12-29 실기: 40mm 올리다 놓쳤는데 이 값이 아직 없어 홈포즈로 바로 가려다 '돌아가는 길에 여유가 부족'으로 멈췄다
                 self.slide(where[:2], f"이동: {HOVER:.0f}mm 띄운 채 웹캠 앞으로 옮기기")
                 self.line(where[2], f"이동: {VIEW_LIFT:.0f}mm만 똑바로 올리기 (공구를 들고)")
             else:                                            # 빈손이거나 바닥 길을 확인하지 못했으면 먼저 올라가 옮긴 뒤 내려온다
@@ -607,8 +610,8 @@ class Side:
             self.spin(up, "이동: 손목 되돌리기 전 자세로", FLOOR_SPIN)
             if sliding:
                 self.line(low, f"이동: {HOVER:.0f}mm 높이로 내려가기")
-                self.away = None
                 self.slide(self.found.grasp.point, f"이동: {HOVER:.0f}mm 띄운 채 잡았던 자리로 돌아가기")
+                self.away = None                             # 돌아오는 길에 놓쳐도 위의 길로 돌아온다
             else:
                 self.line(max(carry_z, self.robot.posx()[2]), "이동: 옮기는 높이로 올라가기")
                 self.carry(top, "이동: 잡았던 자리 위로 돌아가기")

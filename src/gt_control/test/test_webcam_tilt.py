@@ -24,6 +24,16 @@ class SideSlips(Slips, SideSim):
             self.lose()
         return super().measure(text)
 
+    def start_line(self, pose, vel):
+        here = np.array(self.posx()[:3], float)
+        super().start_line(pose, vel)
+        side = np.hypot(*np.subtract(pose[:2], here[:2])) > 0.3
+        if self.held is not None and side:
+            self.slid = True
+        if self.held is not None and (self.when == "옮기기" and side or
+                                      self.when == "올리기" and getattr(self, "slid", False) and not side and pose[2] > here[2] + 1):
+            self.lose()
+
     def start_joint(self, goal, vel):
         super().start_joint(goal, vel)
         if self.held is not None and self.when == "되돌리기" and len(self.frames) == 2:
@@ -110,6 +120,16 @@ def test_웹캠을_쓸_때도_놓치면_올라감(tmp_path, when):
     assert sum(f.log[1:]) >= tp.ABOVE - 1                     # 옮기다(돌리기) 또는 보는 자리에서(재기) 놓치면 잡았던 자리 위로 돌아와 그보다 위에 있다
     assert f.away is None and np.abs(f.q - tp.HOME).max() < 0.1
     assert not list(tmp_path.glob("*-tilt-*"))                                # 아직 잰 것이 없다
+
+
+@pytest.mark.parametrize("when", ["옮기기", "올리기"])
+def test_웹캠_앞으로_옮기거나_올리다_놓쳐도_잡았던_자리_위로_돌아옴(tmp_path, when):
+    f = SideSlips(30, 0.04)
+    f.when, f.stuck = when, False
+    f.side_eye = FakeSide(f, 0.0)
+    f.run(1)                                                    # 2026-12-29 실기에서는 '돌아가는 길에 여유가 부족'으로 멈췄다
+    assert f.slid and f.away is None and np.abs(f.q - tp.HOME).max() < 0.1
+    assert not list(tmp_path.glob("*-tilt-*"))
 
 
 @pytest.mark.parametrize("when, looks, rows", [("다시 재기", 1, 1), ("되돌리기", 2, 2)])
