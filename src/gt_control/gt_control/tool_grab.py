@@ -10,7 +10,7 @@
   --no-holes               잡기 전에 공구 양 끝을 가까이 찍어 구멍을 찾는 것을 건너뛴다
   --no-webcam              홈 자세 높이로 들어 웹캠으로 기울기를 보는 것을 건너뛰고, 그 자리에서 LIFT만 들어 HOLD초 버틴다
 
-윤곽은 tool_balance처럼 손목 카메라로 3번 찍어 합친다. 잡을 곳은 grip_spot이 중심 근처에서 폭이 고른 곳으로 정한다.
+윤곽은 tool_balance처럼 손목 카메라로 3번 찍어 합친다. 잡을 곳은 grip_spot이 중심 근처에서 두 옆면이 곧고 구멍과 먼 곳으로 정한다. 사람용 안내는 docs/tool_grab.md.
 부피 중심은 윤곽 안 픽셀마다 깊이로 잰 높이(와 그 픽셀이 덮는 넓이)로 무게를 준다. 망치처럼 머리가 두꺼운 공구는 면적 중심보다 머리 쪽으로 간다.
 반짝이는 쇠는 깊이가 빠지기 쉬워, 빠진 픽셀은 공구 높이의 중앙값으로 메운다. 깊이가 있는 픽셀이 너무 적으면 면적 중심을 쓴다.
 쇠와 고무처럼 재질이 달라 생기는 무게 차이는 모른다.
@@ -21,7 +21,7 @@
 화면의 보라 점이 잡을 곳을 정한 중심, 회색 점이 면적 중심(부피 중심을 쓸 때), 파란 막대가 잡을 곳, 흰 점이 공구 길이의 가운데, 빨간 화살표가 긴 방향(x)이다.
 run은 처음 찾을 때, 잡을 곳을 정하기 전에 tool_balance처럼 손목 카메라를 공구 양 끝 위 32cm까지 내려 가까이 찍어 구멍을 찾는다
 (컬러로 찾고 깊이로 확인). 찾은 것 가운데 가장 넓은 하나가 가운데에서 HOLE_FAR(70mm) 넘게 떨어져 있을 때만 구멍으로 보고,
-아니면 구멍이 없다고 본다. 잡을 곳은 그 구멍을 피해 한 번만 정하고, 손목 카메라가 구멍 쪽 끝을 향하게 잡는다(못 하면 반대로), Enter를 묻는 화면에 구멍(주황 원)과 함께 보인다.
+아니면 구멍이 없다고 본다. 잡을 곳은 그 구멍을 피해 구멍과 먼 쪽에서 한 번만 정하고(빨간 화살표가 구멍 반대쪽을 가리키게 돌린다), 손목 카메라가 구멍 쪽 끝을 향하게 잡는다(못 하면 반대로), Enter를 묻는 화면에 구멍(주황 원)과 함께 보인다.
 Enter 뒤에는 공구가 움직였는지만 다시 본다. check는 움직이지 않으므로 구멍을 찾지 않는다.
 웹캠을 쓰면(기본) 3mm만 띄워 홈 자세 아래(webcam_tilt.VIEWS의 첫 자리, 관절 홈의 TCP x, y)까지 옆으로 옮긴 뒤 홈 자세 높이(VIEW_Z)까지
 똑바로 들어, 옆모습이 보이게 손목을 돌린 뒤 한 번, 180도 돌려 한 번 찍는다(2026-12-30 사용자 요청: 웹캠 앞 낮은 곳이 아니라 홈 자세에서 찍는다).
@@ -99,18 +99,20 @@ class Grab(Balance):
         """잡는 자세 down에서 손목 카메라가 잡을 곳에서 보아 구멍 쪽 끝에 있는지. RG2는 반 바퀴 돌려 잡아도 같아(posture.candidates)
         두 자세 가운데 이쪽을 쓴다. 2026-12-30 사용자 요청: 들어 올릴 때 카메라가 있는 쪽이 구멍이 있는 방향과 같아야 한다.
         구멍이 없거나 이쪽으로 잡을 수 없어 되돌아왔으면(prefer_hole False) 늘 True."""
-        if not self.hole_marks or not self.prefer_hole or self.found is None:
+        if not self.holes or not self.prefer_hole or self.kept is None:
             return True
-        grip_xy = np.asarray(self.found.grasp.point, float)
+        mid, grip_xy, deg = self.kept                        # 지금 찾은 공구 자리(공구를 옮겼어도 맞게)
+        a = np.radians(deg)
+        hole_xy = mid + self.holes_at(deg)[0][0] * np.array([np.cos(a), np.sin(a)])
         cam = self.camera(np.asarray(down, float))[:3, 3][:2] - grip_xy
-        return float(cam @ (self.hole_marks[0][0][:2] - grip_xy)) > 0
+        return float(cam @ (hole_xy - grip_xy)) > 0
 
     def aim_one(self, dep, q):
         """손목 카메라가 구멍 쪽을 향하게 잡을 수 없으면 반대로 잡는다."""
         try:
             return super().aim_one(dep, q)
         except Stop as e:
-            if not self.hole_marks or not self.prefer_hole:
+            if not self.holes or not self.prefer_hole:
                 raise
             log.info(f"손목 카메라를 구멍 쪽으로 두고는 잡을 수 없어({e}) 반대로 잡습니다.")
             self.prefer_hole = False
@@ -155,11 +157,19 @@ class Grab(Balance):
                 center, name = grip_spot.volume_center(xy, w, flat, mid, deg), "부피 중심"
                 log.info(f"부피 중심 가운데에서 {center[0]:+.0f}mm, 면적 중심 {area[0]:+.0f}mm (깊이가 있는 곳 {seen:.0%})")
         holes = self.holes_at(deg)
+        if holes and holes[0][0] > 0:                        # 화살표(긴 방향 +)가 구멍 반대쪽을 가리키게 돌린다(2026-12-30 사용자 요청)
+            deg = (deg + 180.0) % 360.0
+            holes = self.holes_at(deg)
+            area = (-area[0], -area[1], area[2])
+            center = (-center[0], -center[1], center[2])
         self.spot = s = grip_spot.choose(flat, mid, deg, holes, center, name)
         a = np.radians(deg)
         u, n = np.array([np.cos(a), np.sin(a)]), np.array([-np.sin(a), np.cos(a)])
+        self.hole_marks = tuple((np.r_[np.asarray(mid) + at * u, z], size, at) for at, size in holes)   # 공구를 옮겨도 지금 자리에 그린다
         self.center_at, self.area_at = (np.r_[np.asarray(mid) + c[0] * u + c[1] * n, z] for c in (center, area))
         log.info(s.why)
+        if s.bends:
+            log.info(f"옆면 굽음(가운데에서 mm:굽음 mm, 구멍은 -쪽): {s.bends}")
         at = s.at
         if self.kept is not None and self.same_place(mid, deg) and not grip_spot.blocked(
                 old := float(np.subtract(self.kept[1], mid) @ u), holes):   # 머리 쪽을 반대로 봐도 같은 자리가 된다. 구멍에 걸리면 다시 정한다
@@ -173,7 +183,7 @@ class Grab(Balance):
         except Stop as e:
             raise Stop(f"정한 자리 {at:+.0f}mm를 잡을 수 없습니다: {e}") from e
         self.kept = np.asarray(mid, float), np.asarray(mid, float) + at * u, deg
-        return f._replace(grasp=f.grasp._replace(close_to=SHUT))
+        return f._replace(grasp=f.grasp._replace(close_to=SHUT, handle_deg=deg))
 
     def holes_at(self, deg):
         """구멍들을 긴 방향 deg로 본 자리로. 같은 공구를 머리 쪽을 반대로 보았으면 부호를 바꾼다."""

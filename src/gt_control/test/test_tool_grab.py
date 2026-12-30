@@ -224,7 +224,10 @@ def test_가장_넓은_것_하나가_가운데에서_70mm_넘게_떨어져야_�
     else:
         (h,) = f.hole_list
         assert abs(abs(h["at_mm"]) - abs(kept)) < 4
-    assert abs(head_way(f) - head_way(first)) < 4            # 잡을 곳은 구멍이 없을 때와 같다(찍을 때마다 2mm쯤 흔들린다)
+    if kept is None:
+        assert abs(head_way(f) - head_way(first)) < 4        # 구멍이 없으면 잡을 곳은 그대로다(찍을 때마다 2mm쯤 흔들린다)
+    else:
+        assert head_way(f) > head_way(first) + 4             # 구멍이 있으면 구멍(-80mm)과 먼 쪽으로 옮겨 잡는다
 
 
 def test_check는_구멍을_찾으러_움직이지_않음():
@@ -281,3 +284,13 @@ def test_손목_카메라가_구멍_쪽_끝을_향하게_잡음(place):
 def test_camera_toward_hole은_구멍이_없으면_어느_쪽이든_됨():
     f = GrabSim(30)
     assert f.camera_toward_hole(np.zeros(6))
+
+
+@pytest.mark.parametrize("place", [-80, 80])
+def test_화살표는_구멍_반대쪽을_가리키고_잡을_곳은_구멍과_먼_쪽(place):
+    f = HoleGrab(30, hole=(place, 10.0))
+    f.world = [BENCH, *hammer(deg=30, head=24.0)]
+    f.run(1)
+    at, deg = f.grip_now()
+    (_, _, h_at), = f.hole_marks
+    assert h_at < 0 < at                                     # 구멍은 화살표 반대쪽, 잡을 곳은 화살표 쪽

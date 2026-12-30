@@ -45,7 +45,7 @@ def test_head_pulls_center_and_grip_stays_on_even_handle():
 def test_hole_is_avoided():
     s = gs.choose(box(-100, 100, -10, 10), (0, 0), 0, holes=[(0.0, 12.0)])
     assert abs(s.at) >= 6 + FACE / 2
-    assert abs(s.at) <= 6 + FACE / 2 + 2                      # 곧은 막대라 구멍을 피한 가장 가까운 곳을 잡는다
+    assert abs(s.at) <= gs.SLACK + 1                          # 그래도 중심에서 SLACK 안이다
 
 
 def test_l_shape_center_off_tool_but_grip_on_tool():
@@ -64,7 +64,7 @@ def test_far_even_spot_only_when_nothing_near():
     x = np.arange(-100, 100.5, 0.5)
     wide = np.where(np.abs(x) < 40, 90.0, 20.0)               # 가운데 80mm는 손가락이 못 벌어질 만큼 넓다
     at, w, b = gs.pick(x, wide, 0.0)
-    assert 40 + FACE / 2 - 1 <= abs(at) <= 40 + FACE / 2 + gs.SMOOTH / 2 + 1 and w == 20 and b < gs.FLAT   # 고를 때 턱에서 조금 더 떨어진다
+    assert 40 + FACE / 2 - 1 <= abs(at) <= 40 + FACE / 2 + gs.EDGE + gs.SMOOTH / 2 + 1 and w == 20 and b < gs.FLAT   # 턱에서 EDGE만큼 더 떨어진다
 
 
 def wrench(bulge):
@@ -92,3 +92,11 @@ def test_옆면이_한쪽으로_휘면_폭이_같아도_굽은_것으로_봄():
     y = np.where(np.abs(x) < 15, 3 * np.cos(np.pi * x / 30), 0.0)   # 가운데 30mm가 옆으로 3mm 휘었다(폭은 그대로)
     at, w, b = gs.pick(x, wide, 0.0, y=y)
     assert abs(at) >= 20 and b < gs.FLAT
+
+
+def test_옆면이_곧은_곳이_둘이면_구멍과_먼_쪽을_잡음():
+    x = np.arange(-100, 100.5, 0.5)
+    wide = np.where(x < 0, 26.0, np.where(x < 50, 20.0, 50.0))   # 구멍 쪽 고무 손잡이와 먼 쪽 쇠 목이 모두 곧다
+    near, _, _ = gs.pick(x, wide, 0.0)
+    far, w, b = gs.pick(x, wide, 0.0, holes=[(-90.0, 13.0)])
+    assert near < 0 < far <= 50 - FACE / 2 + 1 and w == 20 and b < gs.FLAT
