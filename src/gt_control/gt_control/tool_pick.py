@@ -871,21 +871,21 @@ class Pick(Scan):
         log.info(f"{tried}번 가운데 {good}번 성공. 기록: {folder}")
 
 
-def parse_clear(text):
+def parse_clear(text, low=0.5):
     try:
         clear = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"바닥 여유는 숫자(mm)로 쓰세요: {text}")
-    if not 0.5 <= clear <= 10:
-        raise argparse.ArgumentTypeError(f"바닥 여유는 0.5~10mm입니다: {text}")
+    if not low <= clear <= 10:
+        raise argparse.ArgumentTypeError(f"바닥 여유는 {low:g}~10mm입니다: {text}")
     return clear
 
 
-def grip_options(parser):
-    """누운 공구를 잡는 프로그램이 함께 쓰는 옵션"""
+def grip_options(parser, deep=DEEP, low=0.5):
+    """누운 공구를 잡는 프로그램이 함께 쓰는 옵션. deep: 바닥 여유의 기본값, low: 받을 수 있는 가장 작은 바닥 여유(mm)"""
     parser.add_argument("--force", type=grip.parse_force, default=FORCE, help=f"쥐는 힘(N), 기본 {FORCE}")
-    parser.add_argument("--clear", type=parse_clear, default=DEEP,
-                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {DEEP:g}. 작을수록 깊게 문다")
+    parser.add_argument("--clear", type=lambda text: parse_clear(text, low), default=deep,
+                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {deep:g}. 작을수록 깊게 문다")
 
 
 def main():
