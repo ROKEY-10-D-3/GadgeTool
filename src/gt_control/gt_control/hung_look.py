@@ -142,13 +142,13 @@ def outline(gray, tool, seen):
     return (side, up, np.degrees(angle), width), grips(y, left, right, slope, tool)
 
 
-def grips(y, left, right, slope, tool):
+def grips(y, left, right, slope, tool, even=EVEN):
     """{아래로 내려온 거리: (오른쪽, 폭)}. 손끝이 닿는 길이만큼 양쪽 옆면이 곧은 곳만"""
     out = {}
     for down in np.arange(np.ceil((y[0]+PADS)/5)*5, y[-1]-PADS+0.1, 5):
         near = abs(y-down) <= PADS
         a, b = (edge[near]-slope*(y[near]-down) for edge in (left, right))
-        if max(np.ptp(np.percentile(e, [5, 95])) for e in (a, b)) > EVEN:
+        if max(np.ptp(np.percentile(e, [5, 95])) for e in (a, b)) > even:
             continue
         low, high = np.percentile(a, 5), np.percentile(b, 95)       # 평평한 손끝은 튀어나온 곳에 먼저 닿는다
         if abs(high-low-tool["width"]) > 5:                          # 자루가 아니라 머리나 반대쪽 끝이다

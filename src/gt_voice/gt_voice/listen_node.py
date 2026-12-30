@@ -12,6 +12,7 @@ from collections import deque
 from concurrent.futures import Future, wait
 
 import rclpy
+from rclpy.logging import get_logger
 from rclpy.node import Node
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -73,7 +74,11 @@ class Button:
         if line == '':  # 입력이 닫힘
             self._open = False
             return None
-        return line.strip()
+        whole = line.encode('utf-8', 'ignore').decode().strip()
+        if whole != line.strip() and not stop_action(whole):  # 한글을 지우다 깨진 글. 지운 말이 섞여 있어 명령으로 쓰지 않는다
+            get_logger('listen').warning('글자가 깨졌습니다. 다시 쳐 주세요.')
+            return None
+        return whole
 
 
 class ListenNode(Node):

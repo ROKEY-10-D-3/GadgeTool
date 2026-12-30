@@ -81,6 +81,8 @@ def between(a, b, step=2.0):
 
 
 class Space:
+    trust = False             # True면 카메라로 못 본 곳을 빈 곳으로 본다. 본 물건과 책상은 그대로 피한다
+
     def __init__(self, table, start):
         """table: 책상 면의 높이. start: 지금 관절각. 이 둘레 AROUND는 사람이 비었다고 확인한 것으로 본다."""
         self.table, self.arm_margin = table, MARGIN
@@ -157,7 +159,7 @@ class Space:
     def clear(self, path, seen_only=False):
         """길 전체에서 여유가 남는지. seen_only는 room과 같다"""
         for q in path:
-            hand, arm = self.room(q, seen_only)
+            hand, arm = self.room(q, seen_only or self.trust)
             if hand <= MARGIN or arm <= self.arm_margin or own_gap(q) <= MARGIN:
                 return False
         return True

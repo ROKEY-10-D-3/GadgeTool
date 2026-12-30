@@ -1,7 +1,8 @@
 {
- "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0},
- "wrench_small": {"way": "hole", "hole": 18.8, "thick": 7.0, "grip": 62.0, "width": 13.0},
+ "wrench": {"way": "hole", "hole": 22.6, "thick": 7.0, "grip": 62.0, "width": 13.0, "clear": -1.0},
+ "wrench_small": {"way": "hole", "hole": 18.8, "thick": 7.0, "grip": 62.0, "width": 13.0, "clear": -1.0},
  "hammer": {"way": "head", "neck": 17.0, "left": 37.0, "right": 33.0, "thick": 25.0, "handle": 15.0, "seat": 17.5, "grip": 70.0, "width": 16.0},
  "monkey_wrench": {"way": "hole", "shape": "drop", "hole": 12.0, "thick": 12.5, "grip": 76.0, "width": 26.0, "down": 162.0, "foot": 60.0, "error": 1.2, "nudge": [4, -2], "nudge_hook": "11행 13-14열"},
+ "monkey_wrench_blue": {"way": "hole", "shape": "ring", "hole": 13.0, "thick": 8.0, "grip": 115.0, "width": 17.4, "body": 30.0, "down": 195.0, "foot": 55.0, "error": 1.2, "clear": -1.0, "nudge": [3, -2], "nudge_hook": "2행 15-16열", "nudge_close": true, "pull_deep": 11.0, "feel": true},
  "long_nose": {"way": "fork", "gap": 26.0, "thick": 12.0, "grip": 45.0, "width": 13.0, "down": 80.0}
 }

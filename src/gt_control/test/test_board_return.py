@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 from test_scene_scan import BENCH, TABLE, render
-from test_tool_pick import Sim, hammer
+from test_tool_pick import Sim, Slips, hammer
 
 from gt_control import board_return as br
 from gt_control import hang
@@ -394,3 +394,65 @@ def test_다시_찍어_공구가_움직였으면_집지_않음(monkeypatch):
         p.search("사진", "자세")
     assert p.aim.call_args_list == [(("사진", "자세"),), (("새 사진", "새 자세"),)]
     p.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("deg", [0.0, 90.0])
+def test_집기_전에_집을_손_방향_그대로_바로_위에서_다시_봄(deg):
+    at = np.array([400.0, 120.0])
+    parts = two_rings(at, deg)
+    f = ColorWrench([BENCH, *parts], answers=[""] * 5, thing=13.0, scene=LAYOUT1, hook=8, hung=[])
+    f.parts, f.clear, f.eyes, f.close_look = parts, 1.0, FakeEyes(f, ("wrench", parts)), True
+    seen, look = [], f.look
+    f.look = lambda note: (seen.append((note, f.camera(f.q))), look(note))[1]
+    assert f.run() is True and f.closer
+    note, C = seen[-1]
+    assert "가까이" in note and br.NEAR_LOOK[0] - 5 < C[2, 3] - f.table < br.NEAR_LOOK[-1] + 40
+    assert np.linalg.norm(C[:2, 3] - f.found.middle) < 25                          # 공구 바로 위
+    F = hang.forward(f.path[-1])[-1][:3, 0]
+    assert abs(F @ (C @ np.linalg.inv(f.X))[:3, 0]) > 0.99                         # 집을 때와 같은 손 방향
+    assert np.hypot(f.found.hole[0] - at[0], f.found.hole[1] - at[1]) < 3
+
+
+def test_카메라가_손잡이를_넓게_재도_등록한_폭보다_더_오므린다(monkeypatch):
+    """12-30 16:48 실기: 망치 손잡이를 28mm로 재서 16mm까지만 오므려 꽉 물지 못했다."""
+    f = SimReturn(world(), answers=[""])
+    seen = tp.Pick.find
+
+    def wide(self, dep, q):
+        found = seen(self, dep, q)
+        return found._replace(grasp=found.grasp._replace(width=28.0, close_to=18.0))
+    monkeypatch.setattr(tp.Pick, "find", wide)
+    _, dep, q = f.look("")
+    assert f.find(dep, q).grasp.close_to <= f.tool["width"] - 8
+
+
+@pytest.mark.parametrize("stuck, left", [(True, 5.9), (False, 0.7)])
+def test_들어_올리다_미끄러지면_도로_놓고_빈손으로_올라온다(stuck, left):
+    """12-30 17:04 실기: 렌치가 11.9 -> 5.9mm로 미끄러지자 문 채로 멈춰 give_task를 다시 켜야 했다."""
+    class Slippery(Slips, SimReturn):
+        pass
+    f = Slippery(world(), answers=[""], thing=18.0)
+    f.when, f.stuck, f.left_width = "들기", stuck, left
+    with pytest.raises(Stop, match="잡지 못했습니다.*미끄러짐"):
+        f.run()
+    assert f.held is None and not f.track and f.width() > 30
+    assert abs(f.posx()[2] - (f.z + tp.ABOVE)) < 1
+
+
+@pytest.mark.parametrize("home_first", [True, False])
+def test_길을_비워_둔다고_했으면_사진에_잠깐_잡힌_것으로_포기하지_않는다(monkeypatch, home_first):
+    """12-30 17:03 실기: 망치. 처음에는 길이 나왔는데 1초 뒤 사진에서 길이 막혔다며 건너뛰었다."""
+    f = SimReturn(world(), answers=[""], thing=18.0)
+    f.home_first = home_first
+    f.confirm = False
+    _, dep, q = f.look("")
+    f.shots = [(None, dep, q)]
+    monkeypatch.setattr(tp.Space, "clear", lambda *a, **k: False)
+    if home_first:
+        f.aim(dep, q)
+        assert f.path is not None
+        f.others = [(forward(f.path[-1])[-1][:3, 3][None], 30.0)]
+        assert not f.open_way(f.path)                    # 걸려 있는 줄 아는 공구는 그대로 피한다
+    else:
+        with pytest.raises(Stop, match="비어 있는지"):
+            f.aim(dep, q)

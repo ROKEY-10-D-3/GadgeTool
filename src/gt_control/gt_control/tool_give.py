@@ -50,6 +50,31 @@ def parse_pull(text):
     return pull
 
 
+def wait_pull(rig, newton):
+    """사람이 당길 때까지 쥐고 기다린다. 당기면 돌아오고, 그만두면 쥔 채로 Stop."""
+    while True:
+        pull, said = Pull(time.monotonic(), pull=newton, **getattr(rig, "calm", {})), None
+        log.info("공구에서 손을 떼고 잠시 기다려 주세요.")
+        while True:
+            rig.state()
+            rig.check_held()
+            force = rig.robot.push()
+            verdict, why = pull.update(time.monotonic(), force)
+            if verdict == RELEASE:
+                log.info(f"{why}. 놓습니다.")
+                return
+            if verdict == STOP:
+                break
+            if verdict == WAIT and said != WAIT:
+                log.info(f"공구를 잡고 수평으로 당겨 주세요({newton:g}N, 0.3초).")
+            said = verdict
+            rig.show(f"당기면 놓습니다. 지금 {pull.strength:.1f}N" if verdict == WAIT else "공구에서 손을 떼 주세요")
+            time.sleep(1 / RATE)
+        log.info(f"놓지 않았습니다: {why}. 지금 옆으로 {np.hypot(*force[:2]):.1f}N")
+        if rig.ask("  Enter = 다시 기다리기, q = 쥔 채 끝내기: ", "공구를 쥐고 있습니다") in ("q", "ㅂ"):
+            raise Stop(HOLDING)
+
+
 class Give(Pick):
     """찾기와 집기는 Pick의 것이고, 든 뒤에 할 일만 바꾼다."""
     pull = PULL
@@ -128,28 +153,7 @@ class Give(Pick):
         self.watch(lambda: self.robot.start_joint(way[-1], SPEED), left, turn / SPEED * 2 + 8, "이동: 공구를 들고 홈포즈로")
 
     def wait_pull(self):
-        """사람이 당길 때까지 쥐고 기다린다. 당기면 돌아오고, 그만두면 쥔 채로 Stop."""
-        while True:
-            pull, said = Pull(time.monotonic(), pull=self.pull), None
-            log.info("공구에서 손을 떼고 잠시 기다려 주세요.")
-            while True:
-                self.state()
-                self.check_held()
-                force = self.robot.push()
-                verdict, why = pull.update(time.monotonic(), force)
-                if verdict == RELEASE:
-                    log.info(f"{why}. 놓습니다.")
-                    return
-                if verdict == STOP:
-                    break
-                if verdict == WAIT and said != WAIT:
-                    log.info(f"공구를 잡고 수평으로 당겨 주세요({self.pull:g}N, 0.3초).")
-                said = verdict
-                self.show(f"당기면 놓습니다. 지금 {pull.strength:.1f}N" if verdict == WAIT else "공구에서 손을 떼 주세요")
-                time.sleep(1 / RATE)
-            log.info(f"놓지 않았습니다: {why}")
-            if self.ask("  Enter = 다시 기다리기, q = 쥔 채 끝내기: ", "공구를 쥐고 있습니다") in ("q", "ㅂ"):
-                raise Stop(HOLDING)
+        wait_pull(self, self.pull)
 
     def once(self):
         """집어서 가져오고 건넨다. (건넸는지, 까닭)"""

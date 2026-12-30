@@ -175,6 +175,7 @@ def points(tool, hooks, rack, before=BEFORE[0]):
         out.append((d, (low + high) / 2 if tool["way"] == "hole" else high + (ENTER if tool["way"] == "fork" else OVER)))
     keep = corners(out)
     rest = ROD / 2 + {"hole": -tool.get("hole", 0) / 2, "head": 0, "fork": DROP}[tool["way"]]
+    o = o + rack.r * tool.get("aside", 0.0)                  # 두 후크의 가운데에서 오른쪽으로 치우쳐 걸 거리
     at = lambda d, up: o + rack.n * d + rack.u * up
     return [("밀어 넣기" if k else "후크 앞", at(*p)) for k, p in enumerate(keep)] + [("내려 걸기", at(keep[-1][0], rest))]
 
@@ -438,6 +439,9 @@ def check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, 
     why = problem(wrap(start[-1]), table)
     if why:
         return fail(why)
+    rough = follow(q, stops[::5] + stops[-1:])                    # 뒤의 검사가 오래 걸려, 관절 범위를 벗어나는 자세는 듬성듬성 보고 먼저 뺀다
+    if rough is not None and (np.abs(rough + (start[-1] - rough[0])) > RANGE - ROOM).any():
+        return fail("관절 범위 밖")
     P, r = solid(tool)
     lowest = min(TOOL_CLOSE, low_start(now, tool, flip, table))
     for p in start[::-2]:                                         # 후크에 가까운 쪽이 잘 걸리므로 뒤에서부터 본다

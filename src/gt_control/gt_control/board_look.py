@@ -21,11 +21,11 @@ log = get_logger("board_look")
 K = np.array([[910., 0, 640], [0, 910., 360], [0, 0, 1]])   # 계산만 할 때. run은 카메라에서 읽는다
 
 
-def correction(m, width, two=False):
+def correction(m, width, two=False, side=12):
     """two: 후크 두 개에 거는 공구"""
     if not m.ok:
         raise Stop(f"걸린 공구를 재지 못했습니다. {m.why}")
-    for name, value, limit, unit in (("오른쪽", m.side, 12, "mm"), ("위", m.up, 8, "mm"),
+    for name, value, limit, unit in (("오른쪽", m.side, side, "mm"), ("위", m.up, 8, "mm"),
                                      ("기울기", m.roll, 10, "도"), ("등록한 폭과 차이", m.width - width, 3, "mm")):
         if not abs(value) <= limit:
             hint = f" {hung_grip.ONE_SIDE}" if two and name == "기울기" else ""
@@ -142,7 +142,7 @@ class Look(Take):
         log.info(f"잰 값 {values}")
         if m.ok and m.seen.get("measured", 0) < len(shots):
             raise Stop(f"사진 {len(shots)}장 가운데 {m.seen.get('measured', 0)}장만 쟀습니다. 모두 맞아야 뺍니다.")
-        self.shift = correction(m, self.expected, len(self.hooks) == 2)
+        self.shift = correction(m, self.expected, len(self.hooks) == 2, self.shift_limit[0])
         log.info(f"보정: 거는 점 오른쪽 {m.side:.1f}mm, 위 {m.up:.1f}mm")
         self.choose(m)
         return True

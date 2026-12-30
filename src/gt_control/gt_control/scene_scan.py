@@ -24,7 +24,7 @@ from scipy.ndimage import label
 from scipy.spatial.transform import Rotation
 
 from gt_control import grip, settings
-from gt_control.auto_calib import forward, joints_for
+from gt_control.auto_calib import follow_line, forward, joints_for
 from gt_control.cloud_view import save_ply
 from gt_control.posture import LIMIT
 from gt_control.robot import Stop
@@ -34,6 +34,7 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
 
 log = get_logger("scene_scan")
 
+QUICK = 2.5                   # 걸고 건네는 프로그램이 크게 이동할 때 SPEED에 곱하는 값
 SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤이다
 WAY_STEP = 6.0                # 지나갈 자리를 살필 관절각 간격(도)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
@@ -306,6 +307,7 @@ class Blocked(Stop):
 class Scan(Shoot):
     """연결, 상태 확인, 이동 감시, 화면은 tool_shoot의 것을 쓴다."""
     space = None
+    quick = 1.0               # 빈 곳을 크게 도는 관절 이동을 SPEED의 몇 배로 할지. 닿는 동작에는 쓰지 않는다
     area = "all"
     only, before = (), ""     # 찍을 자세의 번호(비우면 전부), 합칠 지난 스캔 폴더
     ahead = ()                # 지금 가고 있는 길에서 손이 지나갈 자리(공의 중심과 반지름)
@@ -313,6 +315,7 @@ class Scan(Shoot):
     watch_path = True         # 가는 길을 손목 카메라로 지켜보다 무언가 들어오면 멈춘다. 깨끗한 작업장에서 도는 흐름은 끈다
     last_depth = None
     turns = 0                 # 화면을 바로 세우려고 시계 방향으로 90도씩 돌리는 횟수
+    home_first = False        # True면 시작할 때 묻지 않고 홈포즈부터 간다. 둘레는 사람이 비워 둔 것으로 본다
     max_tilt = 45             # 시작할 때 그리퍼가 이보다 기울어 있으면 움직이지 않는다(도)
     seen_at, hits = None, 0   # 마지막으로 살핀 깊이의 시각과, 잇따라 막힌 장수
 
@@ -432,9 +435,9 @@ class Scan(Shoot):
                 raise Stop("팔이 확인한 길에서 벗어났습니다.")
             turn = np.abs(goal - q).max()
             try:
-                return self.watch(lambda: self.robot.start_joint(goal, SPEED),
+                return self.watch(lambda: self.robot.start_joint(goal, SPEED * self.quick),
                                   lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0),
-                                  turn / SPEED * 2 + 8, note)
+                                  turn / (SPEED * self.quick) * 2 + 8, note)
             except Blocked as e:
                 log.info(f"멈춤: {e}")
                 wait_stop()
@@ -475,10 +478,55 @@ class Scan(Shoot):
         finally:
             client.close()
 
+    def go_home(self, width=grip.MAX_WIDTH):
+        """어떤 자세로 멈춰 있었든 홈포즈부터 간다. 카메라로 빈 길을 보지 않고, 자리를 아는 걸이판, 후크, 책상, 제 몸에 부딪히는지만 계산한다.
+        그리퍼가 빈 것을 확인한 뒤에 부른다."""
+        from gt_control import hang                          # hang이 이 파일을 쓰는 것들과 얽히지 않게 여기서 부른다
+        from gt_control.hang_run import scene_dir
+        if not self.home_first:
+            return
+        self.leaving()
+        self.load(max_tilt=180, min_tip=-np.inf)
+        if np.abs(self.q_now - HOME).max() <= 0.5:
+            return
+        rack = hang.load(scene_dir())[0]
+        sticks = hang.rods(rack)
+
+        def room(q):
+            return np.array([min(hang.gap(q, rack, sticks), *hang.finger_gap(q, width, rack, sticks)),
+                             min(hang.fingers(q, width)[:, 2].min() - hang.FINGER - self.table, hang.floor_gap(q, self.table)), hang.own_gap(q)])
+
+        def hits(way):
+            """처음부터 가까웠으면 더 가까워지지만 않으면 된다."""
+            low = np.minimum(room(way[0]), 12.0) - 1.0
+            return [name for name, bad in zip(("걸이판", "책상", "팔"), (np.array([room(q) for q in way[1:]]) < low).any(0)) if bad]
+        up, pose = 150.0 - self.height(self.now), list(self.now)
+        pose[2] += up
+        lift = follow_line(self.now, pose, self.q_now) if self.height(self.now) < 100 else None      # 낮으면 수직으로 먼저 올라간다
+        if lift is not None and hits(np.array(lift)):
+            lift = None
+        way = between(self.q_now if lift is None else lift[-1], HOME)
+        if why := hits(way):
+            raise Stop(f"여기서 홈포즈로 가면 손이 {', '.join(why)}에 부딪힙니다. 직접교시로 떼어 놓고 다시 실행하세요.")
+        if np.abs(self.robot.posj() - self.q_now).max() > 0.5:
+            raise Stop("계산하는 동안 팔이 움직였습니다. 다시 실행하세요.")
+        self.robot.set_mode(1)
+        if lift is not None:
+            self.move(pose, "이동: 수직으로 올라가기")
+        turn = float(np.abs(self.robot.posj() - HOME).max())
+        self.watch(lambda: self.robot.start_joint(HOME, SPEED * self.quick), lambda: (float(np.abs(self.robot.posj() - HOME).max()) * 5, 0.0),
+                   turn / (SPEED * self.quick) * 2 + 8, "이동: 홈포즈부터")
+
+    def leaving(self):
+        """묻지 않고 움직이므로 물러날 틈을 준다. Ctrl+C로 그만둘 수 있다."""
+        log.info("3초 뒤에 움직입니다. 홈포즈부터 갑니다. 팔에서 떨어지세요.")
+        time.sleep(3)
+
     def begin(self, views=VIEWS):
         """움직이지 않고 첫 장을 찍어 지도를 만든다."""
         self.load(max_tilt=self.max_tilt, min_tip=100)
         self.space = Space(self.table, self.q_now)
+        self.space.trust = self.home_first
         self.planner = Planner(self.X, views)
         if self.only:
             self.planner.todo = [v for v in self.planner.todo if v[0] in self.only]

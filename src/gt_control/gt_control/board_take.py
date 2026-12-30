@@ -111,20 +111,23 @@ class Take(Return):
         self.shift, self.hard = shift, hard
 
     wrist = 1
+    shift_limit = SHIFT_LIMIT
+    straight_out = False      # 걸 때 기울여 끼운 공구도 똑바로 뺀다
+    recenter = False          # 든 다음 두 후크 가운데로 옮겨서 뺀다. 밀려 걸려 여유가 없는 공구도 뺄 수 있다
     aside, board_room = 0.0, np.inf     # 똑바로, 판에서 떨어져 든 공구. setup이 걸린 모양대로 바꾼다
     grab = None               # board_look이 재서 고른 잡을 곳(hung_grip.Grab). 없으면 등록한 치수대로 잡는다
     remote = False            # 영상 창을 띄울 수 없으면 브라우저로 본다. 명령으로 켤 때 정한다
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):
         tool, self.hooks, self.rack, self.others, margin = choose(name, hooks, scene, hung)
-        if "error" in tool:                                    # 걸 때 기울여야 들어간 공구는 똑바로 빼면 후크에 낀다
+        if "error" in tool and not self.straight_out:                                    # 걸 때 기울여야 들어간 공구는 똑바로 빼면 후크에 낀다
             raise Stop(f"{name}: 기울여서 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
         if tool["way"] == "fork":
             raise Stop(f"{name}: 손잡이 사이로 건 공구를 빼는 길이 아직 없습니다. 손으로 빼 주세요.")
         if self.grab:
             tool = {**tool, "grip": self.grab.grip, "width": self.grab.width,
                     "body": max(tool["width"], self.grab.width)}
-        self.tool = {**tool, "deep": min(PAD, tool.get("handle", tool["thick"]) / 2)}
+        self.tool = {**tool, "deep": tool.get("pull_deep") or min(PAD, tool.get("handle", tool["thick"]) / 2)}
         self.expected, self.wide = tool["width"], tool["width"] + hang.OPEN
         self.sticks = hang.rods(self.rack)
         self.rest = hang.rods(self.rack, [h[0] for h in self.hooks])
@@ -135,11 +138,11 @@ class Take(Return):
                     raise Stop(f"책상에 놓인 공구를 알 수 없습니다: {other}")
                 self.others.append(lying(tools[other], at, self.table))
         shift = np.asarray(self.shift, float)
-        if shift.shape != (2,) or not (np.abs(shift) <= SHIFT_LIMIT).all():
-            raise Stop(f"공구 자리 보정은 좌우 {SHIFT_LIMIT[0]:g}mm, 위아래 {SHIFT_LIMIT[1]:g}mm까지입니다.")
+        if shift.shape != (2,) or not (np.abs(shift) <= self.shift_limit).all():
+            raise Stop(f"공구 자리 보정은 좌우 {self.shift_limit[0]:g}mm, 위아래 {self.shift_limit[1]:g}mm까지입니다.")
         roll = self.grab.roll if self.grab else 0.0
         spare = hang.slack(tool, self.hooks, shift[0], roll)
-        if spare < 0:
+        if spare < 0 and not (self.recenter and tool["way"] == "head"):     # 얹은 머리는 들면 후크에서 벗어난다
             raise Stop(f"공구가 옆으로 {shift[0]:.1f}mm, {roll:.1f}도 벗어나 후크 여유를 {-spare:.1f}mm 넘습니다. 잘못 쟀거나 제대로 걸리지 않았습니다.")
         if tool["way"] == "hole" and abs(shift[1]) > margin:
             raise Stop(f"공구가 위아래로 {shift[1]:.1f}mm 벗어났는데 후크 여유는 {margin:.1f}mm입니다.")
@@ -244,7 +247,8 @@ class Take(Return):
         x, y, yaw = spot
         a = np.radians(yaw)
         xy = [x, y] - self.tool["grip"] * np.array([np.cos(a), np.sin(a)])
-        z = self.table + DROP + self.tool["thick"] / 2 + hang.reach(self.tool) - TCP_LENGTH - TIP
+        lying = {**self.tool, "deep": min(self.tool["deep"], max(self.tool["thick"], self.tool.get("handle", 0)) / 2)}      # 깊이 문 공구는 손끝이 책상에 닿지 않게 그만큼 위에서 놓는다
+        z = self.table + DROP + self.tool["thick"] / 2 + hang.reach(lying) - TCP_LENGTH - TIP
         turn = yaw + (-90 if self.camera_up else 90)
         F = posture.tool_pose(*xy, turn, z + ABOVE)
         middle = pose(posture.tool_pose(*(xy - [x, y] + MIDDLE[:2]), turn, MIDDLE[2]))
@@ -257,6 +261,9 @@ class Take(Return):
         points[-1] = points[-1][0], points[-1][1] + self.offset - self.rise
         points[-2:] = [(name, p + self.sunk) for name, p in points[-2:]]      # 걸린 깊이에서 똑바로 든 다음 막대를 따라 나온다
         points = [(name, p + self.beside * self.rack.r) for name, p in points]                  # 기울어 걸리면 거는 점과 잡을 곳이 벗어난 거리가 다르다
+        if self.recenter and abs(self.shift[0]) > 1:
+            middle_way = [(name, p - self.shift[0] * self.rack.r) for name, p in points[:-1]]
+            points = [*middle_way, *points[-2:]]             # 똑바로 들고, 가운데로 옮기고, 막대를 따라 나온다
         there = {**self.tool, "grip": self.below}
         grip_at, *pull = [hang.hand(p, there, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
         self.pull = np.array([grip_at, *pull]) - TCP_LENGTH * self.rack.n
@@ -301,6 +308,9 @@ class Take(Return):
                 Move("놓을 자리 위로", toward, True),
                 Move("내려놓기", down, True, self.release), Move("위로 빠지기", down[::-1], True),
                 Move("가운데로 돌아가기", toward[::-1], True), Move("홈포즈로", home, False)]
+
+    def missed(self, way):
+        """헛닫혀 아무것도 쥐지 않았을 때. way는 공구 앞에서 여기까지 온 길. 기본은 그 자리에 멈춰 사람에게 맡긴다."""
 
     def check(self):
         self.moves = None
@@ -371,6 +381,10 @@ class Take(Return):
             log.fatal(f"순응 제어 해제를 확인하지 못했습니다. 펜던트를 확인하세요. {e}")
             raise Stop("순응 제어 해제 실패") from e
 
+    def pull_goal(self, k, goal, b):
+        """self.pull의 k번째 점에서의 자세. 손 방향은 그대로 두고 자리만 옮긴다."""
+        return [*b, *goal[3:]]
+
     def soft_pull(self, lift, out):
         robot = self.robot
 
@@ -392,7 +406,7 @@ class Take(Return):
         def go():
             nonlocal begun, sent
             begun = False
-            robot.start_line(goal.copy(), LINE)
+            robot.start_line(list(goal), LINE)
             sent = time.monotonic()
 
         def left():
@@ -420,7 +434,7 @@ class Take(Return):
             robot.wait = 0.5
             check(self.pull[0], self.pull[0])
             for i, (a, b) in enumerate(zip(self.pull, self.pull[1:])):
-                goal[:3] = b
+                goal = self.pull_goal(i + 1, goal, b)
                 note = "이동: " + (lift if i == 0 else out).name
                 self.state()
                 self.watch(go, left, 2 * np.linalg.norm(b - a) / LINE + 8, note)
@@ -481,6 +495,8 @@ class Take(Return):
                         return False
                     width, got = self.fingers(move.width)
                     if not got or not abs(width - self.expected) < SLIP:
+                        if not got:
+                            self.missed(move.path)
                         raise Stop(f"잡은 폭이 다릅니다(예상 {self.expected:.1f}, 지금 {width:.1f}mm).")
                     self.held = width
                     log.info(f"잡았습니다: 폭 {width:.1f}mm")
