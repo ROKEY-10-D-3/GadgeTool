@@ -1,6 +1,6 @@
 import numpy as np
 
-from gt_vision.tool_outline import merge
+from gt_vision.tool_outline import merge, merge_named
 
 
 def mask(*rects):
@@ -31,3 +31,15 @@ def test_조금_벌어진_틈과_영상_가장자리():
 
 def test_빈_것은_버림():
     assert merge([mask()], [0.9]) == [] and merge([], []) == []
+
+
+def test_이름을_모아_확신도_높은_순으로_돌려줌():
+    (conf, line, votes), = merge_named([mask((50, 80, 200, 110)), mask((150, 80, 300, 110)), mask((60, 80, 210, 110))],
+                                       [0.6, 0.9, 0.4], ["cutter", "monkey_wrench", "cutter"])
+    assert conf == 0.9 and list(votes) == ["monkey_wrench", "cutter"] and votes["cutter"] == 0.6
+
+
+def test_이름이_없으면_빈_사전이고_merge는_예전과_같음():
+    a, b = [mask((10, 10, 100, 40)), mask((200, 100, 380, 140))], [0.5, 0.8]
+    assert [v for *_, v in merge_named(a, b)] == [{}, {}]
+    assert [(c, l.tolist()) for c, l in merge(a, b)] == [(c, l.tolist()) for c, l, _ in merge_named(a, b, ["x", "y"])]
