@@ -50,6 +50,7 @@ source install/setup.bash
 | [바닥 공구 집기](docs/tool_pick.md) | `tool_pick`, `tool_tilt`, `tool_balance`, 잡을 점 |
 | [그리퍼](docs/gripper.md) | `gripopen`, `gripclose`, `grip 50` |
 | [자 고정](docs/ruler_hold.md) | `ruler_task` |
+| [허공에 든 자 잡기](docs/ruler_catch.md) | `ruler_catch`(작업 중) |
 | [작업장 스캔](docs/scene_scan.md) | `scene_scan`, `overview`, 실시간 3D, 걸이 자리 확인 |
 | [공구 인식 모델](docs/tool_model.md) | YOLO 모델, 성능, 공구 자동 촬영 |
 | [작업장 맵](docs/scene/README.md) | 책상과 걸이판의 위치, 구멍 400개와 후크의 로봇 좌표 |
