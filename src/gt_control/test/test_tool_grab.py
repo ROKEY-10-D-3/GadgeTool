@@ -130,7 +130,7 @@ def test_run은_0mm_40N으로_잡아_들었다가_내려놓고_홈으로(tmp_pat
 def test_run에서_들다_놓치면_닫힌_채_올라가고_홈으로():
     f = GrabSlips(30, answers=("",) * 3)
     f.run(1)
-    assert f.lost and f.lowest > 0                            # 들다 놓쳤고, 손끝은 바닥에 닿지 않았다
+    assert f.slid_out and f.lowest > 0                            # 들다 놓쳤고, 손끝은 바닥에 닿지 않았다
     assert f.held is None and np.abs(f.q - tp.HOME).max() < 0.1
     assert [m for m in f.squeezes if m[0] < 10] == [(tg.SHUT, 40)]
 
@@ -294,3 +294,212 @@ def test_화살표는_구멍_반대쪽을_가리키고_잡을_곳은_구멍과_�
     at, deg = f.grip_now()
     (_, _, h_at), = f.hole_marks
     assert h_at < 0 < at                                     # 구멍은 화살표 반대쪽, 잡을 곳은 화살표 쪽
+
+
+def test_윤곽의_끝이_잘려도_공구가_그대로면_같은_곳을_같은_기준으로_잡음(monkeypatch):
+    """2026-12-28 사진: 몽키의 고리가 윤곽에서 빠져 같은 공구의 길이가 20mm쯤 달라졌다. 가운데가 10mm 옮겨져 '움직였다'고 했다."""
+    f, looks, find = GrabSim(30, answers=("",) * 3), [], tg.find
+
+    def cut(dep, K, T, *a, **kw):
+        looks.extend([1] if kw.get("at") is None else [])
+        if len(looks) < 2:
+            return find(dep, K, T, *a, **kw)
+        if kw.get("at"):                                      # 진짜 find는 잘리지 않은 윤곽의 가운데에서 세므로 그만큼 고쳐 준다
+            at, deg = kw["at"]
+            more = 9 * np.cos(np.radians(deg - 30))
+            kw.update(at=(at + more, deg))
+        got = find(dep, K, T, *a, **kw)
+        P, d = np.asarray(got.outline, float), np.radians(30)    # Enter 뒤: 손잡이 끝 18mm가 빠졌다
+        z = got.floor + got.top
+        s = (tg.to_plane(P, K, T, z) - SPOT) @ [np.cos(d), np.sin(d)]
+        middle = tuple(np.add(got.middle, 9 * np.array([np.cos(d), np.sin(d)])))
+        return got._replace(outline=P[s > s.min() + 18], middle=middle)
+    monkeypatch.setattr(tg, "find", cut)
+    f.run(1)
+    assert len(looks) == 2                                    # 다시 찾으라고 하지 않고 바로 잡았다
+    assert [m for m in f.squeezes if m[0] < 10] == [(tg.SHUT, 40)]
+
+
+@pytest.mark.parametrize("moved, cut, same", [((0, 0), 0, True), ((9, 0), 18, True), ((9, 0), 0, False), ((0, 9), 0, False), ((20, 0), 40, False)])
+def test_same_place는_끝이_잘린_것과_밀린_것을_가림(moved, cut, same):
+    f = GrabSim(30)
+    f.kept, f.kept_ends = (np.zeros(2), np.zeros(2), 0.0), (-100.0, 100.0)
+    x0, x1 = (-100 + cut, 100) if cut else (-100 + moved[0], 100 + moved[0])
+    flat = np.array([[x0, moved[1] - 10], [x1, moved[1] - 10], [x1, moved[1] + 10], [x0, moved[1] + 10]], float)
+    assert f.same_place(moved, 0.0, flat) is same
+    assert f.same_place(moved, 180.0, flat) is same           # 머리를 반대로 봐도 같다
+
+
+def test_잡을_곳의_색은_그_깊이와_함께_찍은_컬러로_봄():
+    f = GrabSim(30)
+    f.check()
+    dep = f.shots[0][1]
+    assert f.color_of(np.zeros_like(dep), f.q, 0.0, (0, 0), 0.0) is None   # 함께 찍은 컬러가 없다
+    f.colors = [(dep, np.full((720, 1280, 3), 60, np.uint8)), (np.zeros_like(dep), np.full((720, 1280, 3), 250, np.uint8))]
+    look = f.color_of(dep, f.q, TABLE + 24, SPOT, 30.0)
+    x = np.arange(-40, 41, 5.0)
+    assert np.allclose(look(x, np.full_like(x, 20.0), np.zeros_like(x))[..., 0], 60, atol=6)
+
+
+@pytest.mark.parametrize("neck, ok", [(6.5, True), (3.0, False)])
+def test_잡을_곳만_낮게_재지면_기준을_낮춰_다시_잼(monkeypatch, neck, ok):
+    """2026-12-28 사진 181927_02: 반짝이는 쇠 목이 6mm로 재져 멈췄다. 바닥과 가리지 못할 만큼 낮으면 그대로 멈춘다."""
+    f = GrabSim(0.0)
+    f.checking = True
+    f.begin()
+    _, dep, q = f.shots[0]
+    f.aim(dep, q)
+    at, _ = f.grip_now()
+    C = f.camera(q)
+    v, u = np.mgrid[0:720, 0:1280]
+    ray = np.stack([(u - 640) / 910, (v - 360) / 910, np.ones(u.shape)], -1) @ C[:3, :3].T
+    P = ray * dep[..., None].astype(float) + C[:3, 3]
+    low = (np.abs(P[..., 0] - SPOT[0] - at) < 14) & (P[..., 2] > TABLE + 3)
+    worn = dep.copy()
+    worn[low] = np.round((TABLE + neck - C[2, 3]) / ray[low][:, 2]).astype(dep.dtype)
+    f.outlines = [np.int32(f.found.outline)]                 # 컬러로 찾은 윤곽은 그대로다
+    first = f.found
+    if ok:
+        got = f.find(worn, q)
+        assert 5 < got.top < 8 and np.hypot(*np.subtract(got.grasp.point, first.grasp.point)) < 3
+    else:
+        with pytest.raises(Stop, match="높이를 잴 수 없"):
+            f.find(worn, q)
+
+
+def test_공구를_반대로_돌려_놓고_다시_찾으면_구멍도_다시_찾음():
+    """구멍을 처음 한 번만 찾아, 그 자리에서 반대로 돌려 놓으면 옛 구멍 쪽을 피해 진짜 구멍 쪽을 잡았다."""
+    f = HoleGrab(30, hole=(-80, 10.0), answers=("", "r", "", "", ""))
+    f.world = [BENCH, *hammer(deg=30, head=24.0)]
+    ask = f.ask
+
+    def turned(*a, **k):
+        said = ask(*a, **k)
+        if said == "r":
+            f.hole = (80, 10.0)
+        return said
+    f.ask = turned
+    f.run(1)
+    a = np.radians(30)
+    u = np.array([np.cos(a), np.sin(a)])
+    (p, _, _), = f.hole_marks
+    assert (p[:2] - SPOT) @ u == pytest.approx(80, abs=4)
+    assert (f.kept[1] - SPOT) @ u < 0                        # 새 구멍과 먼 쪽을 잡는다
+
+
+def test_구멍을_찾다_멈췄으면_다음에_다시_찾음():
+    f = HoleGrab(30, hole=(-80, 10.0), answers=("",) * 5)
+    shots, tries = f.close_shots, []
+
+    def first_fails():
+        tries.append(1)
+        if len(tries) == 1:
+            raise Stop("시험으로 멈춤")
+        return shots()
+    f.close_shots = first_fails
+    f.run(1)
+    assert len(tries) == 2 and len(f.hole_list) == 1
+
+
+class HoleSlips(Slips, HoleGrab):
+    when = "들기"
+
+
+class SideHoleSlips(Slips, tg.FacesHole, wt.Side, HoleGrab):
+    when = "들기"
+    connect_gripper = GrabSim.connect_gripper
+
+
+@pytest.mark.parametrize("sim", [HoleSlips, SideHoleSlips])
+@pytest.mark.parametrize("when, looks", [("들기", 2), ("", 1)])
+def test_놓쳤으면_구멍부터_다시_찾고_잘_내려놓았으면_그대로_씀(sim, when, looks):
+    f = sim(30, hole=(-80, 10.0), answers=("",) * 8)
+    f.stuck, f.when = False, when
+    if sim is SideHoleSlips:
+        f.side_eye = FakeSide(f, 0.0)
+    shots, tries = f.close_shots, []
+    f.close_shots = lambda: (tries.append(1), shots())[1]
+    f.run(2)
+    assert len(tries) == looks and len(f.hole_list) == 1
+
+
+def test_내려놓을_때_조금_밀린_공구는_자리를_새로_정함():
+    """SAME(5mm) 안쪽으로 밀린 것을 그대로라고 보아 옛 좌표를 잡으면, 공구에서는 그만큼 다른 곳을 문다."""
+    f = GrabSim(30)
+    f.begin()
+    _, dep, q = f.look("")
+    f.aim(dep, q)
+    before = np.array(f.found.grasp.point)
+    f.asked = False                                          # 잡고 내려놓았다
+    push = 4.0 * np.array([np.cos(np.radians(30)), np.sin(np.radians(30))])
+    f.world = [BENCH, *hammer(at=SPOT + push, deg=30)]
+    _, dep, q = f.look("")
+    f.aim(dep, q)
+    assert np.hypot(*(np.array(f.found.grasp.point) - before - push)) < 2
+
+
+@pytest.mark.parametrize("deg", [0, 110, 250])
+def test_고른_자리를_그대로_잡음(deg):
+    """고른 뒤 둘레 3mm에서 더 넓게 닿는 곳으로 옮기던 것이, 몽키에서 +13mm를 +10mm(고무 경계 쪽)로 끌고 갔다."""
+    f = GrabSim(deg)
+    f.checking, f.roi = True, tp.WHOLE
+    f.begin()
+    _, dep, q = f.shots[0]
+    f.aim(dep, q)
+    assert np.hypot(*(np.array(f.found.grasp.point) - f.kept[1])) < 1.0
+
+
+@pytest.mark.parametrize("hole, warned", [((-80, 10.0), False), (None, True)])
+def test_구멍을_못_찾았으면_Enter를_물을_때_알림(monkeypatch, hole, warned):
+    f, seen = HoleGrab(30, hole=hole, answers=("", "", "", "")), []
+    monkeypatch.setattr(tg.Balance, "ask", lambda self, text, note, draw=None: (seen.append(note), self.answers.pop(0))[1], raising=False)
+    f.run(1)
+    assert any("구멍 못 찾음" in t for t in seen) is warned
+
+
+# 색으로 구멍을 못 찾는 은색 고리 (2026-12-30 실기)
+K_RING, T_RING = np.array([[910.0, 0, 640], [0, 910.0, 360], [0, 0, 1]]), np.diag([1.0, -1, -1, 1])
+T_RING[:3, 3] = 0, 0, 300                                    # 책상(0)에서 300mm 위에서 똑바로 내려다본다
+
+
+def ring_shot(inside=0.0, wall=60):
+    """흰 책상 위의 높이 10mm인 은색 막대 끝에 지름 16mm 고리가 있는 사진 (컬러, 깊이, 막대 윤곽). inside: 고리 안의 높이, wall: 안쪽 벽의 밝기"""
+    mm = 910 / 290
+    bgr = np.full((720, 1280, 3), 205, np.uint8)
+    dep = np.full((720, 1280), 300, np.uint16)
+    line = np.int32([[640 - 13 * mm, 360 - 13 * mm], [640 + 80 * mm, 360 - 13 * mm], [640 + 80 * mm, 360 + 13 * mm], [640 - 13 * mm, 360 + 13 * mm]])
+    cv2.fillPoly(bgr, [line], (190, 190, 190))
+    cv2.fillPoly(dep, [line], 290)
+    for r in np.arange(8 * mm, 4 * mm, -1):                  # 안쪽 벽은 위쪽 테두리에서 가장 어둡고 책상 쪽으로 차츰 밝아진다
+        cv2.circle(bgr, (640, 360), round(r), (int(np.interp(r, [4 * mm, 8 * mm], [205, wall])),) * 3, -1)
+    cv2.circle(dep, (640, 360), round(8 * mm), int(300 - inside), -1)
+    return bgr, dep, line
+
+
+def test_책상과_색이_비슷한_고리를_벽과_깊이로_찾는다():
+    bgr, dep, line = ring_shot()
+    found = tg.ring_holes(bgr, dep, line, K_RING, T_RING, 0.0, 10.0)
+    assert found
+    best = min(found, key=lambda h: h.width)
+    assert np.hypot(best.x, best.y) < 1.5 and 11 < best.width < 18
+
+
+@pytest.mark.parametrize("shot", [dict(inside=9.0), dict(wall=195)])
+def test_막힌_원과_벽이_없는_원은_구멍이_아니다(shot):
+    bgr, dep, line = ring_shot(**shot)
+    assert not tg.ring_holes(bgr, dep, line, K_RING, T_RING, 0.0, 10.0)
+
+
+def test_구멍을_가까이_찍은_뒤_처음_윤곽과_사진으로_돌아온다():
+    f = HoleGrab(hole=(-80, 14))
+    look = f.look
+    kept = {}
+
+    def shots():
+        kept.update(lines=f.outlines, bgr=f.bgr)
+        f.outlines, f.bgr = [np.int32([[0, 0], [9, 0], [9, 9]])], np.zeros((720, 1280, 3), np.uint8)   # 실기에서는 가까이 찍은 사진의 것으로 바뀌었다
+        return []
+    f.close_shots, f.close_holes = shots, lambda: ([], [])
+    _, dep, q = look("처음")
+    f.look_holes(dep, q)
+    assert f.outlines is kept["lines"] and f.bgr is kept["bgr"]

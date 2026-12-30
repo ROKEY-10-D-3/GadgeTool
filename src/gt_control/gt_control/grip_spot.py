@@ -22,6 +22,11 @@ AWAY = 0.1                    # 구멍에서 1mm 멀어질 때마다 옆면이 �
 EDGE = 3.0                    # 옆면 굽음을 손끝 면보다 양쪽으로 이만큼(mm) 더 넓게 잰다. 화면 윤곽(YOLO)은 가늘어지는 곳을 완만하게 그려
                               # 손끝 면 안에서는 굽음이 작게(1.5mm) 나왔다. 임시값
 FLAT = 1.0                    # 옆면 굽음이 이보다 작으면(mm) 곧은 것으로 본다. 윤곽의 잡음 정도. 임시값
+SEAM, PLAIN = 0.12, 8.0       # 손끝 면 안에서 색이 PLAIN보다 더 바뀌면, 1만큼 바뀔 때마다 옆면이 SEAM(mm) 더 굽은 것으로 친다. 고무가 쇠로 바뀌는 곳에는
+                              # 턱이 있는데 화면 윤곽은 이를 뭉갠다. 2026-12-28, 12-30 실기에서 그 경계에 걸친 자리는 모두 놓치고 쇠 목 안은 4번 모두 버텼다.
+                              # 12-28 몽키 사진 27장에 맞춘 임시값(test/data/monkey_1228.json)
+SIDES = np.array([-0.4, -0.35, -0.3, 0.3, 0.35, 0.4])   # 색을 볼 곳. 폭의 가운데가 0, 옆면이 ±0.5
+LIGHT = 0.3                   # 밝기의 변화는 이만큼만 친다. 검은 고무와 쇠는 밝기로만 갈리지만, 쇠의 빛 반사도 밝기를 바꾼다
 
 
 class Spot(NamedTuple):
@@ -32,6 +37,7 @@ class Spot(NamedTuple):
     width: float              # 잡을 곳에서 손끝 면(FACE)에 닿는 가장 넓은 폭. 잡을 곳이 없으면 0
     why: str                  # 사람에게 보여 줄 설명
     bend: float = 0.0         # 잡을 곳에서 손끝 면에 닿는 두 옆면 가운데 더 굽은 쪽의 굽음(mm)
+    seam: float = 0.0         # 잡을 곳의 손끝 면 안에서 색이 바뀌는 정도. PLAIN보다 크면 재질의 경계에 걸쳤을 수 있다
     bends: str = ""           # 중심 둘레 5mm마다의 옆면 굽음(로그용)
 
 
@@ -84,11 +90,46 @@ def bend(x, wide, y, v):
     return float(max(sides))
 
 
-def pick(x, wide, goal, holes=(), slack=SLACK, y=None):
+def tint(bgr, K, T, z, mid, deg, x, wide, y):
+    """_profile의 자리(x)마다 두 옆면 안쪽의 공구 색 [자리, 옆면, (L, a, b)]. 화면 밖은 nan.
+    폭의 가운데는 보지 않는다. 손끝이 닿는 곳이 아니고, 손잡이에 붙은 상표 때문에 경계로 잘못 보았다(12-24 플라스틱 몽키 사진).
+    K: 카메라 행렬, T: 로봇에서 본 카메라(4x4), z: 공구 윗면의 높이"""
+    a = np.radians(deg)
+    u, n = np.array([np.cos(a), np.sin(a)]), np.array([-np.sin(a), np.cos(a)])
+    side = np.asarray(y, float)[:, None] + np.asarray(wide, float)[:, None] * SIDES
+    P = np.asarray(mid, float) + np.asarray(x, float)[:, None, None] * u + side[..., None] * n
+    C = (np.concatenate([P, np.full(side.shape + (1,), float(z))], -1) - T[:3, 3]) @ T[:3, :3]
+    px, py = (np.float32(C[..., i] / C[..., 2] * K[i, i] + K[i, 2]) for i in (0, 1))
+    lab = cv2.cvtColor(cv2.GaussianBlur(bgr, (5, 5), 0), cv2.COLOR_BGR2LAB)
+    got = cv2.remap(lab, px, py, cv2.INTER_LINEAR).astype(float)
+    got[(px < 0) | (py < 0) | (px > bgr.shape[1] - 1) | (py > bgr.shape[0] - 1)] = np.nan
+    got = got.reshape(len(got), 2, -1, 3)
+    out = np.full((len(got), 2, 3), np.nan)
+    seen = ~np.isnan(got[..., 0]).all(2)
+    out[seen] = np.nanmedian(got[seen], 1)
+    return out
+
+
+def seam(x, color, v):
+    """v에서 손끝 면(양쪽 EDGE 더)에 닿는 두 옆면의 색이 바뀌는 정도. 재질의 경계는 양쪽에서 함께 바뀌므로 덜 바뀐 쪽을 쓴다. 색을 모르면 0"""
+    if color is None:
+        return 0.0
+    sides = []
+    for q in np.moveaxis(np.asarray(color, float)[np.abs(np.asarray(x, float) - v) <= FACE / 2 + EDGE], 1, 0):
+        q = q[~np.isnan(q).any(1)]
+        if len(q) < 5:
+            return 0.0
+        low, high = np.percentile(q, [5, 95], axis=0)
+        sides.append(np.linalg.norm((high - low) * [LIGHT, 1.0, 1.0]))
+    return float(min(sides))
+
+
+def pick(x, wide, goal, holes=(), slack=SLACK, y=None, color=None):
     """x, wide, y(_profile의 긴 방향 위치, 폭, 가운데의 옆 위치)에서 goal 가까이 두 옆면이 곧고 구멍과 먼 곳 -> (잡을 곳, 그곳의 폭, 굽음).
     없으면 (None, 0, 0). goal에서 slack 안을 먼저 보고, 없으면 공구 전체에서 goal에 가장 가까운 곳을 고른다.
     손끝 면 안에서 폭이 바뀌면(턱) 들 때 가는 쪽으로 밀려나고(2026-12-28 실기), 옆면이 볼록하면 한 점으로만 닿아 미끄러진다(2026-12-30 실기).
-    손가락이 못 벌어질 만큼 넓은 곳과 구멍 위는 뺀다. y를 주지 않으면 공구가 곧다고 보고 폭만 본다."""
+    손가락이 못 벌어질 만큼 넓은 곳과 구멍 위는 뺀다. y를 주지 않으면 공구가 곧다고 보고 폭만 본다.
+    color(tint의 결과)를 주면 색이 바뀌는 곳, 곧 재질의 경계에 걸치는 자리를 피한다."""
     x, wide = np.asarray(x, float), np.asarray(wide, float)
     y = np.zeros_like(x) if y is None else np.asarray(y, float)
     spots = np.arange(x[0] + FACE / 2, x[-1] - FACE / 2 + 1e-6, STEP)
@@ -99,7 +140,8 @@ def pick(x, wide, goal, holes=(), slack=SLACK, y=None):
             continue
         far, b = abs(v - goal), bend(x, wide, y, v)
         gap = min((abs(v - at) for at, _ in holes), default=0.0)               # 가장 가까운 구멍까지
-        cost = max(b, FLAT) + LEAN * far - AWAY * gap + (0.0 if far <= slack else 1000.0 + far)   # slack 밖은 안에 없을 때만
+        edge = SEAM * max(0.0, seam(x, color, v) - PLAIN)
+        cost = max(b, FLAT) + edge + LEAN * far - AWAY * gap + (0.0 if far <= slack else 1000.0 + far)   # slack 밖은 안에 없을 때만
         if cost < best[0]:
             best = (cost, float(v), float(w.max()), b)
     return best[1:]
@@ -115,17 +157,21 @@ def bends(x, wide, y, goal, step=5.0, slack=SLACK):
     return " ".join(out)
 
 
-def choose(flat, mid, deg, holes=(), center=None, name="면적 중심"):
+def choose(flat, mid, deg, holes=(), center=None, name="면적 중심", color=None):
     """중심을 구하고 그 근처의 잡을 곳을 고른다 -> Spot. holes: [(긴 방향 거리, 지름)]
-    center: 미리 구한 (긴 방향 거리, 옆 거리, 공구 위인지). 없으면 면적 중심을 쓴다. name: 설명에 쓸 중심의 이름"""
+    center: 미리 구한 (긴 방향 거리, 옆 거리, 공구 위인지). 없으면 면적 중심을 쓴다. name: 설명에 쓸 중심의 이름.
+    color: _profile의 (x, 폭, 가운데) -> tint의 결과. 없으면 색을 보지 않는다"""
     center, across, on = center or area_center(flat, mid, deg)
     x, wide, y = _profile(np.asarray(flat, float).reshape(-1, 2), np.asarray(mid, float), deg)
-    at, width, b = pick(x, wide, center, holes, y=y)
+    color = color(x, wide, y) if color else None
+    at, width, b = pick(x, wide, center, holes, y=y, color=color)
     where = f"{name}: 가운데에서 {center:+.0f}mm" + ("" if on else f" (공구 밖, 옆으로 {across:+.0f}mm)")
     if at is None:
         return Spot(center, across, on, None, 0.0, f"{where}. 손가락이 들어가면서 구멍이 아닌 곳이 없습니다")
     there = bend(x, wide, y, center)
     said = f"{name} 바로 그곳" if abs(at - center) < 0.5 else f"{name}에서 {at - center:+.0f}mm 옮긴 곳(가운데에서 {at:+.0f}mm)"
     near = f", 중심에서는 {there:.1f}mm" if there is not None and abs(at - center) >= 0.5 else ""
-    return Spot(center, across, on, at, width, f"{where}. 잡을 곳: {said}, 폭 {width:.0f}mm, 옆면 굽음 {b:.1f}mm{near}", b,
+    s = seam(x, color, at)
+    crossing = f", 색이 바뀌는 경계에 걸침({s:.0f})" if s > PLAIN else ""
+    return Spot(center, across, on, at, width, f"{where}. 잡을 곳: {said}, 폭 {width:.0f}mm, 옆면 굽음 {b:.1f}mm{near}{crossing}", b, s,
                 bends(x, wide, y, center))

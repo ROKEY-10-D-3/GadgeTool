@@ -49,7 +49,7 @@ from gt_control import grip, grip_spot, register_hole, settings, torque_log
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.tool_balance import Balance, webcam_mean
-from gt_control.tool_pick import ABOVE, HOLD, TALLEST, WHOLE, Dropped, Pick, find, grip_options
+from gt_control.tool_pick import ABOVE, HOLD, LOWEST, TALLEST, WHOLE, Blocked, Dropped, Pick, find, grip_options
 from gt_control.tool_shoot import PUSH_LIMIT, Web
 from gt_control.tool_tilt import LIFT, RELEASE, Tilt
 from gt_control.webcam_tilt import Side
@@ -61,10 +61,43 @@ CLEAR = -1.0                  # 놓쳐 다 오므라들었을 때 손끝과 바�
                               # 놓쳐 0mm까지 오므라들면 손끝이 책상을 1mm쯤 누른다(쥐는 힘 한도 안)
 LIFTING = "이동: 들기"         # 힘 검사를 끄는 이동
 SAME, SAME_DEG = 5.0, 5.0     # 공구의 가운데가 이만큼(mm), 방향이 이만큼(도) 안이면 앞에서 정한 잡을 곳을 그대로 쓴다. tool_pick.same_tool과 같은 5mm
+CUT = 25.0                    # 윤곽의 한쪽 끝이 이만큼(mm)까지 잘리거나 늘어도, 반대쪽 끝이 그대로면 공구는 그대로다. 몽키의 고리가 윤곽에서 빠질 때가 있어
+                              # 같은 공구의 길이가 184~206mm로 나왔다(2026-12-28 사진 27장)
 GOOD_TILT = 20.0              # 웹캠으로 본 기울기가 이 안(도)이면 잘 잡은 것으로 본다. 2026-12-30 사용자 요청(무게중심 찾기의 수평 3도보다 넓다)
 VIEW_Z = 216.0                # 웹캠으로 볼 TCP 높이(mm). 관절 홈(0, 0, 90, 0, 90, 0)의 TCP 높이(webcam_tilt.VIEWS의 설명)
 HOLE_FAR = 70.0               # 구멍은 공구 가운데에서 이만큼(mm) 넘게 떨어진 끝 쪽의 가장 넓은 것 하나만 본다. 2026-12-30 사용자 요청
+RING_LOW = 0.4                # ring_holes: 원 안이 공구 높이의 이 몫보다 낮아야 뚫린 것으로 본다
+LOW = 5.0                     # 잡을 곳만 낮게 재졌으면(반짝이는 쇠 목은 9mm인데 6mm로 나올 때가 있다. 2026-12-28 사진) 바닥에서 이만큼(mm)까지 낮춰 다시 잰다
 COVER = 0.3                   # 윤곽 안 픽셀 가운데 깊이가 있는 것이 이 비율보다 적으면 부피 중심을 믿지 않는다
+
+
+def ring_holes(bgr, dep, line, K, T, floor, top):
+    """가까이 찍은 사진에서 어두운 안쪽 벽이 두른 동그란 구멍 [register_hole.Hole]. line은 공구 윤곽(픽셀), floor와 top은 책상과 공구 윗면(로봇 좌표 mm).
+    은색 고리가 흰 책상과 색이 비슷하면(색차 4~24) 색으로는 구멍을 가리지 못한다(2026-12-30 15:23 실기). 원을 찾고, 그 안이 깊이로
+    책상 가까이 내려가는 것만 받는다. 같은 날 사진 4장에서 고리는 바닥에서 0.6~4.4mm, 나사 같은 가짜 원은 모두 8mm가 넘었다."""
+    m = cv2.fillPoly(np.zeros(bgr.shape[:2], np.uint8), [np.int32(np.round(line))], 1)
+    _, mm = register_hole._size(line, K, T, top)
+    x0, y0, w, h = cv2.boundingRect(cv2.dilate(m, register_hole._disk(4 / mm)))
+    gray = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+    crop = cv2.resize(gray[y0:y0 + h, x0:x0 + w], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    found = cv2.HoughCircles(crop, cv2.HOUGH_GRADIENT, 1, minDist=12 / mm, param1=80, param2=16, minRadius=int(8 / mm), maxRadius=int(24 / mm))
+    height, out = register_hole.height_map(dep, K, T) - floor, []
+    v, u = np.mgrid[:m.shape[0], :m.shape[1]]
+    for cx, cy, r in (() if found is None else found[0] / 2):
+        cx, cy = cx + x0, cy + y0
+        far = np.hypot(u - cx, v - cy)
+        deep, rim = height[far < 0.55 * r], (far > 1.15 * r) & (far < 1.45 * r)
+        deep = deep[~np.isnan(deep)]
+        wall = np.percentile(gray[(far > 0.7 * r) & (far < 1.05 * r)], 20)
+        if len(deep) < 20 or np.percentile(deep, 20) > RING_LOW * (top - floor) or (m[far < 1.3 * r] > 0).mean() < 0.6:
+            continue                                         # 막힌 곳(나사, 무늬)이거나 공구 밖
+        if np.median(gray[far < 0.55 * r]) - wall < 10 or np.median(gray[rim]) - wall < 20:
+            continue                                         # 둘레에 어두운 벽이 없다
+        x, y = to_plane(np.array([[cx, cy]]), K, T, top)[0]
+        d, a = 2 * r * mm, np.linspace(0, 2 * np.pi, 40)
+        out.append(register_hole.Hole(float(x), float(y), float(d), float(d), float(np.pi * d * d / 4), "circle",
+                                      np.int32(np.c_[cx + r * np.cos(a), cy + r * np.sin(a)])))
+    return out
 
 
 class Grab(Balance):
@@ -81,6 +114,9 @@ class Grab(Balance):
     result = None             # 마지막으로 잡아 본 결과(meta.json의 grab)
     prefer_hole = True        # 구멍을 찾았으면 손목 카메라가 구멍 쪽을 향하게 잡는다(camera_toward_hole)
     view_z = VIEW_Z           # 웹캠으로 볼 때 이 높이(TCP mm)까지 든다(webcam_tilt.Side.view_height가 읽는다)
+    colors = ()               # 최근에 찍은 [(깊이, 컬러)]. 잡을 곳의 색을 볼 때, 구멍을 가까이 찍은 것이 아니라 그 깊이와 함께 찍은 컬러를 쓴다
+    kept_ends = None          # kept를 정할 때의 윤곽 양 끝. kept의 가운데에서 kept의 긴 방향으로 mm
+    asked = False             # 찾아서 물어봤는데 아직 잡지 않았는지. 그대로 다시 찾으면 사람이 공구를 다시 놓았거나 r을 누른 것이다
     kept = None               # 앞에서 정한 (공구 가운데 xy, 잡을 곳 xy, 긴 방향). 공구가 그대로면 같은 곳을 잡는다
 
     def watch(self, go, left, limit, text):
@@ -141,12 +177,15 @@ class Grab(Balance):
 
     def find(self, dep, q):
         """공구 전체를 찾고, 중심 근처의 잡을 곳을 다시 찾는다. 끝까지 오므리게 close_to를 SHUT으로 바꾼다."""
-        def look(at=None, within=None):
-            return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines, at=at, within=within)
+        def look(at=None, lowest=LOWEST):                    # grip_spot이 고른 자리를 그대로 쓴다. 둘레 3mm에서 더 넓게 닿는 곳으로 옮기게 두면 고무 경계 쪽으로 끌려갔다
+            return find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines, at=at, exact=at is not None, lowest=lowest)
         whole = look()
         z = whole.floor + whole.top
         flat = to_plane(whole.outline, self.K, self.camera(q), z)
         mid, deg = whole.middle, whole.grasp.handle_deg
+        same = self.kept is not None and self.same_place(mid, deg, flat)
+        if same:                                             # 윤곽의 끝이 잘리면 가운데가 옮겨진다. 구멍과 잡을 곳은 처음의 가운데에서 센다
+            mid = tuple(self.kept[0])
         area = grip_spot.area_center(flat, mid, deg)
         center, name = area, "면적 중심"
         if self.center == "volume":
@@ -162,7 +201,7 @@ class Grab(Balance):
             holes = self.holes_at(deg)
             area = (-area[0], -area[1], area[2])
             center = (-center[0], -center[1], center[2])
-        self.spot = s = grip_spot.choose(flat, mid, deg, holes, center, name)
+        self.spot = s = grip_spot.choose(flat, mid, deg, holes, center, name, self.color_of(dep, q, z, mid, deg))
         a = np.radians(deg)
         u, n = np.array([np.cos(a), np.sin(a)]), np.array([-np.sin(a), np.cos(a)])
         self.hole_marks = tuple((np.r_[np.asarray(mid) + at * u, z], size, at) for at, size in holes)   # 공구를 옮겨도 지금 자리에 그린다
@@ -171,19 +210,33 @@ class Grab(Balance):
         if s.bends:
             log.info(f"옆면 굽음(가운데에서 mm:굽음 mm, 구멍은 -쪽): {s.bends}")
         at = s.at
-        if self.kept is not None and self.same_place(mid, deg) and not grip_spot.blocked(
+        if same and not grip_spot.blocked(
                 old := float(np.subtract(self.kept[1], mid) @ u), holes):   # 머리 쪽을 반대로 봐도 같은 자리가 된다. 구멍에 걸리면 다시 정한다
             if at is None or abs(old - at) > 0.5:
                 log.info(f"공구가 그대로라 앞에서 정한 자리(가운데에서 {old:+.0f}mm)를 그대로 잡습니다.")
             at = old
         if at is None:
             raise Stop(s.why)
+        if holes:
+            log.info(f"잡을 곳은 구멍에서 {at - holes[0][0]:.0f}mm 떨어진 곳입니다. 여러 번 잡은 것을 견줄 때는 이 값을 봅니다(가운데는 윤곽에 따라 흔들립니다).")
+        own = at + float(np.subtract(mid, whole.middle) @ u)      # find는 이번 윤곽의 가운데에서 센다
         try:
-            f = look((at, deg), (at - 3, at + 3))
+            try:
+                f = look((own, deg))
+            except Blocked:                                  # 옆에 다른 물건이 있으면 다시 재도 같다
+                raise
+            except Stop as e:
+                f = look((own, deg), LOW)
+                log.info(f"{e} -> 바닥에서 {LOW:.0f}mm까지 낮춰 다시 재니 높이 {f.top:.1f}mm입니다.")
         except Stop as e:
             raise Stop(f"정한 자리 {at:+.0f}mm를 잡을 수 없습니다: {e}") from e
+        if not same:
+            s = (flat - mid) @ u
+            self.kept_ends = float(s.min()), float(s.max())
+        elif (deg - self.kept[2] + 90) % 360 > 180:          # 처음과 반대로 보면 양 끝도 뒤집힌다
+            self.kept_ends = -self.kept_ends[1], -self.kept_ends[0]
         self.kept = np.asarray(mid, float), np.asarray(mid, float) + at * u, deg
-        return f._replace(grasp=f.grasp._replace(close_to=SHUT, handle_deg=deg))
+        return f._replace(middle=tuple(float(v) for v in mid), grasp=f.grasp._replace(close_to=SHUT, handle_deg=deg))
 
     def holes_at(self, deg):
         """구멍들을 긴 방향 deg로 본 자리로. 같은 공구를 머리 쪽을 반대로 보았으면 부호를 바꾼다."""
@@ -195,12 +248,29 @@ class Grab(Balance):
         mid, grip_xy, deg = self.kept
         return register_hole.along(grip_xy, mid, deg), deg
 
-    def same_place(self, mid, deg):
+    def color_of(self, dep, q, z, mid, deg):
+        """grip_spot.choose에 줄, 자리마다의 공구 색을 재는 함수. 이 깊이와 함께 찍은 컬러가 없으면 None(색을 보지 않는다)"""
+        bgr = next((b for d, b in self.colors if d is dep), None)
+        if bgr is None:
+            return None
+        return lambda x, wide, y: grip_spot.tint(bgr, self.K, self.camera(q), z, mid, deg, x, wide, y)
+
+    def same_place(self, mid, deg, flat=None):
         """앞에서 잡을 곳을 정한 공구가 그 자리, 그 방향 그대로인지. 중심은 찍을 때마다 몇 mm씩 흔들려 잡을 곳이 폭이 바뀌는 턱의
         이쪽저쪽으로 오가면, Enter 뒤 다시 찾을 때 공구가 움직인 것으로 잘못 보았다(2026-12-30 실기: -5mm와 +10mm를 오감)."""
         middle, _, axis = self.kept
         turned = abs((deg - axis + 90) % 180 - 90)               # 머리를 반대로 본 것은 같은 방향이다
-        return np.hypot(*np.subtract(mid, middle)) <= SAME and turned <= SAME_DEG
+        if turned > SAME_DEG:
+            return False
+        moved = np.subtract(mid, middle)
+        if np.hypot(*moved) <= SAME:
+            return True
+        if flat is None or self.kept_ends is None:
+            return False
+        a = np.radians(axis)                                     # 윤곽의 한쪽 끝만 잘린 것인지. 공구가 밀렸으면 양 끝이 함께 옮겨진다
+        s = (np.asarray(flat, float) - middle) @ [np.cos(a), np.sin(a)]
+        ends = sorted(abs(new - old) for new, old in zip((s.min(), s.max()), self.kept_ends))
+        return bool(abs(moved @ [-np.sin(a), np.cos(a)]) <= SAME and ends[0] <= SAME and ends[1] <= CUT)
 
     def paint(self, img):
         img = self.paint_holes(super().paint(img))
@@ -240,11 +310,16 @@ class Grab(Balance):
     def look(self, text):
         shot = super().look(text)
         self.bgr = shot[0]                                   # 구멍을 찾을 때 처음 사진의 컬러도 쓴다
+        self.colors = [*self.colors[-3:], (shot[1], shot[0])]
         return shot
 
     def aim(self, dep, q):
         """run에서 처음 찾을 때는 잡을 곳을 정하기 전에 구멍부터 가까이 찍어 찾는다. 그래서 잡을 곳은 구멍을 피해 한 번만 정하고,
         Enter를 묻는 화면에 구멍과 함께 보인다(2026-12-30 사용자 요청: 구멍 전에 잡을 곳을 한 번 더 정하던 것을 없앤다)."""
+        self.kept = self.kept_ends = None                    # 앞에서 정한 자리는 Enter 전후로만 이어 쓴다. 내려놓을 때 밀린 공구에 옛 좌표를 쓰면 잡을 때마다 자리가 옮겨진다
+        if self.asked and self.find_holes:                   # 공구를 돌려 놓았으면 앞의 구멍은 반대쪽 끝일 수 있다. 구멍부터 다시 찾는다
+            self.hole_shot, self.holes, self.hole_list, self.hole_marks = None, (), (), ()
+        self.asked = True
         if self.find_holes and self.hole_shot is None and not self.checking:
             self.look_holes(dep, q)
         return super().aim(dep, q)
@@ -252,6 +327,7 @@ class Grab(Balance):
     def look_holes(self, dep, q):
         """공구 전체 윤곽만 찾고, 손목 카메라를 공구 양 끝 위로 내려 가까이 찍어 구멍을 찾은 뒤 처음 자리로 돌아온다(Balance.close_shots).
         구멍 자리는 그 윤곽의 가운데와 긴 방향으로 잰다. 팔은 공중에서만 움직인다."""
+        lines, bgr = self.outlines, getattr(self, "bgr", None)
         f = self.found = find(dep, self.K, self.camera(q), self.table, q, self.roi, self.outlines)
         self.hole_shot = dict(bgr=getattr(self, "bgr", None), dep=dep, T=self.camera(q), found=f)
         self.show("구멍을 찾으러 공구 양 끝을 가까이 봅니다")
@@ -260,6 +336,8 @@ class Grab(Balance):
             got, drawn = self.hole_shot["holes"] = self.close_holes()
         finally:
             self.found = None                                # 잡을 곳은 aim이 다시 정한다
+            self.outlines, self.bgr = lines, bgr             # 가까이 찍으며 바뀐 것을 처음 사진의 것으로 되돌린다. 잡을 곳은 처음 깊이로 정하는데
+                                                             # 윤곽이 다른 자리의 것이면 버려져, 뭉개진 깊이 윤곽을 썼다(2026-12-30 15:23 실기)
         if drawn:
             folder = os.path.join(settings.DATA_DIR, time.strftime("grab_holes_%m%d_%H%M%S"))
             os.makedirs(folder, exist_ok=True)
@@ -268,9 +346,19 @@ class Grab(Balance):
             log.info(f"구멍을 그린 사진: {folder}")
         mid, self.hole_deg = f.middle, f.grasp.handle_deg
         got = self.biggest_hole(got, mid)
+        if not got:                                          # 색으로 못 찾으면 동그란 고리를 찾는다
+            top = f.floor + f.top
+            rings = [h for c in self.hole_shot["close"]
+                     for h in ring_holes(c["bgr"], c["dep"], self.close_outline(f, self.hole_shot["T"], c["T"], 0.0), self.K, c["T"], f.floor, top)]
+            rings = [h for h in rings if abs(register_hole.along((h.x, h.y), mid, self.hole_deg)) >= HOLE_FAR]
+            got = sorted(rings, key=lambda h: h.width)[:1]   # 고리의 바깥 테두리를 함께 찾기도 한다. 작은 쪽이 구멍이다
+            if got:
+                log.info("색으로는 못 찾아 동그란 고리의 어두운 안쪽 벽과 깊이로 찾았습니다.")
         self.holes = tuple((register_hole.along((h.x, h.y), mid, self.hole_deg), float(max(h.width, h.length))) for h in got)
         self.hole_list = [dict(at_mm=round(h_at, 1), width_mm=round(float(h.width), 1), length_mm=round(float(h.length), 1), by=h.by)
                           for h, (h_at, _) in zip(got, self.holes)]
+        if not got:
+            log.warning("구멍을 찾지 못했습니다. 끝에 구멍이 있는 공구면 Enter 대신 r을 눌러 다시 찾으세요. 구멍을 모르면 고무 손잡이를 고를 수 있습니다.")
         top = f.floor + f.top
         self.hole_marks = tuple((np.array([h.x, h.y, top]), size, h_at) for (h_at, size), h in zip(self.holes, got))
         for (h_at, size), h in zip(self.holes, got):
@@ -327,10 +415,12 @@ class Grab(Balance):
     def once(self):
         """정한 곳을 끝까지 오므려 잡는다. 웹캠을 쓰면(webcam_tilt.Side가 앞에 끼면) 웹캠 앞으로 옮겨 수평인지 보고 무게를 잰다.
         아니면 LIFT만 들어 HOLD초 버틴 뒤 RELEASE 위에서 내려놓는다. (성공했는지, 까닭)"""
+        self.asked = False                                   # 잡고 내려놓은 뒤에는 구멍을 다시 찾지 않는다
         if self.side_eye:
             self.saved = self.verdict = None
             ok, why = Tilt.once(self)                        # 잡기, 들기, 웹캠 앞에서 재기(both), 내려놓기, 빈손으로 재기, 기록(conclude)
             if self.saved is None:                           # 도중에 놓쳤다
+                self.asked = True                            # 떨어지며 돌았거나 사람이 다시 놓는다. 구멍부터 다시 찾는다
                 return False, why
             return self.note_result(ok, why)
         g = self.found.grasp
@@ -341,6 +431,7 @@ class Grab(Balance):
         self.line(self.z, "이동: 내려가기")
         width, gripped = self.fingers(g.close_to)
         if not self.caught(width, gripped):
+            self.asked = True
             self.fingers(g.open_to)
             self.line(self.z + ABOVE, "이동: 올라가기")
             return False, f"잡지 못함, 오므린 폭 {width:.1f}mm"
@@ -354,12 +445,19 @@ class Grab(Balance):
             why += f", 든 뒤 {self.rg.width():.1f}mm"
             self.line(self.z + RELEASE, "이동: 내려놓기")
         except Dropped as e:
+            self.asked = True
             self.rise_empty()
             return False, f"{why}, {e}"
         self.held = None
         self.fingers(g.open_to)
         self.line(self.z + ABOVE, "이동: 올라가기")
         return True, why
+
+    def ask(self, text, note, draw=None):
+        """잡을지 물을 때, 구멍을 못 찾았으면 화면에도 알린다."""
+        if note == "잡을 곳을 보세요" and self.find_holes and not self.holes and self.path is not None:
+            text, note = "  [구멍 못 찾음: 구멍이 있는 공구면 r] " + text.strip() + " ", "구멍 못 찾음. 구멍이 있으면 r"
+        return super().ask(text, note, draw)
 
     def run(self, times=1):
         Pick.run(self, times)                                # Balance.run(옮겨 잡으며 무게중심 찾기)은 쓰지 않는다
