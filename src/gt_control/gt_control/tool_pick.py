@@ -663,6 +663,9 @@ class Pick(Scan):
                     from_head=self.from_head, hole=self.hole, lowest=lowest, bgr=self.bgr, regions=self.regions,
                     widen=self.widen, refine=tuple(self.roi) != WHOLE and not self.side, side=self.side)
 
+    def same(self, before, now):
+        return same_tool(before, now)
+
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다. 집게류는 두 손잡이를 다 해 보고 팔이 덜 도는 쪽을 고른다."""
         if not self.pliers:
@@ -849,7 +852,7 @@ class Pick(Scan):
                 continue
             _, dep, q = self.look("그대로인지 확인하는 중")    # 기다리는 동안 공구를 옮겼을 수 있다
             try:
-                same = same_tool(self.found, self.find(dep, q))
+                same = self.same(self.found, self.find(dep, q))
             except Stop:
                 same = False
             if not same:

@@ -28,7 +28,7 @@ from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import SPEED
 from gt_control.space import between
-from gt_control.tool_pick import ABOVE, ROI, Dropped, Pick, grip_options
+from gt_control.tool_pick import ABOVE, ROI, Dropped, Pick, grip_options, same_tool
 from gt_control.tool_shoot import HOME, Web
 
 log = get_logger("tool_give")
@@ -97,6 +97,11 @@ class Give(Pick):
         if not (self.space.clear(way) and self.tool_clear(way)):
             self.path = None
             raise Stop("공구를 들고 홈포즈로 가는 길이 비어 있는지 확인하지 못했습니다. 둘레를 치우거나 공구를 화면 가운데로 옮겨 주세요.")
+
+    def same(self, before, now):
+        """공구의 가운데와 방향만 본다. 가만히 둔 손잡이에서도 잡을 곳은 찾을 때마다 28mm까지 바뀐다(12-30 실기).
+        공구가 그대로면 처음 정한 곳을 잡으면 된다."""
+        return same_tool(before, now._replace(grasp=now.grasp._replace(point=before.grasp.point)))
 
     def tool_clear(self, way):
         """공구의 윤곽이 지나가는 곳이 모두 비었다고 확인한 자리인지"""

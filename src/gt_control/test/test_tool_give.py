@@ -172,6 +172,19 @@ def test_그만두거나_check면_낮아도_움직이지_않음(what):
     assert not f.log and not f.moves and np.allclose(f.q, q)
 
 
+def test_잡을_곳만_바뀌면_그대로고_공구가_옮겨지면_아님():
+    f = GiveSim([BENCH, *hammer()])
+    f.q = tp.look_pose()
+    f.begin()
+    _, dep, q = f.look("")
+    a = f.find(dep, q)
+    slid = a._replace(grasp=a.grasp._replace(point=np.add(a.grasp.point, [0, 28, 0][:len(a.grasp.point)])))
+    assert not tp.same_tool(a, slid) and f.same(a, slid)
+    assert not f.same(a, slid._replace(middle=np.add(a.middle, [8, 0, 0][:len(a.middle)])))
+    turned = a.grasp._replace(handle_deg=a.grasp.handle_deg + 10)
+    assert not f.same(a, a._replace(grasp=turned))
+
+
 @pytest.mark.parametrize("argv", [["--pull", "1"], ["--pull", "30"], ["--pull", "a"], ["--force", "50"]])
 def test_잘못된_옵션은_거절(argv, monkeypatch):
     monkeypatch.setattr("sys.argv", ["tool_give", "run", *argv])
