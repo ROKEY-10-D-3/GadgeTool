@@ -16,7 +16,8 @@ CONTAINER = "yolo-detection"
 MODEL = "/yolo_train/ruler_test/tools10_s.pt"
 READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
 BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
-VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. 사진에서 파란 몽키는 0.23~0.26, 검은 몽키의 청록 손잡이는 0.01 아래다
+VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)
+VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. [0]은 tool_ring만 쓴다
 
 INSIDE = r"""
 import json, os, struct, sys
@@ -42,8 +43,8 @@ while True:
 
 def vivid(bgr):
     h, s, v = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
-    # 사진 11장을 밝기와 색을 바꿔 가며 보니 이 기준에서 파란 몽키와 검은 몽키가 가장 잘 갈렸다
-    return ((h > 85) & (h < 115) & (s > VIVID[0] * 0.75) & (v > 26)).astype(np.uint8)
+    # 검은 몽키의 청록 손잡이도 색상은 같고 진하기만 옅다(중앙값 145, 파란 몽키 211). 12-30~31 사진 47장에서 파란 몽키는 0.14 이상, 검은 몽키는 0.02 이하다
+    return ((h > 85) & (h < 115) & (s > VIVID_BLUE) & (v > 26)).astype(np.uint8)
 
 
 def tell_apart(bgr, rows):
