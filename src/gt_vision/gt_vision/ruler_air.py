@@ -4,7 +4,9 @@
 
 쇠는 반짝여서 깊이가 비거나 튄다. 자는 곧으므로 맞는 점 몇 개로 직선을 구하고, 빈 곳은 그 직선으로 메운다.
 책상에 둔 쇠자 사진 21장(2026-12-24)에서는 빈 비율이 보통 9%, 최대 35%였다.
-자 폭(26mm)으로 거리를 재면 같은 사진에서 2~5cm까지 틀려서 쓰지 않는다."""
+자 폭(26mm)으로 거리를 재면 같은 사진에서 2~5cm까지 틀려서 쓰지 않는다.
+
+허공에서는 손 근처만 깊이가 나오는 일이 많다. 그때는 카메라를 옆으로 옮겨 한 번 더 보고, 두 윤곽으로 직선을 구한다(cross)."""
 from typing import NamedTuple
 
 import cv2
@@ -17,7 +19,11 @@ NEAR_LINE = 6.0               # 직선에서 이만큼 안에 있는 깊이를 �
 AROUND = 70.0                 # 자에서 이만큼 안에 있는, 자가 아닌 것을 손으로 본다
 FAR, WIDE = 900.0, 1400.0     # 자, 피해야 할 것을 찾는 거리
 
-ON_TABLE = "자가 책상에 놓였거나 반짝여 깊이가 비었습니다. 들고 조금만 돌려 주세요"
+SIDE = 8.0                    # 두 자리에서 본 면이 이만큼(도)은 벌어져야 직선이 나온다
+SWAY = 60.0                   # 두 번 보는 사이 자가 앞뒤로 움직인 것을 이만큼까지 바로잡는다. 2026-12-30 실기 사진에서 7초에 17mm
+
+ON_TABLE = "자가 책상에 놓여 있습니다. 한쪽 끝을 잡고 들어 주세요"
+BLANK = "쇠자가 반짝여 깊이가 비었습니다. 자를 조금만 돌려 주세요"
 
 
 class AirError(ValueError):
@@ -45,10 +51,76 @@ def strip(outline):
     return np.array(c), np.array([np.cos(a), np.sin(a)]), max(w, h), min(w, h)
 
 
-def look(outline, depth, K, away=None, table=None, old=None):
+def middle(outline):
+    """윤곽 가운데를 지나는 선 -> 화면의 두 끝. 기울어 멀어지는 자는 한쪽이 가늘어서 strip의 네모와 3px쯤 어긋난다"""
+    o = np.asarray(outline, np.float64).reshape(-1, 2)
+    c, d, long, _ = strip(o)
+    low = np.floor(o.min(0)) - 1
+    zone = np.zeros(np.int32(np.ceil(o.max(0) - low))[::-1] + 2, np.uint8)
+    cv2.fillPoly(zone, [np.int32(np.round((o - low) * 16)).reshape(-1, 1, 2)], 1, shift=4)
+    v, u = np.nonzero(zone)
+    q = np.stack([u, v], 1) + low - c
+    s, t = q @ d, q @ [-d[1], d[0]]
+    i = np.clip((s / long + 0.5) * 40, 0, 39).astype(int)
+    n = np.maximum(np.bincount(i, minlength=40), 1)
+    k = slice(3, 37)                                             # 끝은 모서리가 비스듬히 잘려 뺀다
+    x, y = (np.bincount(i, s, 40) / n)[k], (np.bincount(i, t, 40) / n)[k]
+    f = np.polyfit(x, y, 1)
+    for _ in range(3):                                           # 손가락이 붙어 볼록한 곳을 뺀다
+        e = np.abs(y - np.polyval(f, x))
+        f = np.polyfit(x[e <= np.percentile(e, 75)], y[e <= np.percentile(e, 75)], 1)
+    return [c + d * j + np.array([-d[1], d[0]]) * np.polyval(f, j) for j in (-long / 2, long / 2)]
+
+
+def cross(outline, depth, K, before, move):
+    """옆으로 옮겨 본 두 윤곽 -> 지금 카메라 좌표에서 자가 지나는 두 점. before: 앞서 본 윤곽. move: 그때 카메라 좌표 -> 지금 카메라 좌표(4x4)
+
+    윤곽 하나는 카메라와 자를 지나는 면이고, 두 면이 만나는 곳이 자다. 그 사이 손이 흔들린 만큼은 지금 남은 깊이로 바로잡는다"""
+    back = np.linalg.inv(np.asarray(K, float))
+
+    def plane(o):
+        a, b = middle(o)
+        n = np.cross(back @ [*a, 1], back @ [*b, 1])
+        return n / np.linalg.norm(n)
+    n, m = plane(outline), move[:3, :3] @ plane(before)
+    way = np.cross(n, m)
+    size = np.linalg.norm(way)
+    if size < np.sin(np.radians(SIDE)):
+        raise AirError("두 자리에서 본 방향이 비슷해 자를 잴 수 없습니다")
+    way /= size
+    p = np.linalg.solve([n, m, way], [0, m @ move[:3, 3], 0])
+    ends, tips = [], middle(outline)
+    for t in tips:                                               # 화면의 끝을 지나는 시선이 직선과 만나는 곳
+        e = back @ [*t, 1]
+        k = np.linalg.lstsq(np.stack([e, -way], 1), p, rcond=None)[0][0]
+        if not 150 < k < WIDE:
+            raise AirError("두 자리에서 잰 거리가 맞지 않습니다")
+        ends.append(e * k)
+    a, b = ends
+    zone = np.zeros(depth.shape, np.uint8)
+    cv2.fillPoly(zone, [np.int32(np.round(outline)).reshape(-1, 1, 2)], 1)
+    v, u = np.nonzero(zone)
+    d = tips[1] - tips[0]
+    k = (np.stack([u, v], 1) - tips[0]) @ d / (d @ d)
+    rate = depth[v, u] * (1 / a[2] + (1 / b[2] - 1 / a[2]) * k)   # 깊이 / 직선의 거리
+    mid = 2 / (1 / a[2] + 1 / b[2])
+    off = (rate[depth[v, u] > 150] - 1) * mid
+    off = off[np.abs(off) < SWAY]
+    many = np.array([(np.abs(off - x) < NEAR_LINE).sum() for x in np.arange(-SWAY, SWAY + 1, 2)])
+    if many.max() < 100:
+        raise AirError(BLANK)
+    x = np.arange(-SWAY, SWAY + 1, 2)[np.nonzero(many > max(many.max() / 6, 99))[0]]
+    x = x[x > x.max() - 2 * NEAR_LINE]                           # 손가락은 자보다 앞이다. 점이 모인 곳 가운데 가장 뒤가 자다
+    x = x[np.argmax([(np.abs(off - y) < NEAR_LINE).sum() for y in x])]
+    f = 1 + np.median(off[np.abs(off - x) < NEAR_LINE]) / mid
+    return a * f, b * f
+
+
+def look(outline, depth, K, away=None, table=None, old=None, known=None):
     """손목 카메라의 자 윤곽(픽셀)과 깊이(mm) -> Air. away: 손에서 빈 끝으로 가는 방향을 이미 알면 그 방향(카메라 좌표)
     old: 앞서 잰 잡을 자리(카메라 좌표). 자의 끝이 화면 밖이면 자를 따라서는 이 자리를 그대로 쓴다
-    table: 책상 면 (위쪽 방향, d). 점 p의 높이가 방향 @ p + d다. 책상을 손으로 보지 않게 뺀다"""
+    table: 책상 면 (위쪽 방향, d). 점 p의 높이가 방향 @ p + d다. 책상을 손으로 보지 않게 뺀다
+    known: 자가 지나는 두 점(cross). 주면 깊이로 직선을 구하지 않는다"""
     K, shape = np.asarray(K, float), depth.shape
     c, d, long, wide = strip(outline)
     if long < (4 if away is None else 2) * wide:                 # 바로 앞에서는 일부만 보인다
@@ -60,18 +132,21 @@ def look(outline, depth, K, away=None, table=None, old=None):
     if table is not None:                                        # 자가 비어 뒤의 책상이 보이는 점
         high = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(len(u))], 1) @ table[0] * z + table[1]
         low = (z > 150) & (high < 25)
-        if low.sum() > 0.6 * max((z > 150).sum(), 1):
-            raise AirError(ON_TABLE)
+        if known is None and low.sum() > 0.6 * max((z > 150).sum(), 1):
+            raise AirError(BLANK if _lifted(c, d, long, K, table) else ON_TABLE)
         z[low] = 0
     ok = (z > 150) & (z < FAR)
     line, bins = None, 0.0
-    if ok.sum() >= 60:                                           # 곧은 자는 화면에서 1/거리가 직선으로 변한다
+    if known is not None:
+        (s0, q0), (s1, q1) = [(((K @ p)[:2] / p[2] - c) @ d, 1 / p[2]) for p in known]
+        line = np.array([(q1 - q0) / (s1 - s0), q0 - (q1 - q0) / (s1 - s0) * s0])
+    elif ok.sum() >= 60:                                           # 곧은 자는 화면에서 1/거리가 직선으로 변한다
         line = _line(s[ok], 1 / z[ok])
     if line is not None:
         fit = np.abs(1 / np.maximum(line[0] * s[ok] + line[1], 1e-6) - z[ok]) < NEAR_LINE
         bins = np.unique(np.floor(s[ok][fit] / 10)).size / max(long / 10, 1)
-    if line is None or bins < 0.25:
-        raise AirError("쇠자가 반짝여 깊이가 비었습니다. 자를 조금만 돌려 주세요")
+    if line is None or (known is None and bins < 0.25):
+        raise AirError(BLANK)
     back = np.linalg.inv(K)
 
     def at(k):
@@ -115,6 +190,22 @@ def look(outline, depth, K, away=None, table=None, old=None):
         grip = b - way * END
     far = np.sort(np.linalg.norm(hand - grip, axis=1))
     return Air(grip, way, np.array([a, b]), float(far[5]) if len(far) > 5 else float("inf"), P[solid], float(min(bins, 1.0)))
+
+
+def front(depth, K, table):
+    """자를 못 쟀을 때 피해야 할 것. 책상보다 위에 보이는 모든 점(카메라 좌표)"""
+    z = depth[::4, ::4].astype(float)
+    v, u = np.mgrid[:depth.shape[0]:4, :depth.shape[1]:4]
+    P = np.dstack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(z.shape)]) * z[..., None]
+    solid = (z > 150) & (z < WIDE) & (P @ table[0] + table[1] > 25)
+    return P[cv2.morphologyEx(solid.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0]
+
+
+def _lifted(c, d, long, K, table):
+    """자가 책상에 있다고 치고 잰 길이가 자보다 길면 들고 있는 것이다. 2026-12-30 사진: 놓은 자 310~345, 든 자 440~475"""
+    e = np.linalg.inv(K) @ np.array([[*(c - d * long / 2), 1], [*(c + d * long / 2), 1]]).T
+    high = table[0] @ e
+    return (high > -1e-6).any() or np.linalg.norm(np.diff(e * (-table[1] / high), axis=1)) > LENGTH * 1.15
 
 
 def _line(s, q):

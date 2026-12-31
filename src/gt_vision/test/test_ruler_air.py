@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_vision.ruler_air import END, LENGTH, AirError, look
+from gt_vision.ruler_air import BLANK, END, LENGTH, ON_TABLE, AirError, cross, look
 
 WIDTH = 26.0
 K = np.array([[909.0, 0, 640], [0, 909.0, 360], [0, 0, 1]])
@@ -90,3 +90,51 @@ def test_end_outside_picture():
     px = np.clip(px, 0, [1279, 719])
     with pytest.raises(AirError, match="밖"):
         look(px, depth, K)
+
+
+def test_on_table_and_lifted_are_told_apart():
+    depth, px, _ = scene(at=(0, 0, 655), hand=None)                               # 책상에 놓은 자
+    with pytest.raises(AirError, match=ON_TABLE):
+        look(px, depth, K, table=TABLE)
+    depth, px, _ = scene(hand=(-164, -120), holes=1.0)                             # 든 자. 깊이는 뒤의 책상이 나온다
+    depth[depth == 0] = 660
+    with pytest.raises(AirError, match=BLANK):
+        look(px, depth, K, table=TABLE)
+
+
+def _views(yaw, slope, sway=(0, 0, 0), side=150.0, left=0.1, seed=0):
+    """손 쪽 left만 깊이가 나오는 자를 두 자리에서. 카메라는 자와 직각으로 side만큼 옮긴다. 자는 그 사이 sway만큼 움직인다"""
+    a = np.radians(yaw)
+    go = np.array([-np.sin(a), np.cos(a), 0]) * side
+    _, before, _ = scene(yaw, slope, at=np.array([0, 0, 480.0]) + go / 2)
+    depth, px, ends = scene(yaw, slope, at=np.array([0, 0, 480.0]) - go / 2 + sway, hand=(-164, -100), seed=seed)
+    m = np.zeros(depth.shape, np.uint8)
+    cv2.fillPoly(m, [np.int32(np.round(px))], 1)
+    v, u = np.nonzero(m)
+    h = [(K @ e)[:2] / e[2] for e in ends]
+    k = (np.stack([u, v], 1) - h[0]) @ (h[1] - h[0]) / np.sum((h[1] - h[0]) ** 2)
+    blank = k > 0.25 + left
+    depth[v[blank], u[blank]] = 660
+    move = np.eye(4)
+    move[:3, 3] = -go
+    return px, depth, before, move, ends
+
+
+@pytest.mark.parametrize("yaw,slope", [(0, 0), (50, 0), (90, 8), (200, -25)])
+@pytest.mark.parametrize("sway", [(0, 0, 0), (6, -5, 12), (-6, 5, -15)])
+def test_two_views_measure_blank_ruler(yaw, slope, sway):
+    px, depth, before, move, ends = _views(yaw, slope, sway)
+    with pytest.raises(AirError, match=BLANK):
+        look(px, depth, K, table=TABLE)
+    got = look(px, depth, K, table=TABLE, known=cross(px, depth, K, before, move))
+    way = (ends[1] - ends[0]) / LENGTH
+    assert np.linalg.norm(got.grip - (ends[1] - way * END)) < 12 and got.along @ way > 0.99 and not got.why
+
+
+def test_two_views_refuse_when_not_enough():
+    px, depth, before, move, _ = _views(0, 0, side=20.0)
+    with pytest.raises(AirError, match="비슷"):
+        cross(px, depth, K, before, move)
+    px, depth, before, move, _ = _views(0, 0)
+    with pytest.raises(AirError, match=BLANK):                                     # 손 쪽 깊이도 없으면 흔들린 만큼을 모른다
+        cross(px, np.full(depth.shape, 660.0), K, before, move)

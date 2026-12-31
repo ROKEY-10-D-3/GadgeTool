@@ -2,6 +2,7 @@ import signal
 
 import numpy as np
 import pytest
+from gt_vision.ruler_air import BLANK, Air, AirError
 
 from gt_control import auto_calib as ac
 from gt_control import ruler_catch as rc
@@ -278,3 +279,79 @@ def test_fixed_ruler_is_released_by_time(monkeypatch):
     c.hold = 5.0
     rc.Catch.pulled(c)
     assert slept == [5.0]
+
+
+def outline(C, c, along):
+    """로봇 좌표의 자가 카메라에 보이는 윤곽"""
+    side = np.cross(along, C[:3, 2])
+    side *= 13 / np.linalg.norm(side)
+    p = np.array([c - along * 164 - side, c + along * 164 - side, c + along * 164 + side, c - along * 164 + side])
+    p = (p - C[:3, 3]) @ C[:3, :3] @ K.T
+    return p[:, :2] / p[:, 2:]
+
+
+@pytest.mark.parametrize("x,y", [(500, 0), (600, 80), (550, -80)])
+@pytest.mark.parametrize("yaw,slope", [(90, 0), (0, 0), (45, 0), (90, 40), (0, 80)])
+def test_beside_keeps_ruler_in_picture(x, y, yaw, slope):
+    c, along = np.array([x, y, TABLE + 230.0]), way(yaw, slope)
+    C = joints(rc.READY)[-1] @ rc.OFF @ X
+    o = outline(C, c, along)
+    hand = c - along * 140 + np.random.default_rng(0).uniform(-40, 40, (100, 3))
+    q = rc.beside(o, C, K, X, rc.READY, TABLE, hand)
+    assert q is not None and np.abs(q - rc.READY).max() <= rc.TURN
+    assert rc.path(rc.READY, q, TABLE, hand) is not None
+    D = joints(q)[-1] @ rc.OFF @ X
+    assert abs(np.linalg.norm(D[:3, 3] - C[:3, 3]) - rc.ASIDE) < 1
+    before, now = outline(C, c, along), outline(D, c, along)
+    assert np.linalg.norm(before.mean(0) - now.mean(0)) < 130   # 화면에서 많이 벗어나지 않는다
+
+
+def shiny(monkeypatch, sees=True):
+    """처음 자리에서는 반짝여 못 재고, 옮긴 뒤에는 sees면 두 자리로 잰다"""
+    c, f = rig(monkeypatch)
+    ruler, along = np.array([500, 0, TABLE + 200.0]), np.array([0, 1.0, 0])
+    c.K, c.yolo = K, None
+    c.fresh = lambda: (np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280)))
+    c.rulers = lambda img: [outline(joints(f.q)[-1] @ rc.OFF @ X, ruler, along)]
+    used = []
+
+    def look(o, depth, k, away=None, table=None, old=None, known=None):
+        if known is None or not sees:
+            raise AirError(BLANK)
+        C = joints(f.q)[-1] @ rc.OFF @ X
+        used.append(np.linalg.norm(np.cross(np.array(known) @ C[:3, :3].T + C[:3, 3] - ruler, along), axis=1).max())
+        to = lambda p: C[:3, :3].T @ (p - C[:3, 3])
+        return Air(to(ruler + along * 64), C[:3, :3].T @ along, None, 200.0, np.array([to(ruler - along * 164)] * 9), 0.1)
+    monkeypatch.setattr(rc, "look", look)
+    monkeypatch.setattr(rc, "front", lambda *_: np.empty((0, 3)))
+    real = rc.cross
+
+    def cross(o, depth, k, before, move):                      # 지금 남은 깊이 대신 자의 참 거리를 넣는다
+        C = joints(f.q)[-1] @ rc.OFF @ X
+        z = ((ruler - C[:3, 3]) @ C[:3, :3])[2]
+        return real(o, np.full((720, 1280), z), k, before, move)
+    monkeypatch.setattr(rc, "cross", cross)
+    t = iter(np.arange(0, 1000, 0.2))
+    monkeypatch.setattr(rc.time, "monotonic", lambda: float(next(t)))
+    c.measure = lambda *a, **k: rc.Catch.measure(c, *a, **k)
+    return c, f, used
+
+
+def test_shiny_ruler_is_seen_again_from_the_side(monkeypatch):
+    c, f, used = shiny(monkeypatch)
+    assert rc.catch(c)
+    assert [d[0] for d in f.did].count("line") == 2 and [d[0] for d in f.did][:2] == ["joint", "joint"]
+    assert max(used) < 15 and np.allclose(f.q, rc.READY)
+
+
+def test_still_blank_goes_back(monkeypatch):
+    c, f, _ = shiny(monkeypatch, sees=False)
+    assert not rc.catch(c)
+    assert ("fingers", 0) not in f.did and [d[0] for d in f.did] == ["joint", "joint"] and np.allclose(f.q, rc.READY)
+
+
+def test_shaking_ruler_does_not_move_robot(monkeypatch):
+    c, f, _ = shiny(monkeypatch)
+    n, one = iter(range(10000)), c.rulers(None)[0]
+    c.rulers = lambda img: [one + [0, 30 * (next(n) % 2)]]
+    assert not rc.catch(c) and f.did == []

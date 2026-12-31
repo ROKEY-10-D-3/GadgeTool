@@ -8,6 +8,7 @@
   python3 -m gt_control.ruler_catch see              지금 자세에서 재기만 한다. 로봇은 움직이지 않는다
 
 흰 판 위에 한쪽 끝을 잡고 든다. 눕히거나 세우거나 기울여도 된다. 화면에 자 끝이 보여야 한다.
+자가 반짝여 깊이가 안 나오면 카메라를 옆으로 15cm 옮겨 한 번 더 보고 잰다.
 가만히 들고 있으면 와서 잡는다. 잡은 자를 당기면 놓는다. 자를 치웠다가 다시 들면 또 잡는다.
 Ctrl+C = 그 자리에서 정지. 자나 손에 가려 안 보이는 것은 피하지 못하므로 비상정지 옆에 사람이 있어야 한다.
 """
@@ -18,7 +19,7 @@ import time
 
 import cv2
 import numpy as np
-from gt_vision.ruler_air import LENGTH, ON_TABLE, AirError, look
+from gt_vision.ruler_air import BLANK, LENGTH, ON_TABLE, AirError, cross, front, look, middle
 from rclpy.logging import get_logger
 
 from gt_control import auto_calib as ac
@@ -47,6 +48,8 @@ PULL = 4.0                            # 잡은 자를 이만큼(N) 당기면 놓
 THIN = 0.4                            # 다 오므린 폭이 빈손보다 이만큼 크면 문 것. 자를 세워 들면 얇은 쪽(약 1mm)을 문다
 FINGERS = [(5, (x, 0, 190), (x, 0, 232), 14) for x in (45, -45)]
 BALLS = balls(ARM[1:] + TOOL + FINGERS)
+ASIDE, LOOK, TURN = 150.0, 550.0, 65.0  # 자가 반짝일 때 옆으로 옮기는 거리, 자까지의 대략의 거리(mm), 관절 하나가 돌아도 되는 각
+STILL = 12.0                          # 화면에서 자가 이만큼(픽셀) 안에 머물면 가만히 든 것이다
 UNSEEN = "자가 안 보입니다"
 
 OFF = np.eye(4)
@@ -55,6 +58,13 @@ OFF[2, 3] = ac.TCP_LENGTH
 
 class Again(Stop):
     """재지 못했거나 갈 길이 없다. 움직이는 중에 생긴 문제가 아니므로 물러나서 다시 해도 된다"""
+
+
+class Blank(Again):
+    """가만히 든 자가 보이는데 반짝여 깊이가 없다"""
+    def __init__(self, outline, C, people):
+        super().__init__(BLANK)
+        self.first, self.people = (outline, C), people
 
 
 # ---------------------------------------------------------------- 계산. 로봇 없이 시험한다
@@ -155,6 +165,32 @@ def plan(grip, along, people, q, table, width, X):
     raise Again("자의 끝까지 안전하게 가는 길이 없습니다. 조금 높이, 또는 방향을 바꿔 들어 주세요.")
 
 
+def beside(outline, C, K, X, q, table, people):
+    """자와 직각으로 옆으로 옮겨 같은 곳을 보는 관절각. C: 지금 카메라 자세(로봇 좌표). 갈 수 없으면 None"""
+    a, b = [np.linalg.inv(K) @ [*t, 1] for t in middle(outline)]
+    ray = a / np.linalg.norm(a) + b / np.linalg.norm(b)
+    ray = C[:3, :3] @ ray / np.linalg.norm(ray)
+    go = np.cross(C[:3, :3] @ (b - a), ray)
+    go /= np.linalg.norm(go)
+    poses = []
+    for side in (go, -go):
+        T = C.copy()
+        T[:3, 3] += side * ASIDE
+        new = ray * LOOK - side * ASIDE
+        turn_ = np.cross(ray, new / np.linalg.norm(new))        # 자가 화면 같은 자리에 남게 그만큼 돌아본다
+        T[:3, :3] = cv2.Rodrigues(turn_ / np.linalg.norm(turn_) * np.arcsin(np.linalg.norm(turn_)))[0] @ C[:3, :3]
+        poses.append(T @ np.linalg.inv(OFF @ X))
+    poses = [p for p in poses if tip_height(p, table) > 100]
+    while poses:
+        got = reach(poses, q, table, people)
+        if not got:
+            return None
+        if np.abs(got[0] - q).max() <= TURN:
+            return got[0]
+        poses.pop(got[1])
+    return None
+
+
 def tip_height(flange, table):
     """다 오므렸을 때 손끝이 책상에서 떠 있는 높이"""
     return float((flange @ [0, 0, ac.TCP_LENGTH + tip_length(0, 1.0), 1])[2] - table)
@@ -163,6 +199,7 @@ def tip_height(flange, table):
 # ---------------------------------------------------------------- 카메라와 로봇
 
 class Catch(ac.Rig):
+    first, blank = None, None                                # 옆으로 옮기기 전에 본 (윤곽, 카메라 자세). 방금 반짝여서 못 잰 (윤곽, 피할 점)
     hold = 0.0                                               # 0이면 당길 때까지 쥔다. 아니면 이만큼(초) 뒤에 놓는다
 
     def __init__(self, move=True):
@@ -192,11 +229,19 @@ class Catch(ac.Rig):
         """새 영상 한 장에서 (자, 못 잰 이유). 안 됐을 때 나중에 로봇 없이 되돌려 보려고 영상을 남긴다"""
         bgr, dep = self.fresh()
         plane = (C[2, :3], C[2, 3] - self.table)
-        got, why = None, UNSEEN
+        got, why, self.blank = None, UNSEEN, None
+        view = (None if away is None else C[:3, :3].T @ away, plane, None if old is None else C[:3, :3].T @ (old - C[:3, 3]))
         for o in self.rulers(bgr):
             try:
-                a = look(o, dep, self.K, None if away is None else C[:3, :3].T @ away, plane,
-                         None if old is None else C[:3, :3].T @ (old - C[:3, 3]))
+                try:
+                    a = look(o, dep, self.K, *view)
+                except AirError as e:
+                    if str(e) != BLANK:
+                        raise
+                    if self.first is None:
+                        self.blank = self.blank or (o, front(dep, self.K, plane))
+                        raise
+                    a = look(o, dep, self.K, *view, known=cross(o, dep, self.K, self.first[0], np.linalg.inv(C) @ self.first[1]))
                 got, why = (None, a.why) if a.why else (a, "")
             except AirError as e:
                 why = str(e)
@@ -214,10 +259,17 @@ class Catch(ac.Rig):
         """(잡을 자리, 방향, 사람의 점들, 깊이가 나온 비율). 로봇 좌표. 최근 3초에 times번 같아야 믿는다"""
         C, q = pose_to_mat(self.robot.posx()) @ self.X, self.robot.posj()
         when, why, t0, said = [], "", time.monotonic(), time.monotonic()
+        shiny = []
         while time.monotonic() - t0 < wait:
             got, why = self.glance(C, away, old)
             now = time.monotonic()
             when = [(t, s) for t, s in when if now - t < 3.0] + ([(now, got)] if got else [])
+            shiny = shiny + [self.blank] if self.blank and not when else []
+            if away is None and self.first is None and len(shiny) >= 5:
+                ends = np.array([np.ravel(sorted(np.round(middle(o)).tolist())) for o, _ in shiny[-5:]])
+                if np.ptp(ends, axis=0).max() < STILL:
+                    o, people = shiny[-1]
+                    raise Blank(o, C, crowd(people @ C[:3, :3].T + C[:3, 3], q, C[:3, 3] + C[:3, 2] * LOOK))
             seen = [s for _, s in when][-times:]             # 한두 장 놓쳐도 이어서 센다
             if got and len(seen) == times and np.ptp([s.grip for s in seen], axis=0).max() < 20:
                 grip = C[:3, :3] @ np.median([s.grip for s in seen], axis=0) + C[:3, 3]
@@ -376,9 +428,21 @@ def home(c):
 def catch(c):
     """들고 있는 자를 잡았다가, 당기면 놓고 준비 자세로 온다. 못 하면 물러나서 False"""
     away, body_, moved = None, np.empty((0, 3)), False
+    c.first = None
     try:
         while True:                                          # 가는 사이 자가 많이 움직였으면 그 앞에서 다시 맞춘다
-            grip, along, near, filled = c.measure(30.0, away, 3 if moved else 4)
+            try:
+                grip, along, near, filled = c.measure(30.0, away, 3 if moved else 4)
+            except Blank as e:
+                q = beside(*e.first, c.K, c.X, c.robot.posj(), c.table, e.people)
+                if q is None:
+                    raise Again(f"{e}. 옆으로 옮겨 볼 길도 없습니다.")
+                log.info("자가 반짝여서 옆에서 한 번 더 봅니다. 가만히 들고 계세요.")
+                c.first, moved = e.first, True
+                body_ = e.people
+                c.joint(q)
+                grip, along, near, filled = c.measure(8.0, None, 3)
+                near = np.concatenate([near, torso(near, grip - along * (LENGTH - 80))])
             if not moved:
                 near = np.concatenate([near, torso(near, grip - along * (LENGTH - 80))])
             body_ = np.concatenate([body_, near])            # 가까이서는 안 보이는 팔과 몸도 잊지 않는다
