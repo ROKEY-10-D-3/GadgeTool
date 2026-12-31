@@ -2,6 +2,7 @@
 import json
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -126,7 +127,7 @@ def test_정리가_드라이버를_못_꽂으면_쇠줄도_두고_홈으로(monk
     seen, homes = [], []
 
     class Move:
-        eyes = None
+        eyes, engaged = None, False
 
         def __init__(self, cfg):
             pass
@@ -158,6 +159,29 @@ def test_정리가_드라이버를_못_꽂으면_쇠줄도_두고_홈으로(monk
     monkeypatch.setattr(stand, "photos", lambda folder: ([], 0.0))
     done, failed = t.stand_up(["screwdriver", "file"], tmp_path)
     assert done == [] and set(failed) == {"screwdriver", "file"} and seen == [["screwdriver"]] and homes == [1]
+
+
+
+@pytest.mark.parametrize("engaged, stop, wrote", [(False, False, ("lies", "screwdriver", "꽂이", "give_task")), (True, True, ("lost", "screwdriver", []))])
+def test_꽂은_것과_꽂다_멈춘_것을_DB에_적음(monkeypatch, tmp_path, engaged, stop, wrote):
+    """적지 않으면 건넬 때 적은 '작업자 손'이 꽂은 뒤에도 남는다."""
+    rows = []
+
+    def run(jobs):
+        if stop:
+            raise Stop("멈춤")
+        return True
+    move = SimpleNamespace(engaged=engaged, setup=lambda scene: None, run=run, close=lambda: None)
+    task = SimpleNamespace(check_start=lambda: None, state=SimpleNamespace(tell=lambda *_: None), using=lambda move: nullcontext(), go=True,
+                           stuck="잠김" if stop else "", cancel=threading.Event(), note=lambda write, what: write())
+    places = SimpleNamespace(lies=lambda *a: rows.append(("lies", *a)), lost=lambda *a: rows.append(("lost", *a)))
+    t = tidy.Tidying(task, {}, str(tmp_path), places)
+    t.open_eyes, t.go_home, t.opened = lambda: None, lambda: None, lambda kind: move
+    monkeypatch.setattr(stand, "slots", lambda scene: SLOTS)
+    monkeypatch.setattr(stand, "photos", lambda folder: ([], 0.0))
+    with pytest.raises(Stop) if stop else nullcontext():
+        t.stand_up(["screwdriver"], tmp_path)
+    assert rows == [wrote]
 
 
 def test_대답():

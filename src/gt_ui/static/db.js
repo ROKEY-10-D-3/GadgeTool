@@ -23,11 +23,11 @@ const colors = {
   Group: "#8fd1ff",
 };
 
-const people = {tool_task: "로봇 작업"};
+const people = {tool_task: "로봇 작업", give_task: "로봇 작업"};
 const TECH = ["name", "id", "xyz", "rod", "reach", "rise", "pair", "margin"];      // 원본 보기에서만 보인다
 
 // 공구와 후크를 표의 줄로 바꾼다. 관계 이름을 몰라도 읽을 수 있게 한다.
-function rows({nodes, links}) {
+function rows({nodes, links}, stand = []) {
   const of = (id, rel, end = "src") => links.filter(e => e[end] === id && e.rel === rel && nodes[e.src] && nodes[e.dst]);
   const nos = list => [...new Set(list.map(e => nodes[e.dst].props.no))].sort((a, b) => a - b);
   const told = list => list.length ? list.join(", ") + "번 후크" : "";
@@ -37,13 +37,13 @@ function rows({nodes, links}) {
   for (const [id, n] of Object.entries(nodes)) {
     if (n.kind === "Tool") {
       const hung = of(id, "HANGS_ON"), lies = of(id, "LIES_ON"), here = [...hung, ...lies], home = nos(of(id, "HOME"));
-      const front = of(id, "BLOCKS", "dst").map(e => word(e.src)), at = Math.min(...times(here));
+      const cell = stand.find(c => `Tool/${c.tool}` === id), front = of(id, "BLOCKS", "dst").map(e => word(e.src)), at = Math.min(...times(here));
       const right = hung.length && home.length && nos(hung).join() === home.join();
-      const state = !here.length ? ["모름", "위치 모름"] : !home.length ? ["없음", "자리 안 정함"] :
+      const state = !here.length ? ["모름", "위치 모름"] : cell ? (lies.some(e => e.dst === "Place/꽂이") ? ["좋음", "제자리"] : ["다름", "꽂이에 없음"]) : !home.length ? ["없음", "자리 안 정함"] :
         right ? ["좋음", "제자리"] : hung.length ? ["다름", "다른 자리"] : ["다름", "자리에 없음"];
       checks.push(...times(here));
       tools.push({key: id.slice(id.indexOf("/") + 1), name: word(id), where: told(nos(hung)) || lies.map(e => word(e.dst)).join(", ") || "모름",
-        home: told(home) || "없음", look: state[0], state: state[1], front: [...new Set(front)],
+        home: cell ? `꽂이 ${cell.no}번 칸` : told(home) || "없음", look: state[0], state: state[1], front: [...new Set(front)],
         at: Number.isFinite(at) ? at : null, by: here.map(e => e.props.by).find(Boolean) ?? null});
     } else if (n.kind === "Hook") {
       const on = of(id, "HANGS_ON", "dst").sort((a, b) => (a.props.depth ?? 0) - (b.props.depth ?? 0));
@@ -1024,7 +1024,7 @@ async function refresh() {
     if (next.error) return failed(next.error);
     if (active.size || frame) return;      // 그림을 끄는 동안은 화면도 읽은 시각도 그대로 둔다
     next.overview = overview(next);
-    next.tools = rows(next.now);
+    next.tools = rows(next.now, next.stand);
     const changed = JSON.stringify(data?.[mode]) !== JSON.stringify(next[mode]);
     data = next;
     read = new Date();
@@ -1055,6 +1055,7 @@ else {
   matchMedia("(max-width: 760px)").onchange = () => { if (data) draw(true); };
   window.addEventListener("resize", () => { if (mode !== "tools") fit(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  if (location.hash === "#dev") for (const tab of $("nav").children) tab.hidden = false;      // 개발할 때만 보는 그림
   for (const tab of $("nav").children) tab.onclick = () => {
     if (!data || mode === tab.id) return;
     if (active.size) return;               // 그림을 끄는 중에는 바꾸지 않는다

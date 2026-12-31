@@ -18,7 +18,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 #task:empty, #mode:empty { display: none; }
 
 .tools {
-  display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 4px; padding: 14px 14px 12px; border-top: 3px solid var(--shadow);
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; padding: 14px 14px 12px; border-top: 3px solid var(--shadow);
   background: radial-gradient(circle, var(--enamel-deep) 0 3px, transparent 3.5px) 0 0 / 24px 24px var(--enamel);
 }
 .tools button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 2px 6px; background: none; border-radius: 9px; font-size: 16px; font-weight: 700; white-space: nowrap; }
@@ -56,8 +56,8 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .ask .reply, .miss .reply { border-left: 6px solid var(--signal); padding-left: 12px; }
 .error .reply { border-left: 6px solid var(--stop); padding-left: 12px; }
 
-.chips { display: flex; gap: 8px; padding: 10px 24px 0; }
-.chips button { flex: 1; min-height: 46px; background: #fff; border: 2px solid var(--line); border-radius: 23px; font-size: 16px; font-weight: 600; white-space: nowrap; padding: 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 24px 0; }
+.chips button { flex: 1 1 40%; min-height: 46px; background: #fff; border: 2px solid var(--line); border-radius: 23px; font-size: 16px; font-weight: 600; white-space: nowrap; padding: 0 8px; }
 .chips button:active { background: var(--signal); }
 #write { display: flex; gap: 8px; padding: 10px 24px 14px; }
 #write input { flex: 1; min-width: 0; min-height: 54px; border: 2px solid var(--shadow); border-radius: 8px; padding: 0 14px; background: #fff; }
@@ -88,6 +88,8 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .places span { font-weight: 600; color: var(--soft); white-space: normal; text-align: right; }
 .rack-picture { display: flex; flex-direction: column; min-height: 0; }
 .rack-picture #front { flex: 1; }
+#cup { flex: none; height: 96px; width: 100%; padding: 0 0 10px; } .cell { cursor: pointer; }
+.cup { fill: var(--plate); stroke: var(--shadow); stroke-width: 2; } #cup text { font-size: 17px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
 #layers { white-space: pre-line; text-align: center; font-weight: 700; background: var(--plate); max-height: 30%; overflow: auto; }
 #layers:not(:empty) { padding: 6px; }
 .hung.back { fill: var(--enamel-deep); stroke: var(--shadow); stroke-width: 1.5; }
@@ -106,7 +108,7 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
   .racked .panel { padding-top: 12px; margin-top: 74px; }
   body:has(.racked) .notice { left: 16px; transform: none; max-width: min(62vw, calc(100vw - 412px)); }
 }
-@media (max-width: 1100px) { .tools { grid-template-columns: repeat(5, minmax(0, 1fr)); } .tools svg { height: 58px; } }
+@media (max-width: 1100px) { .tools { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tools svg { height: 58px; } }
 @media (min-width: 861px) and (max-height: 680px) {
   .talk { overflow: auto; }
   .talk .stop { position: sticky; bottom: 12px; }
@@ -116,7 +118,7 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
   #task { position: sticky; top: 0; z-index: 4; font-size: 16px; padding: 6px 12px; max-height: min(35vh, 220px); }
   main { display: flex; flex-direction: column; height: auto; }
   .view { flex: none; aspect-ratio: 16/10; } .plate { left: 12px; top: 12px; } .state { font-size: 20px; }
-  .tools { order: 0; grid-template-columns: repeat(11, 78px); overflow-x: auto; }
+  .tools { order: 0; grid-template-columns: repeat(6, minmax(78px, 1fr)); overflow-x: auto; }
   .talk { border-left: 0; border-top: 5px solid var(--ink); } .panel { border-left: 0; border-top: 3px solid var(--shadow); }
   .ear { order: -1; } .turns { min-height: 200px; max-height: 46vh; } .talk { padding-bottom: 112px; }
   .racked.view { grid-template-columns: minmax(0, 1fr); aspect-ratio: auto; height: auto; } .racked .board { position: static; width: 100%; grid-template-columns: minmax(0, 1fr); }
@@ -171,6 +173,3 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
   .three .see { position: absolute; margin: 0; z-index: 1; }
   .three .look div { margin-left: 14px; }
 }
-
-/* 할 수 있는 말(examples.js)을 여는 단추 */
-.see-examples { position: absolute; left: 14px; bottom: 14px; z-index: 2; min-height: 46px; padding: 0 18px; border-radius: 23px; background: var(--plate); color: var(--ink); border: 2px solid var(--ink); font-weight: 700; }

@@ -43,7 +43,7 @@ from gt_ui.voice import TOOLS, Voice, understood
 from gt_voice.say import Speaker, reply
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
-EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "gone", "empty", "number")
+EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "stands", "gone", "empty", "number")
 LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
 EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 화면에 그대로 보여 줄 실패
@@ -436,6 +436,8 @@ def edit(shelf, message):
         raise ValueError
     if kind == "lies":
         return shelf.lies(tool)
+    if kind == "stands":
+        return shelf.stands(tool)
     if kind == "gone":
         return shelf.gone(tool)
     hooks = message["hooks"]
@@ -690,7 +692,7 @@ def make_app(desk):
 
     @app.get("/setup")
     async def setup():
-        return {"code": version, "tools": TOOLS, "steps": STEPS, "far": FAR, "turn": TURN,
+        return {"code": version, "tools": TOOLS, "able": desk.shelf.able(), "steps": STEPS, "far": FAR, "turn": TURN,
                 "width": grip.MAX_WIDTH, "force": [grip.MIN_FORCE, grip.MAX_FORCE, grip.FORCE]}
 
     graph.mount(app, desk, same_site)

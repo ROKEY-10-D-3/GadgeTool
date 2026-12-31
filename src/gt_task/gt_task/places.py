@@ -27,6 +27,7 @@ from gt_voice.tools import NAMES
 log = get_logger("places")
 SCENE = os.environ.get("GT_SCENE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
+STAND = "꽂이"                # 드라이버와 쇠줄을 꽂아 두는 곳. lies의 place로 적는다
 
 
 class PlaceError(Exception):

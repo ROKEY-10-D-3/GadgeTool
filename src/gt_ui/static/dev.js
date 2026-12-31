@@ -1,7 +1,7 @@
 // 개발 화면. 무엇이 꺼져 있는지, 로봇이 무엇을 하는지, 걸이판 기록이 어떤지만 보여 준다.
 import "./examples.js";
 import { $, camera, connect, ear_text, notice } from "./common.js";
-import { PITCH, at, figure } from "./board.js";
+import { PITCH, at, cup, figure } from "./board.js";
 import { force, microphone } from "./graph.js";
 import { overlay } from "./seen.js";
 
@@ -45,6 +45,8 @@ function rack(now) {
   if (key === drawn) return;
   drawn = key;
   $("rack").toggleAttribute("hidden", !now.ok);
+  $("cup").toggleAttribute("hidden", !now.ok || !now.stand?.length);
+  $("cup").innerHTML = now.ok ? cup(now, tools) : "";
   $("rack-note").classList.toggle("fine", now.ok);
   if (!now.ok) { checked = 0; $("rack-note").textContent = now.note; $("hung").textContent = ""; return; }
   const where = (name) => now.hooks.filter((h) => h.tools.some((t) => t.tool === name));

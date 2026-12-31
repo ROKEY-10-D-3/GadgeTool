@@ -309,7 +309,7 @@ export function three() {
     if (maps.some((b) => b.dataset.map === saved)) mode = saved;
   } catch { /* 이번만 */ }
   function show() {
-    button.disabled = !now?.classified;
+    button.hidden = button.disabled = !now?.classified;
     if (now && mode === "parts" && (button.disabled || split?.error)) mode = "clean";
     const divided = mode === "parts";
     if (divided && now && !split && !requested) { socket.send("parts"); requested = true; }
@@ -318,7 +318,7 @@ export function three() {
     made?.show(mode);
     if (!now) return;
     const source = split?.at ? `스캔 ${split.at} · 작업장 밖 점은 뺐습니다 · 지금 모습과 다를 수 있습니다` : "구분한 점을 읽는 중";
-    const help = button.disabled || split?.error ? (split?.error || "구분한 스캔이 없음") +
+    const help = split?.error ? split.error +
       ` · python3 -m gt_control.scene_parts "${now.folder}/scene_날짜_시각"` : "";
     $("source").textContent = [divided ? source : now.map[mode], now.robot ? "" : "로봇 자세를 모름",
       divided ? "" : now.hooks, divided ? "" : now.practice, help].filter(Boolean).join(", ");
@@ -334,9 +334,9 @@ export function three() {
   };
   const bubbles = $("see-balls");
   let round = false;
-  try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
-  const swell = () => { bubbles.setAttribute("aria-pressed", round); made?.balls(round); };
-  bubbles.onclick = () => { round = !round; try { localStorage.setItem(KEPT, round ? "1" : "0"); } catch { /* 이번만 */ } swell(); };
+  if (bubbles) try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
+  const swell = () => { bubbles?.setAttribute("aria-pressed", round); made?.balls(round); };
+  if (bubbles) bubbles.onclick = () => { round = !round; try { localStorage.setItem(KEPT, round ? "1" : "0"); } catch { /* 이번만 */ } swell(); };
   async function dress() {                            // 못 받으면 공으로 그린다
     try { const got = await fetch("/robot"); if (got.ok) made.shell.fill(new Uint8Array(await got.arrayBuffer())); } catch { /* 공 */ }
   }

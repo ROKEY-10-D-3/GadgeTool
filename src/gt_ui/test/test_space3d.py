@@ -34,6 +34,17 @@ def test_workshop():
     assert np.allclose(np.ptp(table[:, :2], axis=0), np.ptp(near[:, :2], axis=0))
 
 
+def test_꽂이를_실제_자리에_그림(tmp_path, monkeypatch):
+    folder = Path(__file__).resolve().parents[3] / "docs/scene"
+    slots, table = space3d.holder_plan.load(folder)[0], 11.6
+    p = np.frombuffer(space3d.cup(slots, table), shell.CORNER)["p"].reshape(-1, 3) * 1000
+    for s in slots.values():
+        assert (p.min(0)[:2] < s.center[:2] - np.array(s.inner) / 2).all() and (p.max(0)[:2] > s.center[:2] + np.array(s.inner) / 2).all()
+        inside = (np.abs(p[:, :2] - s.center[:2]) < np.array(s.inner) / 2 - 1).all(1)
+        assert not inside.any()                               # 칸은 비어 있어야 한다
+    assert np.isclose(p[:, 2].min(), table, atol=.01) and np.isclose(p[:, 2].max(), max(s.center[2] for s in slots.values()), atol=.01)
+
+
 def test_reload(tmp_path, monkeypatch):
     scene = json.loads((hooks.FOLDER / "scene.json").read_text())
     holes = {(h["row"], h["col"]): np.array(h["xyz"]) for h in scene["holes"]["list"]}

@@ -287,9 +287,10 @@ class RosLink(Link):
             ("카메라", "로봇 손목 카메라 화면", self.camera_ok(), run + "camera_share" if self.lan else "로봇 PC에서 카메라를 켜세요"),
             ("로봇 자세와 실시간 3D", "3D에 로봇을 그려요", bool(scan and not silent),
              run + "cloud_share" if self.lan else "로봇 PC에서: GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share"),
-            ("공구 인식", "카메라에 보이는 공구 이름과 윤곽", self.seen_tools() is not None, "docs/tool_model.md의 인식 노드"),
             ("공구 작업", "켜져 있으면 명령을 받아 로봇이 움직여요", now - self.tasks.get("tool_task", (-9.0,))[0] < 3,
-             "로봇 PC에서: ros2 run gt_task tool_task")]
+             "로봇 PC에서: python3 -m gt_task.give_task --record")]
+        if self.seen_tools() is not None:                    # gt-all은 켜지 않으므로 없다고 꺼짐으로 세지 않는다
+            rows.append(("공구 인식", "카메라에 보이는 공구 이름과 윤곽", True, ""))
         out = [{"name": name, "why": why, "ok": ok, "fix": fix} for name, why, ok, fix in rows]
         if silent:
             next(r for r in out if r["name"].startswith("로봇 자세"))["note"] = "보내는 프로그램은 켜져 있지만 자료가 안 와요. 로봇 드라이버와 카메라를 확인하세요"

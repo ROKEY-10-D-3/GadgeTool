@@ -30,6 +30,7 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 .cut .links ul, .cut .views { opacity: .45; }
 .views { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #rack { flex: 1; min-height: 0; width: 100%; }
+#cup { flex: none; height: 76px; width: 100%; margin-top: 8px; } #cup .hit { fill: none; } .cup { fill: #f4f7f5; stroke: var(--line); stroke-width: 2; } #cup text { font-size: 17px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
 #rack-note, #hung { margin-top: 8px; color: var(--soft); white-space: pre-line; }
 #hung { color: var(--ink); font-weight: 600; }
 #view { flex: 1; min-height: 0; margin: 0; display: grid; place-items: center; background: #dfe6e2; border-radius: 5px; color: var(--soft); }

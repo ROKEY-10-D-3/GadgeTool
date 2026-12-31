@@ -24,7 +24,7 @@ from gt_task import stand
 from gt_task.board_cycle import Board, detect
 from gt_task import rack_words, stores
 from gt_task.laps import Laps, Timed
-from gt_task.places import EMPTY, FULL, NAMES, UNKNOWN, PlaceError, named
+from gt_task.places import EMPTY, FULL, NAMES, STAND, UNKNOWN, PlaceError, named
 from gt_task.no_enter import NoEnter
 from gt_task.tool_task import VoiceReturn
 
@@ -566,11 +566,15 @@ class Tidying:
                         if move.run([name]) is not True:
                             raise Stop("터미널에서 그만뒀습니다.")
                     done.append(name)
+                    self.task.note(lambda: self.places.lies(name, STAND, "give_task"), "꽂은 것")
                 except Stop as why:
                     if self.task.stuck or self.task.cancel.is_set() or "그만뒀" in str(why):
                         raise
                     log.warning(f"{name}는 꽂지 않고 건너뜁니다. {why}")      # 쥐기 전에 멈춘 것이다
                     failed[name] = str(why)
+                finally:
+                    if move.engaged:
+                        self.task.note(lambda: self.places.lost(name, []), "꽂다 멈춘 것")
             if name in failed:
                 self.go_home()                                   # 공구를 찾던 자리에 서 있다
                 if name == "screwdriver" and "file" in todo:     # 쇠줄을 먼저 꽂으면 드라이버를 꽂을 자리가 없다
