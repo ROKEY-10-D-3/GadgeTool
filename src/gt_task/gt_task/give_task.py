@@ -31,6 +31,7 @@ from gt_interfaces.msg import VoiceCommand
 from gt_task import rack_words, tidy
 from gt_task.no_enter import NoEnter
 from gt_task.places import EMPTY, NAMES, PlaceError, Places, named, understand
+from gt_task.runs import RunLog
 from gt_task.tool_task import SPOTS, ToolTask
 from gt_voice.command import parse
 from gt_voice.tool_db import ToolDB, ToolDBError
@@ -151,9 +152,14 @@ class GiveTask(ToolTask):
                         raise Stop("터미널에서 그만뒀습니다.")
             finally:
                 if move.where == HAND:          # 뒤에 멈췄어도 건넨 것은 건넨 것이다
+                    self.moved(tool, ids, HAND)
                     self.note(lambda: places.lies(tool, HAND, "give_task", left=EMPTY), "건넨 것")
                 elif move.engaged and move.where == "손":
                     self.note(lambda: places.lost(tool, ids), "공구를 쥔 채 멈춘 것")
+
+    def moved(self, *args):
+        if self.state.runs:
+            self.state.runs.moved(*args)
 
     def locked(self, why):
         """공구를 쥐었거나 후크 사이에서 멈췄다. 사람이 풀 때까지 새 명령을 받지 않는다."""
@@ -240,6 +246,7 @@ def main():
         node = rclpy.create_node("give_task", context=context)
         task = GiveTask(node, args.step)
         task.record_db, task.quick = args.record, args.quick
+        task.state.runs = RunLog("give_task")
         task.tug, task.quiet = args.tug, not (args.ask or args.step)
         executor.add_node(node)
         done = threading.Event()

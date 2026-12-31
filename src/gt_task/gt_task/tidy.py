@@ -381,6 +381,10 @@ class Tidying:
                 if name not in unseen:
                     ids = [board.order[k - 1] for k in ks]
                     task.note(lambda: self.places.hung(name, ids, "give_task"), "걸린 것")
+        for name, ks in done.items():
+            task.moved(name, "책상", [board.order[k - 1] for k in ks], name not in unseen, "걸렸는지 못 봄" if name in unseen else "")
+        for name, why in failed.items():
+            task.moved(name, "책상", "책상", False, why)
         return done, failed, unseen
 
 
