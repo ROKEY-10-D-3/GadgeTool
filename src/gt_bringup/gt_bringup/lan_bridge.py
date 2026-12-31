@@ -11,6 +11,8 @@ import sys
 import tempfile
 
 SUBNET = "192.168.1."
+FORCE = "/dsr01/dsr_controller2/aux_control/get_tool_force"
+FORCE_EVERY, FORCE_LOST = 0.2, 2.0      # 외력을 묻는 간격과 답을 포기하는 시간(초)
 INSIDE = """<CycloneDDS xmlns="https://cdds.io/config">
 <Domain id="{inside}"><General><Interfaces><NetworkInterface name="lo" multicast="true"/></Interfaces>
 <AllowMulticast>true</AllowMulticast></General></Domain>
@@ -98,8 +100,50 @@ def carry_topics(robot, team):
     carry(String, "tools_seen", robot, team, qos=QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
 
 
+def carry_force(robot, team):
+    """드라이버에 외력을 물어 랜으로 보낸다. 랜에서 받는 화면이 있을 때만 묻고, 답을 기다리느라 다른 토픽을 막지 않는다."""
+    import time
+
+    from geometry_msgs.msg import Vector3Stamped
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    try:
+        from dsr_msgs2.srv import GetToolForce
+    except ImportError:
+        robot.get_logger().warning("dsr_msgs2가 없어 외력은 보내지 않습니다. source env.bash를 확인하세요.")
+        return
+    publisher = team.create_publisher(Vector3Stamped, "tool_force", QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+    client = robot.create_client(GetToolForce, FORCE)
+    waiting = {"answer": None, "since": 0.0}
+
+    def answered(future):
+        if waiting["answer"] is future:
+            waiting["answer"] = None
+        if future.cancelled() or future.exception() or not future.result().success:
+            return
+        message = Vector3Stamped()
+        message.header.stamp, message.header.frame_id = robot.get_clock().now().to_msg(), "base"
+        message.vector.x, message.vector.y, message.vector.z = map(float, future.result().tool_force[:3])
+        publisher.publish(message)
+
+    def ask_force():
+        if waiting["answer"] is not None:
+            if time.monotonic() - waiting["since"] < FORCE_LOST:
+                return
+            client.remove_pending_request(waiting["answer"])       # 드라이버가 꺼지면 답이 영영 오지 않는다
+            waiting["answer"] = None
+        if publisher.get_subscription_count() and client.service_is_ready():
+            waiting.update(answer=client.call_async(GetToolForce.Request(ref=0)), since=time.monotonic())
+            waiting["answer"].add_done_callback(answered)
+    robot.create_timer(FORCE_EVERY, ask_force)
+
+
+def carry(robot, team):
+    carry_topics(robot, team)
+    carry_force(robot, team)
+
+
 def main():
-    connect("lan_bridge", carry_topics)
+    connect("lan_bridge", carry)
 
 
 if __name__ == "__main__":

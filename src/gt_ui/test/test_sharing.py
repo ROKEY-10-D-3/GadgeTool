@@ -35,6 +35,14 @@ class Node:
     def create_timer(self, period, callback):
         self.timers[callback.__name__] = callback
 
+    def create_client(self, kind, name):
+        self.client = Mock(kind=kind)
+        return self.client
+
+    def get_clock(self):
+        from rclpy.clock import Clock
+        return Clock()
+
     def declare_parameter(self, name, value):
         return Mock(value=value)
 
@@ -175,3 +183,42 @@ def test_원격_화면을_닫고_음성만_남으면_멈춤(monkeypatch):
     assert web.lost()
     view(1)
     assert not web.lost()
+
+
+def test_외력은_보는_쪽이_있을_때만_묻고_답이_없어도_막히지_않음(monkeypatch):
+    pytest.importorskip("dsr_msgs2")
+    from rclpy.task import Future
+    robot, team, ui = Node(), Node(), Node()
+    lan_bridge.carry_force(robot, team)
+    ask, client, pub = robot.timers["ask_force"], robot.client, team.pubs["tool_force"]
+    client.call_async.side_effect = lambda request: Future()
+    ask()
+    client.call_async.assert_not_called()
+
+    link = RosLink(ui, lan=True)
+    ui.timers["watch_force"]()
+    assert "tool_force" not in ui.subs
+    link.watchers = 1
+    ui.timers["watch_force"]()
+    check(pub, ui.subs["tool_force"])
+
+    pub.get_subscription_count.return_value = 1
+    futures = [Future(), Future(), Future()]
+    client.call_async.side_effect = futures
+    ask(), ask()
+    assert client.call_async.call_count == 1                 # 앞의 답을 기다리는 동안 더 묻지 않는다
+    monkeypatch.setattr(lan_bridge, "FORCE_LOST", 0.0)
+    ask()
+    client.remove_pending_request.assert_called_once_with(futures[0])
+    assert client.call_async.call_count == 2
+
+    futures[1].set_result(Mock(success=True, tool_force=[1.0, -2.0, 3.5, 0, 0, 0]))
+    futures[1]._callbacks and [call(futures[1]) for call in futures[1]._callbacks]
+    sent = pub.publish.call_args.args[0]
+    ui.subs["tool_force"].callback(deserialize_message(serialize_message(sent), type(sent)))
+    assert link.force() == (1, [1.0, -2.0, 3.5])
+    link.push = (1, link.push[1] - 2, link.push[2])
+    assert link.force() == (1, None)                         # 끊기면 옛 값을 보이지 않는다
+    link.watchers = 0
+    ui.timers["watch_force"]()
+    assert "tool_force" not in ui.subs

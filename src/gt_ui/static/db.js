@@ -19,8 +19,43 @@ const values = {kind: {bent: "휜 후크", straight: "곧은 후크"}, depth: ["
                 how: {hook: "같은 후크", front: "꺼내는 길", table: "책상 위"}};
 const colors = {
   Tool: "#6bbaff", Hook: "#ffaf68", Place: "#57d3b1", Rack: "#bca2fc", Hole: "#a4c3cc",
-  Snapshot: "#ef9dc3", Alias: "#c4d19b", Job: "#c39bff", Material: "#5bd6cc", Action: "#ff9491",
+  Snapshot: "#ef9dc3", Alias: "#c4d19b", Job: "#f2d35c", Material: "#c9a78c", Action: "#ff9491",
 };
+
+const people = {tool_task: "로봇 작업"};
+const TECH = ["name", "id", "xyz", "rod", "reach", "rise", "pair", "margin"];      // 원본 보기에서만 보인다
+
+// 공구와 후크를 표의 줄로 바꾼다. 관계 이름을 몰라도 읽을 수 있게 한다.
+function rows({nodes, links}) {
+  const of = (id, rel, end = "src") => links.filter(e => e[end] === id && e.rel === rel && nodes[e.src] && nodes[e.dst]);
+  const nos = list => [...new Set(list.map(e => nodes[e.dst].props.no))].sort((a, b) => a - b);
+  const told = list => list.length ? list.join(", ") + "번 후크" : "";
+  const word = id => nodes[id].title ?? nodes[id].props.name ?? id;
+  const times = list => list.map(e => e.props.seen_at).filter(Boolean);
+  const tools = [], hooks = [], checks = [];
+  for (const [id, n] of Object.entries(nodes)) {
+    if (n.kind === "Tool") {
+      const hung = of(id, "HANGS_ON"), lies = of(id, "LIES_ON"), here = [...hung, ...lies], home = nos(of(id, "HOME"));
+      const front = of(id, "BLOCKS", "dst").map(e => word(e.src)), at = Math.min(...times(here));
+      const right = hung.length && home.length && nos(hung).join() === home.join();
+      const state = !here.length ? ["모름", "위치 모름"] : !home.length ? ["없음", "자리 안 정함"] :
+        right ? ["좋음", "제자리"] : hung.length ? ["다름", "다른 자리"] : ["다름", "자리에 없음"];
+      checks.push(...times(here));
+      tools.push({key: id.slice(id.indexOf("/") + 1), name: word(id), where: told(nos(hung)) || lies.map(e => word(e.dst)).join(", ") || "모름",
+        home: told(home) || "없음", look: state[0], state: state[1], front: [...new Set(front)],
+        at: Number.isFinite(at) ? at : null, by: here.map(e => e.props.by).find(Boolean) ?? null});
+    } else if (n.kind === "Hook") {
+      const on = of(id, "HANGS_ON", "dst").sort((a, b) => (a.props.depth ?? 0) - (b.props.depth ?? 0));
+      if (n.props.checked_at) checks.push(n.props.checked_at);
+      hooks.push({no: n.props.no, on: on.map(e => word(e.src)).join(" → ") || (n.props.state === "확인 못 함" ? "확인 못 함" : n.props.state === "있음" ? "무언가 있음" : "비어 있음"),
+        full: on.length > 0, unknown: !on.length && n.props.state !== "비어 있음",
+        owner: of(id, "HOME", "dst").map(e => word(e.src)).join(", "), kind: values.kind[n.props.kind] ?? "", at: n.props.checked_at ?? null});
+    }
+  }
+  tools.sort((a, b) => a.name.localeCompare(b.name, "ko"));
+  hooks.sort((a, b) => a.no - b.no);
+  return {tools, hooks, oldest: checks.length ? Math.min(...checks) : null};
+}
 
 const mean = xs => xs.reduce((sum, x) => sum + x, 0) / xs.length;
 const overlaps = (n, nodes) => nodes.some(p => p !== n && Math.hypot(n.x - p.x, n.y - p.y) < n.r + p.r + 16);
@@ -476,7 +511,7 @@ function labelPosition(points, width, boxes) {
   }
 }
 
-let data, mode = "overview", view, graph, world, detail, nodes, edges, boxes, zones;
+let data, mode = "tools", view, graph, world, detail, nodes, edges, boxes, zones;
 const views = {};
 
 function add(parent, tag, text, style) {
@@ -494,14 +529,60 @@ function properties(item) {
   }
   const list = add(detail, "dl");
   for (const [key, raw] of Object.entries(item.props)) {
-    const label = add(list, "dt", fields[key] ?? key);
-    if (fields[key]) add(label, "small", key);
+    if (!fields[key] || TECH.includes(key) || key === "text") continue;
+    add(list, "dt", fields[key]);
     let value = values[key]?.[raw] ?? raw;
+    if (key === "cols" && Array.isArray(raw)) value = raw.join("-");
+    if (key === "by") value = people[raw] ?? raw;
     if (key.endsWith("_at")) value = new Date(raw * 1000).toLocaleString("ko-KR");
     if (key === "present" || key === "absent") value = data.knowledge.nodes["Tool/" + raw]?.title ?? raw;
     add(list, "dd", value);
   }
+  if (!list.children.length) list.remove();
 }
+
+function original(value) {
+  const box = add(detail, "details");
+  add(box, "summary", "DB 원본 보기");
+  add(box, "pre", JSON.stringify(value, null, 1));
+}
+
+function table() {
+  const {tools, hooks, oldest} = data.tools, now = Date.now() / 1000;
+  const old = oldest !== null && now - oldest >= 600;
+  const when = t => t ? new Date(t * 1000).toLocaleString("ko", {month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"}) + ` (${ago(now - t)} 전)` : "기록 없음";
+  $("#old").hidden = !old && oldest !== null;
+  $("#old").textContent = oldest === null ? "아직 확인한 기록이 없어요. 시작 전에 실물과 비교하세요." : old ? `가장 오래된 확인이 ${ago(now - oldest)} 전이에요. 시작 전에 실물과 비교하세요.` : "";
+  const fill = (body, list, cells, none) => {
+    body.replaceChildren();
+    for (const item of list) {
+      const row = add(body, "tr");
+      for (const [name, text, look] of cells(item)) add(row, name === "" && look !== "fix" ? "th" : "td", text, look).dataset.name = name;
+    }
+    if (!list.length) add(add(body, "tr"), "td", none).colSpan = 6;
+  };
+  const focused = document.activeElement?.dataset?.tool;
+  const known = tools.filter(t => t.where !== "모름" || t.home !== "없음"), rest = tools.filter(t => !known.includes(t));
+  const fix = (parent, t, text) => {
+    const link = add(parent, "a", text);
+    link.href = "/talk#board=" + encodeURIComponent(t.key);
+    link.dataset.tool = t.key;
+    link.setAttribute("aria-label", t.name + " 위치 고치기");
+    if (focused === t.key) link.focus({preventScroll: true});
+  };
+  fill($("#tool-rows"), known, t => [["", t.name], ["지금 위치", t.where, "main"], ["정한 자리", t.home],
+    ["상태", t.state + (t.front.length ? ` · ${t.front.join(", ")} 뒤에 있음` : ""), "state " + t.look],
+    ["마지막 확인", when(t.at) + (t.by ? ` · ${people[t.by] ?? t.by}` : ""), t.at && now - t.at < 600 ? "" : "late"], ["", "", "fix"]], tools.length ? "위치를 기록한 공구가 없어요." : "DB에 공구가 없어요.");
+  known.forEach((t, i) => fix($("#tool-rows").children[i].lastChild, t, "고치기"));
+  const more = $("#unplaced");
+  more.hidden = !rest.length;
+  more.textContent = `위치도 자리도 기록하지 않은 공구 ${rest.length}개 (누르면 고쳐요): `;
+  rest.forEach((t, i) => { if (i) more.append(", "); fix(more, t, t.name); });
+  fill($("#hook-rows"), hooks, h => [["", h.no + "번"], ["걸린 공구", h.on, h.full ? "main" : h.unknown ? "late" : ""], ["자리 주인", h.owner || "없음"], ["모양", h.kind],
+    ["마지막 확인", when(h.at), h.at && now - h.at < 600 ? "" : "late"]], "DB에 후크가 없어요.");
+}
+
+const ago = s => s < 60 ? "1분 안" : s < 3600 ? `${Math.floor(s / 60)}분` : s < 86400 ? `${Math.floor(s / 3600)}시간` : `${Math.floor(s / 86400)}일`;
 
 function title(n) {
   return n.title ?? names[n.kind] ?? n.kind;
@@ -525,7 +606,7 @@ function inspect() {
   if (n) {
     const head = add(detail, "h2", title(n));
     head.style.setProperty("--color", colors[n.kind] ?? "#b4cabd");
-    add(detail, "small", n.kind + (n.count == null ? "" : " · " + n.count + "개"));
+    add(detail, "small", (names[n.kind] ?? n.kind) + (n.count == null ? "" : ` (${n.kind}) · ${n.count}개`));
     const aliases = mode !== "knowledge" ? [] : all.links.filter(e => e.rel === "REFERS_TO" && e.dst === chosen);
     if (aliases.length) add(detail, "p", "이렇게 불러도 됩니다: " +
       aliases.map(e => title(all.nodes[e.src])).join(", "));
@@ -541,13 +622,14 @@ function inspect() {
       if (pairs.size) add(detail, "p", "걸 수 있는 후크 · " +
         [...pairs.values()].map(group => group.join(" + ")+"번").join(", "));
     }
-    add(detail, "h3", "이어진 관계 " + related.length + (mode === "structure" ? "종" : "개"));
-    for (const e of related) {
+    const shown = mode === "now" && n.kind === "Tool" ? related.filter(e => e.rel !== "CAN_HANG_ON") : related;      // 걸 수 있는 후크는 위에 모아 적었다
+    add(detail, "h3", "이어진 관계 " + shown.length + (mode === "structure" ? "종" : "개"));
+    for (const e of shown) {
       const other = e.src === chosen ? e.dst : e.src;
       const row = add(detail, "button", null, "row");
       add(row, "span", (e.src === chosen ? "→ " : "← ") + (names[e.rel] ?? e.rel));
       add(row, "b", title(all.nodes[other]));
-      add(row, "small", e.rel + (e.count == null ? "" : " · " + e.count + "개"));
+      if (e.count != null) add(row, "small", `${e.rel} · ${e.count}개`);
       row.onclick = () => {
         const hidden = (mode === "overview" || all.nodes[other].kind !== "Alias") && view.off.delete(all.nodes[other].kind);
         view.chosen = other;
@@ -557,6 +639,7 @@ function inspect() {
       };
       properties(e);
     }
+    original({id: chosen, ...n, relations: related});
   } else add(detail, "p", "항목을 누르면 속성과 관계를 볼 수 있어요.");
   highlight();
   if (mode === "now") add(detail, "small", "인출할 때 계산하는 가림은 빼고 DB에 기록된 가림만 보여 줍니다.");
@@ -635,7 +718,8 @@ function circle(n) {
   el.onpointerenter = () => { if (!view.chosen) highlight(n); };
   el.onpointerleave = () => highlight();
   el.onfocus = () => highlight(n);
-  el.onblur = () => highlight();
+  const mine = view;
+  el.onblur = () => { if (view === mine) highlight(); };      // 다른 탭을 그리며 지울 때도 불린다
   el.onkeydown = event => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -755,6 +839,10 @@ function zone(z) {
 function draw(refit = false) {
   if (frame) { cancelAnimationFrame(frame); frame = null; }
   const focused = nodes?.find(n => n.el === document.activeElement)?.id;
+  $("#table").hidden = mode !== "tools";
+  $("main").hidden = mode === "tools";
+  for (const tab of $("nav").children) tab.setAttribute("aria-pressed", tab.id === mode);
+  if (mode === "tools") return table();
   const all = data[mode];
   view = views[mode] ??= {off: initialOff(mode), pins: new Map()};
   graph.classList.toggle("overview", mode === "overview");
@@ -763,7 +851,6 @@ function draw(refit = false) {
   filters.replaceChildren();
   world.replaceChildren();
   $("#legend").hidden = mode !== "now";
-  for (const tab of $("nav").children) tab.setAttribute("aria-pressed", tab.id === mode);
   for (const n of Object.values(all.nodes)) counts.set(n.kind, (counts.get(n.kind) ?? 0) + (n.count ?? 1));
   if (mode === "now" && !counts.has("Rack")) counts.set("Rack", 1);
   if (mode === "overview") counts.set("CAN_HANG_ON", all.links.filter(e => e.rel === "CAN_HANG_ON").length);
@@ -897,40 +984,57 @@ function gestures() {
 }
 
 let active;
+let timer, asking = false, read = null;
+const clock = t => t.toLocaleTimeString("ko-KR");
+
+// 읽지 못하면 마지막으로 읽은 내용을 흐리게 남긴다. 옛 내용을 지금 것처럼 보이지 않게 한다.
+function failed(why) {
+  document.body.classList.toggle("stale", !!data);
+  $("#error").hidden = false;
+  const text = data ? `${why} 아래는 ${clock(read)}에 읽은 내용이에요. 5초마다 다시 시도해요.` : `${why} 5초마다 다시 시도해요.`;
+  if ($("#error").textContent !== text) $("#error").textContent = text;
+  $("#stamp").textContent = data ? `DB 읽음 ${clock(read)}` : "DB를 읽지 못함";
+}
+
 async function refresh() {
+  clearTimeout(timer);
+  if (asking) return;                      // 앞선 요청이 끝나야 다음을 보낸다. 늦은 답이 새 내용을 덮지 않는다
+  if (document.hidden) return;             // 다시 보이면 visibilitychange가 부른다
+  asking = true;
   try {
-    const res = await fetch("/db/data", {cache: "no-store"});
-    if (!res.ok) throw new Error();
-    const next = await res.json();
-    $("#error").hidden = !next.error;
-    $("main").hidden = !!next.error;
-    if (next.error) {
-      $("#error").textContent = next.error;
-      $("#stamp").textContent = "조회 실패";
-      return;
+    let next;
+    try {
+      const res = await fetch("/db/data", {cache: "no-store", signal: AbortSignal.timeout(12000)});
+      if (!res.ok) throw new Error(res.status);
+      next = await res.json();
+    } catch (error) {
+      return failed(error.name === "TimeoutError" ? "DB 응답이 12초 동안 없어요." : "화면 서버와 연결되지 않아요.");
     }
-    if (!active.size && !frame) {
-      next.overview = overview(next);
-      const changed = JSON.stringify(data?.[mode]) !== JSON.stringify(next[mode]);
-      data = next;
-      if (changed) {
-        const scroll = detail.scrollTop;
-        draw();
-        detail.scrollTop = scroll;
-      }
+    if (next.error) return failed(next.error);
+    if (active.size || frame) return;      // 그림을 끄는 동안은 화면도 읽은 시각도 그대로 둔다
+    next.overview = overview(next);
+    next.tools = rows(next.now);
+    const changed = JSON.stringify(data?.[mode]) !== JSON.stringify(next[mode]);
+    data = next;
+    read = new Date();
+    if (changed || mode === "tools") {     // 표는 몇 분 전인지도 다시 적는다
+      const scroll = detail.scrollTop;
+      draw();
+      detail.scrollTop = scroll;
     }
-    $("#stamp").textContent = "조회 " + new Date().toLocaleTimeString("ko-KR");
-  } catch {
-    $("#error").hidden = false;
-    $("#error").textContent = "화면 서버에서 자료를 받지 못했습니다.";
-    $("main").hidden = true;
-    $("#stamp").textContent = "조회 실패";
+    document.body.classList.remove("stale");
+    $("#error").hidden = true;
+    $("#stamp").textContent = `DB 읽음 ${clock(read)}`;
+  } catch (error) {
+    console.error(error);
+    failed("자료를 화면에 그리지 못했어요. 새로 고침해 보세요.");
   } finally {
-    setTimeout(refresh, 5000);
+    asking = false;
+    timer = setTimeout(refresh, 5000);
   }
 }
 
-if (typeof document === "undefined") module.exports = {overview, layout, route, pathData, labelPosition, along};
+if (typeof document === "undefined") module.exports = {rows, overview, layout, route, pathData, labelPosition, along};
 else {
   graph = $("#graph");
   world = $("#world");
@@ -938,9 +1042,11 @@ else {
   active = gestures();
   $("#fit").onclick = () => { view.pins.clear(); view.last = undefined; draw(); fit(true); };
   matchMedia("(max-width: 760px)").onchange = () => { if (data) draw(true); };
-  window.addEventListener("resize", () => fit());
+  window.addEventListener("resize", () => { if (mode !== "tools") fit(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   for (const tab of $("nav").children) tab.onclick = () => {
     if (!data || mode === tab.id) return;
+    if (active.size) return;               // 그림을 끄는 중에는 바꾸지 않는다
     mode = tab.id;
     draw();
     detail.scrollTop = 0;

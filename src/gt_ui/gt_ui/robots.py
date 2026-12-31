@@ -79,7 +79,11 @@ class FakeRobot:
         return {"posj": q.tolist(), "posx": mat_to_pose(T), "state": 2 if busy and self.code == 1 else self.code}
 
     def slow(self):
-        return {"tcp": "연습용", "mode_code": 1, "force": 0.0}
+        return {"tcp": "연습용", "mode_code": 1}
+
+    def push(self):
+        """그래프를 연습할 가짜 외력. 조금씩 흔들리고, 움직이면 더 흔들린다."""
+        return np.random.normal([0, 0, -2], 1.5 if self.busy() else 0.3).tolist()
 
     def busy(self):
         return time.monotonic() < self.end
@@ -162,8 +166,11 @@ class RosRobot:
 
     def slow(self):
         robot = self.need()
-        return {"tcp": robot.tcp(), "mode_code": int(robot.call("system/get_robot_mode").robot_mode),
-                "force": float(np.linalg.norm(robot.push()))}
+        return {"tcp": robot.tcp(), "mode_code": int(robot.call("system/get_robot_mode").robot_mode)}
+
+    def push(self):
+        """손끝에 걸린 힘 [X, Y, Z](N). 로봇 기준이고 제어기가 계산한 값이다."""
+        return self.need().push().tolist()
 
     def busy(self):
         return self.need().busy()

@@ -1,0 +1,421 @@
+"""'정리해': 책상 공구를 빈 후크에 나눠 거는 판단과 순서. 집고 거는 동작은 가상 작업장(test_board_return)을 쓴다."""
+import json
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from gt_control import hang
+from gt_task import give_task as gt
+from gt_task import tidy
+from gt_task import tool_task as tt
+from gt_task.board_cycle import Board
+
+CONTROL_TEST = Path(__file__).resolve().parents[1] / "src/gt_control/test"
+sys.path.insert(0, str(CONTROL_TEST))
+try:
+    from test_board_look import SCENE
+    from test_board_return import SimReturn
+    from test_board_return import world as bench
+finally:
+    sys.path.pop(0)
+SCENE = str(SCENE)
+CLAW_SIDE = tidy.claw_side
+HAMMER = ["r2c8-9", "r2c10-11"]           # 3, 4번. DB에 다른 자리가 적혀 있어도 여기부터 건다
+
+
+def square(x, y, r=60):
+    return np.array([[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]], float)
+
+
+def row(name, x, y, conf=0.9):
+    return dict(name=name, conf=conf, outline=square(x, y))
+
+
+@pytest.mark.parametrize("text", ["정리해!", "정리해 줘", "바닥에 있는 공구들 정리해", "다 끝났어 정리해줘"])
+def test_정리하라는_말(text):
+    assert gt.heard(text).action == "tidy"
+
+
+def test_하나만_걸라는_말(monkeypatch):
+    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}, "렌치": {"wrench"}}))
+    said = gt.heard("망치 걸어줘")
+    assert (said.action, said.tool) == ("return", "hammer")
+    with pytest.raises(gt.Stop, match="하나씩"):
+        gt.heard("망치 렌치 걸어줘")
+    assert gt.heard("망치 줘").action == "deliver"
+
+
+def test_책상_사진에서_공구마다_윤곽_하나(tmp_path):
+    (tmp_path / "views.json").write_text(json.dumps(dict(views=[dict(name="01"), dict(name="02")])))
+    cv2.imwrite(str(tmp_path / "01.png"), np.zeros((720, 1280, 3), np.uint8))
+    rows = [row("hammer", 300, 300), row("wrench", 303, 300, 0.6),       # 같은 물건을 두 이름으로 봤으면 확실한 쪽
+            row("pliers", 600, 300), row("wrench", 900, 300), row("wrench", 900, 600), row("saw", 100, 600, 0.3)]
+    found, many = tidy.desk_tools(tmp_path, rows)
+    assert set(found) == {"hammer", "pliers"} and many == ["wrench"]
+    assert tidy.box(square(100, 700)) == (0, 580, 220, 140)              # 화면 밖으로 나가지 않는다
+
+
+def test_정한_자리와_맞춰_둔_후크를_먼저_쓰고_겹치지_않음():
+    board = Board(SCENE)
+    names = ["wrench", "hammer", "monkey_wrench"]
+    ways, full = tidy.assign(names, board, SCENE, set(range(1, 9)), {"hammer": HAMMER})
+    assert ways["hammer"][0] == [3, 4] and not full
+    assert ways["wrench"][0] == [7]
+    assert ways["monkey_wrench"][:2] == [[8], [6]]                                # 맞춰 둔 8번이 먼저
+    assert tidy.options("hammer", board, SCENE, set(range(1, 9)), {"hammer": ["r2c13-14", "r2c15-16"]})[0] == [3, 4]      # DB보다 먼저
+    first = [k for w in ways.values() for k in w[0]]
+    assert len(first) == len(set(first))
+    ways, full = tidy.assign(names, board, SCENE, {2, 4}, {})             # 이웃한 빈 후크가 없다
+    assert "hammer" in full and set(ways) == {"wrench", "monkey_wrench"}
+
+
+def test_네_공구가_모두_자리를_받음(tmp_path):
+    """파란 몽키는 한 번 맞춘 뒤에만 말로 건다."""
+    board, names = Board(SCENE), ["wrench", "hammer", "monkey_wrench", "monkey_wrench_blue"]
+    board.sizes["monkey_wrench_blue"].pop("nudge_hook", None)
+    ways, full = tidy.assign(names, board, SCENE, set(range(1, 9)), {}, True)
+    assert full == ["monkey_wrench_blue"] and "맞추지" in tidy.no_room(board, full[0], True)
+    board.sizes["monkey_wrench_blue"]["nudge_hook"] = board.hooks[board.order[5]]["shape"][0]
+    ways, full = tidy.assign(names, board, SCENE, set(range(1, 9)), {}, True)
+    assert not full and {n: w[0] for n, w in ways.items()} == {"hammer": [3, 4], "monkey_wrench_blue": [6], "wrench": [7], "monkey_wrench": [8]}
+
+
+def test_몽키가_8번을_쓰면_렌치는_5번에_걺():
+    """12-30 실기: 렌치에게 팔이 닿지 않는 1, 2번을 주고, 몽키를 못 걸어 빈 8번은 돌려주지 않았다."""
+    board = Board(SCENE)
+    ways, _ = tidy.assign(["wrench", "hammer", "monkey_wrench"], board, SCENE, set(range(1, 9)) - {7}, {}, True)
+    assert ways["monkey_wrench"] == [[8]] and ways["wrench"][:3] == [[5], [8], [6]] and ways["hammer"][0] == [3, 4]
+
+
+def test_말만으로_할_때_몽키는_맞춰_둔_후크에만_걺():
+    board, every = Board(SCENE), set(range(1, 9))
+    assert tidy.options("monkey_wrench", board, SCENE, every, {}, True) == [[8]]
+    assert tidy.assign(["monkey_wrench"], board, SCENE, every - {8}, {}, True) == ({}, ["monkey_wrench"])
+
+
+def test_마이크로_들은_정리해만_따로_보냄():
+    from gt_task import give_voice as gv
+    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock())
+    assert gv.GiveVoice.event(p, "text", "하이 가제툴, 정리해 줘") is True
+    assert p._publisher.publish.call_args.args[0].action == "tidy"
+    assert gv.GiveVoice.event(p, "waiting") is None and p._publisher.publish.call_count == 1
+
+
+@pytest.fixture
+def job(monkeypatch):
+    """사진과 거는 동작을 정해 주고 순서와 기록만 본다."""
+    db, node = Mock(), Mock()
+    db.state.return_value = dict(homes={"hammer": HAMMER}, hooks=[], lying=[])
+    node.get_node_names.return_value = []
+    node.get_parameter.return_value.value = True
+    monkeypatch.setattr(gt, "Places", lambda: db)
+    monkeypatch.setattr(gt, "scene_dir", lambda: SCENE)
+    monkeypatch.setattr(gt.settings, "load", dict)
+    monkeypatch.setattr(gt.grip, "robot_lock", nullcontext)
+    w = SimpleNamespace(db=db, desk={"hammer": square(300, 300), "wrench": square(700, 300), "pliers": square(900, 600)}, many=[],
+                        rack={"monkey_wrench": [8]}, after=None, hung=[], fail={}, photos=[])
+
+    def photo(self, area, board):
+        w.photos.append(area)
+        now = dict(w.rack) if area == "all" else {**w.rack, **dict(w.hung)} if w.after is None else w.after
+        return Path("."), now, [], []
+
+    def hang_one(self, name, outline, places, hung, things):
+        if name in w.fail:
+            raise w.fail[name]
+        assert not {k for ks in hung.values() for k in ks} & set(places[0])
+        w.hung.append((name, places[0]))
+        return places[0]
+    monkeypatch.setattr(tidy.Tidying, "photo", photo)
+    monkeypatch.setattr(tidy.Tidying, "hang_one", hang_one)
+    monkeypatch.setattr(tidy, "desk_tools", lambda folder: (w.desk, w.many))
+    w.task = gt.GiveTask(node)
+    w.task.record_db = True
+    states, tell = [], w.task.state.tell
+    w.task.state.tell = lambda kind, text: (states.append((kind, text)), tell(kind, text))
+
+    def say(action="tidy", tool=""):
+        w.task.put(tt.VoiceCommand(action=action, tool=tool))
+        w.task.job.result(30)
+        return states[-1]
+    w.say = say
+    yield w
+    w.task.close()
+
+
+def test_다_걸고_다시_찍어_확인함(job):
+    kind, text = job.say()
+    assert kind == "완료" and "걸었어요" in text and "못 걸었어요: 아직 걸지 못하는" in text
+    assert dict(job.hung)["hammer"] == [3, 4] and set(dict(job.hung)) == {"hammer", "wrench"} and job.photos == ["all", "rack"]
+    job.db.hung.assert_any_call("hammer", HAMMER, "give_task")
+    assert job.db.hung.call_count == job.db.hung_unseen.call_count == 2
+
+
+def test_적으라고_하지_않으면_정리해도_DB는_읽기만_함(job):
+    job.task.record_db = gt.GiveTask.record_db
+    assert job.say()[0] == "완료" and {c[0] for c in job.db.method_calls} == {"state"}
+
+
+def test_사진에_안_보이면_걸렸다고_하지_않음(job):
+    job.after = {"monkey_wrench": [8], "hammer": [3, 4]}
+    kind, text = job.say()
+    assert kind == "완료" and "확인하지 못했어요" in text
+    assert [c.args[0] for c in job.db.hung.call_args_list] == ["hammer"]
+
+
+def test_하나를_못_집어도_나머지는_걸음(job):
+    job.fail["hammer"] = gt.Stop("잡지 못했습니다.")
+    kind, text = job.say()
+    assert [n for n, _ in job.hung] == ["wrench"] and "잡지 못했습니다" in text
+
+
+def test_하나만_걸기와_책상에_없을_때(job):
+    job.say("return", "wrench")
+    assert [n for n, _ in job.hung] == ["wrench"]
+    assert job.say("return", "monkey_wrench")[0] == "중단" or "찾지 못했어요" in job.say("return", "monkey_wrench")[1]
+    assert job.say("return", "pliers")[0] == "거절" and len(job.hung) == 1
+
+
+def test_걸_것이_없으면_그대로_알려_줌(job):
+    job.desk = {}
+    assert job.say() == ("완료", "책상에서 걸 공구를 찾지 못했어요.") and job.photos == ["all"]
+
+
+def test_멈추면_다음_공구로_가지_않음(job):
+    job.fail["hammer"] = job.fail["wrench"] = gt.Stop("정지 요청으로 중단했습니다.")
+    job.task.check_start = lambda: job.task.cancel.set() if job.photos else None
+    assert job.say()[0] == "취소" and job.photos == ["all"]
+
+
+class Arm(tidy.Tidy, SimReturn):
+    """가상 작업장의 망치 하나. 후크는 계산보다 touch만큼 내려간 데서 닿는다. None이면 닿지 않는다."""
+    touch, pressed = 14.0, 0.0
+
+    def push(self):
+        return np.array([0, 0, self.pressed])
+
+    def stop(self):
+        pass
+
+    def watch(self, go, left, limit, note):
+        if "닿을 때까지" not in note:
+            return super().watch(go, left, limit, note)
+        top, n = tidy.forward(self.q)[-1][:3, 3], len(self.track)
+        go()
+        for q in self.track[n:]:
+            self.q = q
+            self.pressed = 6.0 if self.touch and (top - tidy.forward(q)[-1][:3, 3]) @ self.rack.u >= self.touch - 0.1 else 0.0
+            left()
+        del self.track[n:]
+
+
+@pytest.fixture(autouse=True)
+def claw(monkeypatch):
+    """가상 작업장 사진에는 망치가 그려지지 않는다."""
+    side = Mock(return_value=1)
+    monkeypatch.setattr(tidy, "claw_side", side)
+    return side
+
+
+def arm(places, offset=0):
+    a = Arm(bench(), answers=[""], thing=18.0)
+    a.confirm, a.eyes, a.name, a.args = True, Mock(), "hammer", (str(CONTROL_TEST / "scene"), ())
+    a.cancel, a.places, a.numbers = Mock(is_set=lambda: False), places, None
+    a.ros = SimpleNamespace(node=SimpleNamespace(get_node_names=lambda: ["gt_control"]))
+    a.outline = square(640, 360, 600) if not offset else square(60, 60, 40)
+    return a
+
+
+def test_첫_자리가_안_되면_다음_자리에_걺(monkeypatch):
+    a, real, tried = arm([[2, 3], [3, 2]]), tidy.VoiceReturn.aim, []      # 이 작업장에서 망치는 2, 3번에만 걸린다
+
+    def aim(self, dep, q):
+        tried.append(self.numbers)
+        real(self, dep, q)
+        if len(tried) == 1:
+            raise gt.Stop("그 자리까지 안전하게 갈 수 없습니다.")
+    monkeypatch.setattr(tidy.VoiceReturn, "aim", aim)
+    assert a.run() is True and a.numbers == [3, 2] and not a.engaged and a.held is None
+    assert tried == [None, None, [3, 2]]                                  # 다시 찍은 뒤에는 고른 자리만 본다
+
+
+def test_다른_물건을_잡으려_하면_집지_않음():
+    a = arm([[2, 3]], offset=1)
+    with pytest.raises(gt.Stop, match="다른 물건"):
+        a.run()
+    assert a.held is None and not a.engaged
+
+
+def test_마이크_상태를_구분해_보임():
+    import io
+    from gt_task.mic_bar import MicBar
+    bar = MicBar(io.StringIO())
+    assert "켜는 중" in bar.text()[1]
+    bar.event("waiting", "헬로 로키")
+    bar.event("level", (300.0, 100.0))
+    assert "마이크 켜짐 [████" in bar.text()[1] and "헬로 로키" in bar.text()[1]
+    bar.event("listening")
+    assert "지금 말하세요" in bar.text()[1]
+    bar.event("transcribing")
+    assert "알아듣는 중" in bar.text()[1]
+    bar.event("ask", "무엇을 정리할까요?")
+    bar.event("waiting", "헬로 로키")
+    assert "무엇을 정리할까요?" in bar.text()[1]
+    bar.sound_at -= 5                              # 켜져 있어도 소리가 0이면 끊긴 것
+    assert "안 들어옵니다" in bar.text()[1]
+    bar.event("no_mic")
+    assert "못 열었습니다" in bar.text()[1]
+
+
+def test_빨리_움직이라면_빈_곳을_도는_이동만_빨라짐(monkeypatch):
+    """처음 값이면 다른 프로그램과 같은 속도다. 후크 앞의 곧은 이동(follow)은 배수를 쓰지 않는다."""
+    import inspect
+    from gt_control import board_return
+    from gt_control.scene_scan import SPEED, Scan
+    assert Scan.quick == 1.0 and gt.VoiceGive.quick == 1.0
+    assert "quick" not in inspect.getsource(board_return.Return.follow)
+    for times in (1.0, 2.0):
+        sent, move = [], object.__new__(tidy.Tidy)
+        move.quick, move.robot = times, SimpleNamespace(posj=lambda: np.zeros(6), start_joint=lambda q, v: sent.append(v))
+        move.watch = lambda start, left, limit, note: (start(), sent.append(limit))
+        move.joint_to(np.full(6, 80.0), "")
+        assert sent == [SPEED * times, 80 / (SPEED * times) * 2 + 8]
+    for bad in ("0.5", "3", "inf"):
+        with pytest.raises(gt.argparse.ArgumentTypeError):
+            gt.quick(bad)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_망치를_집게발_쪽으로_치우쳐_닿을_때까지_내려_놓음(claw, side):
+    claw.return_value = side
+    a = arm([[2, 3]])
+    assert a.run() is True and a.held is None and not a.engaged
+    g = a.found.grasp
+    tool = {**a.tool, "width": g.width, "grip": g.ratio * g.length - 30.0}
+    spot = hang.held(a.opened, tool, a.camera_up)[:3, 3] - np.mean([h[1] for h in a.hooks], 0)
+    way = np.array([np.cos(np.radians(g.handle_deg)), np.sin(np.radians(g.handle_deg))])
+    right = hang.held(a.down, tool, a.camera_up)[:2, 0]                    # 책상에서 볼 때, 걸면 오른쪽이 될 방향
+    claw_right = np.sign(side * right @ [-way[1], way[0]])
+    assert abs(spot @ a.rack.r - tidy.SEAT * claw_right) < 3               # 목이 가운데에서 집게발 쪽으로 8mm
+    assert abs(spot @ a.rack.u - 2.75 - (a.high - a.touch)) < 4            # 닿은 높이에서 벌렸다
+
+
+def test_내려도_후크에_안_닿으면_놓지_않음():
+    a = arm([[2, 3]])
+    a.touch = None
+    with pytest.raises(gt.Stop, match="닿지 않아"):
+        a.run()
+    assert a.held is not None and a.opened is None
+
+
+def test_집게발을_못_가리면_가운데로_걺(claw):
+    """12-30 17:22 실기: 사진 구석의 망치를 집게발을 모른다며 집지 않았다."""
+    claw.return_value = 0
+    a = arm([[2, 3]])
+    held = dict(grip=70.0)
+    a.tool = dict(way="head", thick=25.0)
+    a.bgr = a.K = a.seen_from = None
+    a.found = SimpleNamespace(grasp=SimpleNamespace(handle_deg=0.0, point=(0, 0), ratio=0.5, length=180.0), floor=0.0)
+    assert a.settle(held, None) is held
+
+
+def test_책상_밖_나무가_붙어_보여도_집게발을_가림():
+    """머리 바로 옆에 어두운 나무(밝기 100)가 닿아 있다."""
+    dark = np.full((200, 240), 200, np.uint8)
+    dark[:, :60] = 100                                                       # 나무
+    dark[70:100, 45:195] = 30                                                # 머리
+    dark[100:200, 108:132] = 60                                              # 손잡이
+    dark[70:78, 150:166] = dark[92:100, 150:166] = 200                       # 때리는 쪽의 잘록한 목
+    level = cv2.threshold(dark, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[0]
+    sides = [tidy.head_side((dark <= level * part).astype(np.uint8), 2) for part in (1.0, 0.8, 0.65)]
+    assert next(v for v in sides if v) == -1                                 # 그림 오른쪽 끝이 굵으니 집게발은 그림 왼쪽. claw_side의 그림은 좌우가 뒤집혀 있어 -1이다
+
+
+def test_집게발_방향을_머리_모양으로_가림():
+    """오른쪽은 가늘어지는 집게발, 왼쪽은 목이 잘록하고 끝이 굵은 때리는 쪽. 카메라는 500mm 위에서 똑바로 내려다본다."""
+    real = CLAW_SIDE
+    K = np.array([[1000.0, 0, 320], [0, 1000.0, 240], [0, 0, 1]])
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = np.diag([1.0, -1.0, -1.0]), [0, 0, 500]           # 화면 오른쪽이 +x, 아래쪽이 -y
+    img = np.full((480, 640, 3), 200, np.uint8)
+    cv2.fillPoly(img, [np.int32([[290, 240], [350, 240], [395, 285], [395, 300], [290, 300]])], (40, 40, 40))
+    cv2.rectangle(img, (272, 255), (292, 285), (40, 40, 40), -1)
+    cv2.rectangle(img, (246, 245), (272, 295), (40, 40, 40), -1)
+    cv2.rectangle(img, (305, 300), (335, 470), (40, 40, 40), -1)
+    end, way = np.array([0.0, 0.0]), np.array([0.0, 1.0])                   # 머리 끝은 (320, 240), 머리는 화면 위쪽
+    assert real(img, K, T, end, way, 0.0) == -1                             # 오른쪽이 집게발
+    assert real(img[:, ::-1].copy(), K, T, end, way, 0.0) == 1
+    flat = np.full_like(img, 200)
+    cv2.rectangle(flat, (250, 240), (390, 300), (40, 40, 40), -1)
+    cv2.rectangle(flat, (305, 300), (335, 470), (40, 40, 40), -1)
+    assert real(flat, K, T, end, way, 0.0) == 0                             # 양쪽이 같으면 모른다
+
+
+def test_못_본_곳은_빈_것으로_보고_본_물건은_피함():
+    from gt_control.space import Space, between
+    from gt_control.tool_shoot import HOME
+    way = between(HOME, np.array([40, 10, 80, 0, 90, 0.0]))
+    space = Space(0.0, np.array(HOME, float))
+    assert not space.clear(way)                                      # 다른 프로그램은 그대로 막는다
+    space.trust = True
+    assert space.clear(way)
+    hand = hang.forward(way[-1])[-1][:3, 3]
+    space.solid |= ((space.centers - hand) ** 2).sum(-1) < 60 ** 2
+    space.refresh()
+    assert not space.clear(way)
+    assert tidy.Tidy.home_first and tidy.Look.home_first and gt.VoiceGive.home_first
+
+
+def test_사진_끝에_잘린_것은_두_번째_공구로_세지_않음(tmp_path):
+    """12-30 실기: 책상 밖에 잘려 보이는 검은 공구 때문에 몽키를 '두 개 이상'이라며 건너뛰었다."""
+    (tmp_path / "views.json").write_text(json.dumps(dict(views=[dict(name="01")])))
+    cv2.imwrite(str(tmp_path / "01.png"), np.zeros((720, 1280, 3), np.uint8))
+    half = np.array([[1200, 500], [1279, 500], [1279, 600], [1200, 600]], float)
+    whole = row("monkey_wrench", 300, 300, 0.7)
+    for score in (0.6, 0.9):                                              # 잘린 것이 더 확실해 보여도 온전한 쪽
+        found, many = tidy.desk_tools(tmp_path, [whole, dict(name="monkey_wrench", conf=score, outline=half)])
+        assert not many and np.max(found["monkey_wrench"]) < 1000
+
+
+@pytest.mark.parametrize("frees", [True, False])
+def test_옆_공구에_막힌_것은_다른_것을_건_뒤에_한_번_더_함(monkeypatch, frees):
+    asked = []
+
+    def hang_one(self, name, outline, places, hung, things):
+        asked.append(name)
+        if name == "hammer" and not (frees and len(asked) > 1):
+            raise tidy.Blocked("손가락이 내려갈 자리에 다른 물건이 있습니다.")
+        return places[0]
+    monkeypatch.setattr(tidy.Tidying, "hang_one", hang_one)
+    monkeypatch.setattr(tidy.Tidying, "photo", lambda self, area, board: ("", {"hammer": [3, 4], "wrench": [7]}, [], []) if area == "rack" else ("", {}, [], []))
+    monkeypatch.setattr(tidy, "desk_tools", lambda folder: ({"hammer": square(300, 300), "wrench": square(600, 300)}, []))
+    task = SimpleNamespace(state=SimpleNamespace(tell=lambda *a: None), quiet=True, stuck=False, check_start=lambda: None,
+                           cancel=SimpleNamespace(is_set=lambda: False), note=lambda f, what: None)
+    places = SimpleNamespace(state=lambda: dict(homes={}))
+    done, failed, _ = tidy.Tidying(task, None, SCENE, places).run()
+    assert asked == ["hammer", "wrench", "hammer"]
+    assert (set(done), set(failed)) == (({"hammer", "wrench"}, set()) if frees else ({"wrench"}, {"hammer"}))
+
+
+@pytest.mark.parametrize("second", [True, False])
+def test_못_집으면_한_번만_다시_집는다(monkeypatch, second):
+    asked = []
+
+    def hang_one(self, name, outline, places, hung, things):
+        asked.append(name)
+        if not (second and len(asked) > 1):
+            raise tidy.Stop("잡지 못했습니다(오므린 폭 15.9mm). 다시 실행하세요.")
+        return places[0]
+    monkeypatch.setattr(tidy.Tidying, "hang_one", hang_one)
+    monkeypatch.setattr(tidy.Tidying, "photo", lambda self, area, board: ("", {"hammer": [3, 4]}, [], []) if area == "rack" else ("", {}, [], []))
+    monkeypatch.setattr(tidy, "desk_tools", lambda folder: ({"hammer": square(300, 300)}, []))
+    task = SimpleNamespace(state=SimpleNamespace(tell=lambda *a: None), quiet=True, stuck=False, check_start=lambda: None,
+                           cancel=SimpleNamespace(is_set=lambda: False), note=lambda f, what: None)
+    done, failed, _ = tidy.Tidying(task, None, SCENE, SimpleNamespace(state=lambda: dict(homes={}))).run()
+    assert asked == ["hammer", "hammer"] and (set(done) == {"hammer"}) == second and bool(failed) != second

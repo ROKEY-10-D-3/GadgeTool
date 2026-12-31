@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 이 노트북의 마이크로 들은 말을 로봇 PC의 give_task에 보낸다. 로봇 PC에는 lan_bridge와 give_task가 켜져 있어야 한다.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+main="${GT_MAIN:-$root/../GadgeTool}"       # 빌드한 메시지와 .venv, OPENAI_API_KEY가 있는 저장소
+source "$main/lan.bash"
+set -a
+for f in "$main/.env" "$root/.env"; do [ -r "$f" ] && source "$f"; done
+set +a
+for p in gt_control gt_vision gt_task gt_voice; do PYTHONPATH="$root/src/$p:$PYTHONPATH"; done
+export PYTHONPATH
+exec "$main/.venv/bin/python" -m gt_task.give_voice "$@"

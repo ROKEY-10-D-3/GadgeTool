@@ -10,8 +10,13 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
+from gt_control import hung_find
+from gt_control.hung_grip import ONE_SIDE
+
 S = 4                         # 판을 정면으로 편 사진의 1mm당 화소 수
 X, Y = 60, 50                 # 거는 점 왼쪽, 위쪽 여백
+PADS = 10.0                   # 손끝 면의 절반 폭. 잡을 곳에서 위아래로 이만큼 닿는다
+EVEN = 1.5                    # 손끝이 닿는 동안 옆면이 이보다 들쭉날쭉하면 잡을 곳으로 쓰지 않는다
 
 
 class Hung(NamedTuple):
@@ -23,6 +28,13 @@ class Hung(NamedTuple):
     width: float
     seen: dict
     front: float             # 예상한 자리에서 판 바깥으로 벗어난 거리(mm)
+    spots: tuple = ()        # 잡을 만한 곳들 (예상한 거는 점에서 아래로, 오른쪽으로 벗어난 거리, 폭)
+    middle: float = float("nan")    # 예상한 거는 점에서 보이는 면적의 중심까지 아래로. 다 보이지 않으면 nan
+
+
+def seat(tool, out):
+    """걸렸을 때 판에서 공구 두께의 가운데까지. 재어 둔 값(seat)이 없으면 거는 길의 끝 out으로 본다."""
+    return tool.get("seat", out)
 
 
 def surface(gray, depth, H, distance, out, thick):
@@ -46,19 +58,7 @@ def surface(gray, depth, H, distance, out, thick):
 
 
 def anchor(mask, tool):
-    """자루를 수직으로 돌린 뒤 머리 밑면이나 고리 안쪽을 찾는다. 원점은 자루 중심선을 연장한 점."""
-    if tool["way"] == "hole":
-        contours, tree = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
-        for c, link in zip(contours, tree[0] if contours else ()):
-            if link[3] < 0 or len(c) < 10:
-                continue
-            (x, y), (a, b), _ = cv2.fitEllipse(c)
-            if abs(x/S-X) > 2 or abs(y/S-Y) > 10:
-                continue
-            if max(abs(d/S-tool["hole"]) for d in (a, b)) < 1.6:
-                return x/S-X, y/S-Y
-        raise ValueError("렌치 구멍이 가렸거나 크기가 다름")
-
+    """자루를 수직으로 돌린 뒤 망치 머리 밑면을 찾는다. 원점은 자루 중심선을 연장한 점."""
     ends = []
     for sign, length in ((-1, tool["left"]), (1, tool["right"])):
         cols = X*S + sign*np.arange(round((tool["neck"]/2+3)*S), round(length*S))
@@ -74,7 +74,8 @@ def anchor(mask, tool):
     return 0, y
 
 
-def outline(gray, tool, seen):
+def silhouette(gray, tool):
+    """판을 편 사진에서 공구만 1인 그림"""
     black, white = np.percentile(gray, [3, 50])
     if white < 90 or black > white*0.5:
         raise ValueError("어두운 공구가 보이지 않음")
@@ -85,7 +86,28 @@ def outline(gray, tool, seen):
     ids = [i for i in ids if (labels[Y*S:, (X-18)*S:(X+18)*S] == i).sum() > 300*S*S]
     if len(ids) != 1:
         raise ValueError("공구가 없거나 자루가 가려짐")
-    mask = (labels == ids[0]).astype(np.uint8)
+    return (labels == ids[0]).astype(np.uint8)
+
+
+def whole(gray, tool, angle, places):
+    """공구 끝까지 편 사진에서 (면적의 중심까지 아래로, 잡을 만한 곳들). 다 보이지 않으면 (nan, 받은 places)
+    면적의 중심은 두께와 재질이 고르다고 보고 무게중심 대신 쓴다."""
+    nothing = float("nan"), places
+    try:
+        mask = silhouette(gray, tool)
+    except ValueError:
+        return nothing
+    if mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any():
+        return nothing
+    at = np.nonzero(mask)[0]
+    y = np.arange(23, at.max()/S-Y, 0.5)
+    rows = mask[((Y+y)*S).astype(int)]
+    left, right = rows.argmax(1)/S-X, X-rows[:, ::-1].argmax(1)/S
+    return float(at.mean()/S-Y), grips(y, left, right, np.tan(np.radians(angle)), tool)
+
+
+def outline(gray, tool, seen):
+    mask = silhouette(gray, tool)
     y = np.arange(23, tool["grip"]+23, 0.5)
     rows = mask[((Y+y)*S).astype(int)]
     left = rows.argmax(1)/S-X
@@ -105,8 +127,10 @@ def outline(gray, tool, seen):
     straight = cv2.warpAffine(mask, M, gray.shape[::-1], flags=cv2.INTER_NEAREST)
     x0, y0 = anchor(straight, tool)
     side, up = offset+c*x0+s*y0, s*x0-c*y0
-    if abs(side) > 10 or abs(up) > 10 or abs(np.degrees(angle)) > 12:
-        raise ValueError("거는 점이나 기울기가 예상 범위 밖")
+    if abs(np.degrees(angle)) > 12:
+        raise ValueError(f"자루가 {abs(np.degrees(angle)):.0f}도 기울어 있음. {ONE_SIDE}")
+    if abs(side) > 13 or abs(up) > 10:
+        raise ValueError("거는 점이 예상 범위 밖")
     at = round((Y+y0+tool["grip"])*S)
     band = straight[at-3*S:at+3*S+1]
     a, b = band.argmax(1)/S-X, X-band[:, ::-1].argmax(1)/S
@@ -115,7 +139,71 @@ def outline(gray, tool, seen):
     if (abs(width-tool["width"]) > 4 or (band.sum(1) == 0).any()
             or (abs(a+width/2) > 1.5).mean() > 0.2 or (abs(b-width/2) > 1.5).mean() > 0.2):
         raise ValueError("잡을 곳의 양쪽 윤곽이 불분명함")
-    return side, up, np.degrees(angle), width
+    return (side, up, np.degrees(angle), width), grips(y, left, right, slope, tool)
+
+
+def grips(y, left, right, slope, tool, even=EVEN):
+    """{아래로 내려온 거리: (오른쪽, 폭)}. 손끝이 닿는 길이만큼 양쪽 옆면이 곧은 곳만"""
+    out = {}
+    for down in np.arange(np.ceil((y[0]+PADS)/5)*5, y[-1]-PADS+0.1, 5):
+        near = abs(y-down) <= PADS
+        a, b = (edge[near]-slope*(y[near]-down) for edge in (left, right))
+        if max(np.ptp(np.percentile(e, [5, 95])) for e in (a, b)) > even:
+            continue
+        low, high = np.percentile(a, 5), np.percentile(b, 95)       # 평평한 손끝은 튀어나온 곳에 먼저 닿는다
+        if abs(high-low-tool["width"]) > 5:                          # 자루가 아니라 머리나 반대쪽 끝이다
+            continue
+        out[float(down)] = (low+high)/2, high-low
+    return out
+
+
+def common(found):
+    """모든 사진에서 같은 자리로 잰 곳만 가운데값으로 남긴다."""
+    out = []
+    for down in sorted(set.intersection(*(set(f) for f in found))):
+        v = np.array([f[down] for f in found])
+        if (np.ptp(v, axis=0) <= [2, 1.5]).all():
+            out.append((down, *np.median(v, axis=0).tolist()))
+    return tuple(out)
+
+
+def through_hole(shots, rack, hook, tool):
+    """구멍으로 건 공구. 구멍이 원인지, 공구가 어두운지 따지지 않는다. measure와 같은 값을 돌려준다."""
+    from gt_control import hang
+
+    shots = list(shots)
+    seen, nan = dict(views=len(shots), depth=0, measured=0), float("nan")
+    path_end = (hang.points(tool, [hook], rack)[-1][1] - hook[1]) @ rack.n
+    down = (tool["hole"] - hang.ROD) / 2                      # 예상한 구멍 가운데는 후크 자리에서 이만큼 아래다
+    front = nan
+    try:
+        founds = []
+        for shot in shots:
+            founds.append(hung_find.find(shot, rack, [hook], tool.get("down", 160)))
+            seen["measured"] = seen["depth"] = len(founds)
+        if len(founds) < 2:
+            raise ValueError("사진이 두 장은 있어야 함")
+        front = float(np.median([f.front for f in founds]) - tool["thick"] / 2 - seat(tool, path_end))
+        rolls = [np.degrees(np.arctan(f.slope)) for f in founds]
+        sides = [f.slope * tool["grip"] + f.offset for f in founds]
+        spread = [np.ptp(sides), np.ptp(rolls), np.ptp([f.front for f in founds])]
+        seen.update(zip(("side_range", "roll_range", "front_range"), np.round(spread, 2).tolist()))
+        seen["rows"] = round(min(f.seen for f in founds), 3)
+        if (np.array(spread) > [2, 2, 6]).any():
+            raise ValueError("사진마다 공구 위치가 다름")
+        if not -9 <= front <= 10:
+            raise ValueError(f"공구가 앞뒤로 {front:.1f}mm 벗어남")
+        side, low, room = hung_find.opening(shots, rack, hook, founds)
+        seen["hole"] = round(2 * room, 1)
+        if not -6 <= 2 * room - tool["hole"] <= 3:              # 두께에 가려 조금 작게 보인다. 작게 보는 쪽이 안전하다
+            raise ValueError(f"구멍이 {2 * room:.1f}mm로 보임(등록 {tool['hole']:.1f}mm)")
+        places = common([grips(f.down - down, f.left, f.right, f.slope, tool) for f in founds])
+        width = min(places, key=lambda p: abs(p[0] - tool["grip"]))[2] if places else nan
+        if not places:
+            raise ValueError("손끝이 고르게 닿을 곳이 없음")
+    except ValueError as e:
+        return Hung(False, str(e), *[nan] * 4, seen, front)
+    return Hung(True, "", side, down - low, float(np.median(rolls)), width, seen, front, places)
 
 
 def measure(shots, rack, hooks, tool):
@@ -132,10 +220,16 @@ def measure(shots, rack, hooks, tool):
 
     if len(hooks) != (1 if tool["way"] == "hole" else 2):
         return fail("후크 수가 맞지 않음")
+    if tool["way"] == "hole":
+        return through_hole(shots, rack, hooks[0], tool)
     spot = hang.points(tool, hooks, rack)[-1][1]
-    out = (spot-hooks[0][1]) @ rack.n
+    path_end = (spot-hooks[0][1]) @ rack.n
+    out = seat(tool, path_end)
+    spot = spot + rack.n*(out-path_end)
+    handle = tool.get("handle", tool["thick"])               # 깊이는 자루에서 잰다. 망치는 머리보다 얇다
     size = (2*X*S, round((Y+tool["grip"]+35)*S))
-    values, shifts = [], []
+    values, shifts, found, middles = [], [], [], []
+    full = (size[0], round((Y+tool.get("down", 160)+25)*S))     # 면적의 중심은 공구 끝까지 봐야 안다
     why = ""
     for image, depth, K, T in shots:
         if image is None or (depth is not None and depth.shape != image.shape[:2]):
@@ -154,13 +248,20 @@ def measure(shots, rack, hooks, tool):
         patch = cv2.warpPerspective(gray, H, size, flags=flags)
         distance = (T[:3, 3]-spot) @ rack.n
         try:
-            shift = surface(patch, depth, H, distance, out, tool["thick"])
+            shift = surface(patch, depth, H, distance, out, handle)
             if shift is not None:
                 seen["depth"] += 1
                 shifts.append(shift)
                 H[:, 2] += A @ rack.n * shift
                 patch = cv2.warpPerspective(gray, H, size, flags=flags, borderValue=255)
-            values.append(outline(patch, tool, seen))
+            value, places = outline(patch, tool, seen)
+            values.append(value)
+            q = H @ np.array([[0, full[0], 0, full[0]], [0, 0, full[1], full[1]], [1]*4])
+            uv, center = q[:2].T / q[2, :, None], float("nan")
+            if (uv >= 0).all() and (uv < image.shape[1::-1]).all():
+                center, places = whole(cv2.warpPerspective(gray, H, full, flags=flags, borderValue=255), tool, value[2], places)
+            found.append(places)
+            middles.append(center)
             seen["measured"] += 1
         except ValueError as e:
             why = str(e)
@@ -178,7 +279,8 @@ def measure(shots, rack, hooks, tool):
     seen.update(zip(("side_range", "up_range", "roll_range", "width_range"), spread.round(2).tolist()))
     if (spread > [2, 2, 2, 1.5]).any() or np.ptp(shifts) > 6:
         return fail("사진마다 공구 위치나 폭이 다름")
-    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front)
+    return Hung(True, "", *np.median(values, axis=0).tolist(), seen, front, common(found),
+                float(np.median(middles)) if np.ptp(middles) <= 6 else float("nan"))
 
 
 def scan(folder):

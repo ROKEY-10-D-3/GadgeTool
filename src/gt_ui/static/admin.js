@@ -1,4 +1,5 @@
 import { $, camera, connect, ear_text, notice } from "./common.js";
+import { force, graph, microphone } from "./graph.js";
 import { overlay } from "./seen.js";
 import { three } from "./view.js";
 
@@ -16,16 +17,26 @@ let drawn = "";
 const show = camera($("image"), $("empty"));
 const mark = overlay($("image"));
 three();
+const push = force($("push"), $("push-now"), $("push-note"));
+const wakes = graph($("wake"), { least: 1, digits: 2, lines: [{ name: "점수", color: "#257de0" }, { name: "기준", color: "#17332c", dash: true }] });
+const hear = microphone($("mic"), $("mic-note"));
 const send = connect("/ws/admin", {
   state(data) { now = data; draw(); mark(now.seen, now.mode === "fake"); },
   voice(data) {
-    $("ear").textContent = ear_text(data).join(" ");
-    $("level").style.width = `${Math.min(100, data.level * 60)}%`;
-    $("score").textContent = data.score === null ? "" : `시동어 점수: 최근 3초 최고 ${data.score.toFixed(2)}, 기준 ${data.need.toFixed(2)}`;
+    $("ear").textContent = data.mic ? ear_text(data)[0] : ear_text(data)[1];
+    hear(data);
+    push(data, now.mode);
+    const ready = data.score_now !== null;
+    wakes.add(ready ? [data.score_now, data.need] : [null, null]);
+    $("wake-note").textContent = ready ? `3초 최고 ${data.score.toFixed(2)} · 기준 ${data.need.toFixed(2)}` : "아직 없음";
   },
   done(data) { if (data.of === "save") $("name").value = ""; if (data.of === "stop") notice("로봇에 정지를 보냈습니다."); },
   refused(data) { if (data.of === "move") let_go(false); },
-  closed() { let_go(false); },
+  closed() {
+    let_go(false);
+    $("now").className = "bad"; $("state").textContent = "서버와 끊겨 알 수 없어요"; $("moving").textContent = "";
+    $("events").replaceChildren();          // 다시 이으면 서버가 처음부터 보낸다
+  },
 });
 
 // 누르는 동안 움직이기. 손을 떼거나 창이 가려지면 멈춘다.
@@ -81,8 +92,8 @@ function pick_step(value) {
   step = value;
   choose($("steps"), (b) => b.dataset.step === String(value));
   $("limit").textContent = value === null
-    ? `누르는 동안 움직이고 떼면 멈춥니다. 한 번에 최대 ${setup.far}mm, ${setup.turn}도까지 갑니다.`
-    : `누를 때마다 ${value}mm 또는 ${value}도씩 움직입니다.`;
+    ? `떼면 멈춥니다. 한 번에 최대 ${setup.far}mm, ${setup.turn}도.`
+    : `누를 때마다 ${value}mm 또는 ${value}도씩.`;
 }
 
 function draw() {
@@ -90,10 +101,10 @@ function draw() {
   $("mode").textContent = MODES[now.mode];
   $("mode").classList.toggle("real", now.mode === "real");
   $("state").textContent = now.state_name;
-  $("state").classList.toggle("bad", !now.connected || ![1, 2].includes(now.state));
+  $("now").classList.toggle("bad", !now.connected || ![1, 2].includes(now.state));
   $("recover").hidden = !now.recover;
   $("recover").textContent = now.recover;
-  $("moving").textContent = now.moving;
+  $("moving").textContent = now.moving ? now.moving : now.task ? `공구 작업: ${now.task}` : "";
   const values = kind === "joint" ? now.posj : now.posx;
   [...$("axes").querySelectorAll("span")].forEach((cell, i) => {
     if (kind === "joint") cell.textContent = values ? `${values[i].toFixed(1)}°` : "-";
@@ -102,26 +113,20 @@ function draw() {
   $("turns").textContent = now.posx ? now.posx.slice(3).map((v) => `${v.toFixed(1)}°`).join(", ") : "-";
   $("tcp").textContent = now.connected ? now.tcp || "설정 안 됨" : "-";
   $("robot-mode").textContent = now.connected ? ROBOT_MODES[now.mode_code] ?? "-" : "-";
-  $("force").textContent = now.connected && now.force != null ? `${now.force.toFixed(1)} N` : "-";
   $("width").textContent = now.width == null ? "-" : `${now.width.toFixed(1)} mm`;
   for (const id of ["open", "close", "set"]) $(id).disabled = now.gripping;
   show(now.camera);
-  $("nodes").replaceChildren(...now.nodes.map((node) => {
-    const item = document.createElement("li");
-    item.textContent = node.ok ? node.name : `${node.name} 꺼짐`;
-    item.classList.toggle("off", !node.ok);
-    return item;
-  }));
-  if (!now.nodes.length) $("nodes").textContent = "연습용이라 연결할 노드가 없습니다.";
+  const log = $("events"), low = log.scrollHeight - log.scrollTop - log.clientHeight < 40;       // 위를 읽는 중이면 그대로 둔다
   for (const event of now.events) {
     const item = document.createElement("li");
     const time = document.createElement("time");
     item.className = event.level;
     time.textContent = event.time;
     item.append(time, event.text);
-    $("events").prepend(item);
-    while ($("events").children.length > 200) $("events").lastChild.remove();
+    log.append(item);
+    while (log.children.length > 200) log.firstChild.remove();
   }
+  if (now.events.length && low) log.scrollTop = log.scrollHeight;
   now.events = [];
   const list = JSON.stringify(now.points);
   if (list !== drawn && !held) { drawn = list; draw_points(); }       // 누르는 중에 버튼을 새로 만들면 손을 뗀 것을 놓친다
@@ -138,7 +143,7 @@ function draw_points() {
     note.textContent = point.saved ? `${point.saved} 저장` : "관절 0, 0, 90, 0, 90, 0";
     text.append(name, note);
     go.className = "plain";
-    go.textContent = "누르면 이동";
+    go.textContent = "이동";
     holdable(go, () => ({ kind: "point", name: point.name, step: null }));
     item.append(text, go);
     if (!point.fixed) {
@@ -180,11 +185,6 @@ $("save").onsubmit = async (event) => {
   const replace = now.points.some((point) => point.name === name && !point.fixed);
   if (!replace || await ask(`'${name}' 위치가 이미 있습니다. 지금 위치로 바꿀까요?`, "바꾸기")) send({ type: "save", name, replace });
 };
-$("test").onsubmit = (event) => {
-  event.preventDefault();
-  const [action, tool = ""] = $("tool").value.split(":");
-  send({ type: "command", action, tool });
-};
 
 setup = await (await fetch("/setup")).json();
 $("steps").replaceChildren(...[null, ...setup.steps].map((value) => {
@@ -196,8 +196,5 @@ $("steps").replaceChildren(...[null, ...setup.steps].map((value) => {
 }));
 for (const button of $("frames").children) button.onclick = () => pick_kind(button.dataset.kind);
 $("newton").value = setup.force[2];
-$("tool").replaceChildren(
-  ...Object.entries(setup.tools).map(([name, label]) => new Option(`${label} 가져다줘`, `deliver:${name}`)),
-  new Option("자 잡아줘", "hold"), new Option("놓아줘", "release"), new Option("취소", "cancel"));
 pick_step(null);
 pick_kind(["joint", "base", "tool"].includes(kind) ? kind : "joint");

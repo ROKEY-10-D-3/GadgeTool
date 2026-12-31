@@ -46,7 +46,7 @@ _NUMBERS = re.compile(f"{_NUM}(?:번(?:후크)?(?:하고|이랑|랑|과|와)?|�
 _PLEASE = "(?:놔|놓아|놔둬|둬|두어|줘|줄래|주세요|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요|해|해줘|해줘요|해주세요|해놔|해둬|해두세요)?"
 _PUT = "(?:놔|놓아|놔둬|둬|두어|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요)"
 _HANG = re.compile("(?:을|를|은|는|이|가|도|좀|이제|다시|사이|후크|자리|제자리|원래|로|에|에다|에다가)*"
-                   f"(?:(?:걸어|걸쳐|보관|정리){_PLEASE}|(?:갖다|가져다){_PUT})")     # "갖다줘"는 달라는 말이다
+                   f"(?:(?:걸어|걸쳐|보관|정리){_PLEASE}|(?:갖다|가져다){_PUT}|(?:제자리|원래자리)(?:에|에다|에다가|로)(?:좀)?(?:{_PUT}|놓아주세요|넣어{_PLEASE}))")     # "갖다줘"는 달라는 말이다
 _HOME = re.compile("(?:자리)?(?:을|를|은|는|이|가|도|좀|이제|앞으로)*(?:자리)?(?:은|는|를)?(?:후크)?(?:사이)?(?:후크)?(?:에|에다|에다가|로|으로)?"
                    f"(?:(?:걸어|걸쳐|보관|정){_PLEASE}|(?:갖다|가져다){_PUT}|둬|놔|이야|야|이다|입니다|이에요|예요)?")
 
@@ -70,7 +70,7 @@ def understand(text, aliases, known):
         rest = rest[:number.start()] + rest[number.end():]
         if not _HOME.fullmatch(rest) or not tools:
             return None
-    elif not _HANG.fullmatch(rest):
+    elif not _HANG.fullmatch(rest) or re.search(r"(?:놔|놓아|넣어|정리|걸어)\s*[?？]\W*$", text):      # 걸까 묻는 말
         return None
     if len(tools) > 1:
         if any(len(plain[f]) > 1 for f in found):
@@ -312,6 +312,13 @@ class Places:
                         {"tool": tool, "ids": ids, "at": time.time()}))
         return why
 
+    def set_homes(self, homes, dropped=()):
+        """기준 배치를 한 번에 바꾼다. homes는 {공구: 후크들}, dropped는 자리를 지울 공구들. 나머지 공구의 자리는 둔다."""
+        rows = [{"tool": t, "ids": ids} for t, ids in homes.items()]
+        self.graph.run(("MATCH (t:Tool)-[r:HOME]->() WHERE t.name IN $tools DELETE r", {"tools": [*homes, *dropped]}),
+                       ("UNWIND $rows AS row MATCH (t:Tool {name: row.tool}) UNWIND row.ids AS id MATCH (h:Hook {id: id}) MERGE (t)-[r:HOME]->(h) SET r.set_at = $at",
+                        {"rows": rows, "at": time.time()}))
+
     def ready(self, tool):
         """걸어 달라는 말에 쓸 후크 번호들. 자리가 없거나 다른 공구가 걸려 있으면 PlaceError"""
         now = self.state()
@@ -425,6 +432,16 @@ class Places:
             raise PlaceError("모르는 공구입니다.")
         at = time.time()
         self.graph.run((LEFT, {"tool": tool, "state": UNKNOWN, "full": FULL, "at": at}), (CLEAR_HANGS, {"tool": tool}),
+                       ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $unknown, h.checked_at = $at", {"ids": ids, "unknown": UNKNOWN, "at": at}))
+
+    def hung_unseen(self, tool, ids, by):
+        """걸고 돌아왔지만 걸린 것을 보지는 못했다. 자리는 적되 후크는 확인 못 함으로 두어, 다음에 뺄 때 묻고 카메라로 잰다."""
+        ids = list(dict.fromkeys(ids))
+        if tool not in NAMES or not ids or len(ids) > 2 or any(i not in self.board.hooks for i in ids):
+            raise PlaceError("공구나 후크가 잘못되었습니다. 후크는 두 개까지입니다.")
+        at = time.time()
+        self.graph.run((LEFT, {"tool": tool, "state": EMPTY, "full": FULL, "at": at}), (CLEAR_HANGS, {"tool": tool}),
+                       (HANG_ON, {"tool": tool, "ids": ids, "at": at, "by": by, "outer": []}),
                        ("MATCH (h:Hook) WHERE h.id IN $ids SET h.state = $unknown, h.checked_at = $at", {"ids": ids, "unknown": UNKNOWN, "at": at}))
 
     def lies(self, tool, place, by, at=None, left=UNKNOWN):

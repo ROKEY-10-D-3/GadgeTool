@@ -1,5 +1,6 @@
 """마이크 프레임을 받아 한 문장의 시작과 끝을 판단한다. 마이크와 ROS에 의존하지 않는다."""
 
+import threading
 from collections import deque
 
 import numpy as np
@@ -33,6 +34,41 @@ class NoiseFloor:
         if not self._levels:
             return self._minimum
         return max(self._minimum, self._ratio * float(np.percentile(self._levels, 20)))
+
+
+class StopEar:
+    """로봇이 움직이는 동안 시동어 없이 한마디씩 모아 글로 바꾼다. 바꾸는 동안에도 다음 말을 모은다."""
+
+    def __init__(self, hear, pause_sec=0.4, min_sec=0.24, max_sec=2.5, busy=2):
+        """hear(소리)는 따로 돈다. busy는 한꺼번에 바꿀 수 있는 수. 더 밀리면 오래된 말이라 버린다."""
+        self._hear, self._slots = hear, threading.Semaphore(busy)
+        self._pause_sec, self._min_sec, self._max_sec = pause_sec, min_sec, max_sec
+        self.reset()
+
+    def reset(self):
+        self._before = deque(maxlen=4)
+        self._frames, self._loud_sec, self._quiet_sec = [], 0.0, 0.0
+
+    def feed(self, frame, threshold):
+        loud = rms(frame) >= threshold
+        if not self._frames and not loud:
+            self._before.append(frame)
+            return
+        self._frames.append(frame)
+        self._loud_sec += FRAME_SEC if loud else 0.0
+        self._quiet_sec = 0.0 if loud else self._quiet_sec + FRAME_SEC
+        if self._quiet_sec < self._pause_sec and len(self._frames) * FRAME_SEC < self._max_sec:
+            return
+        audio, enough = np.concatenate([*self._before, *self._frames]), self._loud_sec >= self._min_sec - 1e-6
+        self.reset()
+        if enough and self._slots.acquire(blocking=False):
+            threading.Thread(target=self._run, args=(audio,), daemon=True).start()
+
+    def _run(self, audio):
+        try:
+            self._hear(audio)
+        finally:
+            self._slots.release()
 
 
 class Utterance:

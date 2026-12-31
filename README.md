@@ -44,6 +44,7 @@ source install/setup.bash
 | [개발 환경](docs/setup.md) | 설치, 음성, DB 접속, 로봇 PC에 코드 반영 |
 | [통신](docs/network.md) | 노트북 한 대, 두 대로 쓰는 법, 토픽 |
 | [화면](docs/ui.md) | 사용자 화면과 관리자(티치펜던트) 화면 |
+| [“망치 줘” 단계별 안내](docs/voice-flow.html) | 로컬 브라우저에서 열어 정상 전달, 측정 실패, 취소, DB 변경을 비교하는 설명 화면 |
 | [음성 명령](docs/commands.md) | 명령, 작업 상태, 못 알아들었을 때 |
 | [공구 자리와 관계 DB](docs/places.md) | 후크 번호, 정한 자리, 걸린 공구, 작업과 공구 |
 | [걸기와 빼기](docs/hang.md) | `board_return`, `board_take`, `board_look`, `board_cycle`, 팔 자세 |

@@ -92,6 +92,7 @@ class Overview(Scan):
         if area not in AREAS:
             raise Stop(f"모르는 구역입니다: {area}")
         self.check_empty()
+        self.go_home()
         self.max_tilt = 85 if area == "home" else 45      # 걸이판 앞에서 멈췄을 때도 확인한 길로 돌아온다
         back = self.begin([])
         goals = []

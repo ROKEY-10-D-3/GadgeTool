@@ -31,6 +31,8 @@ setup(
             'scene_scan = gt_control.scene_scan:cli',
             'overview = gt_control.overview:cli',
             'tool_pick = gt_control.tool_pick:cli',
+            'tool_give = gt_control.tool_give:cli',
+            'board_give = gt_control.board_give:cli',
             'tool_tilt = gt_control.tool_tilt:cli',
             'tool_balance = gt_control.tool_balance:cli',
             'tool_shoot = gt_control.tool_shoot:cli',

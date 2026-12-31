@@ -14,17 +14,18 @@ CREATE CONSTRAINT job_name IF NOT EXISTS FOR (j:Job) REQUIRE j.name IS UNIQUE;
 // 공구
 
 UNWIND [
-  {tool: 'hammer',        aliases: ['망치', '해머', '장도리']},
+  {tool: 'hammer',        aliases: ['망치', '해머', '장도리', '망취']},
   {tool: 'cutter',        aliases: ['커터칼', '커터', '칼']},
   {tool: 'ruler',         aliases: ['쇠자']},  // '자'는 짧아서 잘못 인식하기 쉬워 넣지 않는다
   {tool: 'screwdriver',   aliases: ['드라이버', '도라이바']},
-  {tool: 'monkey_wrench', kind: 'monkey_wrench', ko: '검은 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '검은몽키']},
-  {tool: 'monkey_wrench_blue', kind: 'monkey_wrench', ko: '파란 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '파란몽키', '파란색몽키']},
-  {tool: 'wrench',        aliases: ['렌치', '스패너']},
+  {tool: 'monkey_wrench', kind: 'monkey_wrench', ko: '검은 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '검은몽키', '멍키', '몽끼']},
+  {tool: 'monkey_wrench_blue', kind: 'monkey_wrench', ko: '파란 몽키', aliases: ['몽키', '몽키렌치', '몽키스패너', '파란몽키', '파란색몽키', '멍키', '몽끼']},
+  {tool: 'wrench',        aliases: ['렌치', '스패너', '렌찌']},
   {tool: 'file',          aliases: ['쇠줄']},  // '줄'은 "망치 줄래"와 겹쳐 넣지 않는다
   {tool: 'square',        aliases: ['직각자']},
   {tool: 'saw',           aliases: ['톱', '줄톱']},
   {tool: 'pliers',        aliases: ['플라이어', '펜치', '뺀찌']},
+  {tool: 'long_nose',     aliases: ['롱노즈', '롱로즈', '롱노우즈', '롱노즈플라이어', '롱노즈펜치']},
   {tool: 'scissors',      aliases: ['가위']}
 ] AS row
 MERGE (t:Tool {name: row.tool})

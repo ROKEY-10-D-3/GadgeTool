@@ -2,11 +2,11 @@
 import { $, notice } from "./common.js";
 import { SHAPES } from "./tools.js";
 
-const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단위도 mm다
+export const PITCH = 25.15;                       // 구멍 간격(mm). 그림의 단위도 mm다
 const HANG = { hammer: 36, monkey_wrench: 38, monkey_wrench_blue: 38, wrench: 34 };       // 걸린 그림에서 후크에 닿는 높이. 나머지는 위쪽 끝
 const TURNED = { wrench: "rotate(180 50 86)" };      // tools.js의 그림과 달리 구멍 쪽을 위로 건다
 const KIND = { bent: "휜 후크", straight: "곧은 후크" };
-const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];
+export const at = (hook) => [(hook.cols[0] + hook.cols[1]) / 2 * PITCH, hook.row * PITCH];
 const told = (nos) => `${nos.join(", ")}번`;
 const when = (t) => t ? new Date(t * 1000).toLocaleString("ko", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
@@ -22,13 +22,20 @@ function nearest(event) {
   return gap(Math.round(point.y / PITCH), Math.floor(point.x / PITCH));
 }
 
+// spots는 걸린 후크들의 자리
+export function figure(name, spots, look) {
+  if (!spots.length) return "";
+  const x = spots.reduce((sum, p) => sum + p[0], 0) / spots.length;
+  return `<g class="${look}" transform="translate(${x - 55} ${spots[0][1] - (HANG[name] || 12) * 1.1}) scale(1.1)"><g transform="${TURNED[name] || ""}">${SHAPES[name] || ""}</g></g>`;
+}
+
 export function board(send, write) {
   let now = { ok: false, note: "걸이판을 불러오는 중입니다." };
   let draft = null, local = false, robot = "";
   let labels = {};
   let tool = "";
   let hooks = [];                          // 고른 후크의 id
-  let drawn = "", mode = "", pending = "";
+  let drawn = "", mode = "", pending = "", swap = 0;
   const label = (name) => labels[name] || name;
   const stale = (t) => !!t && Date.now() / 1000 - t >= 600;
   const stamp = (t, who) => [when(t) || "시각 모름", who || "확인자 모름", stale(t) ? "오래된 기록" : ""].filter(Boolean).join(" · ");
@@ -38,14 +45,8 @@ export function board(send, write) {
   const nos = (ids) => ids.map((id) => byId(id)?.no).filter(Boolean).sort((a, b) => a - b);
   const home = (name) => now.homes?.[name] || [];
   const hanging = (name) => now.hooks.filter((h) => h.tools.some((t) => t.tool === name)).map((h) => h.id);
+  const spots = (ids) => ids.map(byId).filter(Boolean).map(at);
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
-
-  function figure(name, ids, look) {
-    const spots = ids.map(byId).filter(Boolean).map(at);
-    if (!spots.length) return "";
-    const x = spots.reduce((sum, p) => sum + p[0], 0) / spots.length;
-    return `<g class="${look}" transform="translate(${x - 55} ${spots[0][1] - (HANG[name] || 12) * 1.1}) scale(1.1)"><g transform="${TURNED[name] || ""}">${SHAPES[name] || ""}</g></g>`;
-  }
 
   const spot = (h) => `${h.row}행 ${h.cols.join("-")}열`;
   const describe = (h) => spot(h) + " " + KIND[h.kind];
@@ -178,7 +179,7 @@ export function board(send, write) {
     let out = '<rect class="sheet" x="-18" y="-18" width="514" height="514" rx="4"/>';
     for (let row = 0; row < 20; row++) for (let col = 0; col < 20; col++) out += `<circle class="pin" cx="${col * PITCH}" cy="${row * PITCH}" r="3.4"/>`;
     if (draft) return editing(out);
-    for (const name of Object.keys(now.homes)) if (!same(home(name), hanging(name))) out += figure(name, home(name), "home");
+    for (const name of Object.keys(now.homes)) if (!same(home(name), hanging(name))) out += figure(name, spots(home(name)), "home");
     const stacked = now.hooks.filter((h) => h.tools.length > 1);
     $("layers").textContent = stacked.map((h) => `${h.no}번  ${layers(h)}`).join("\n");
     const ahead = new Set(stacked.flatMap((h) => h.tools.filter((t) => t.depth).map((t) => t.tool)));
@@ -187,7 +188,7 @@ export function board(send, write) {
       if (!Object.hasOwn(SHAPES, name)) continue;
       const back = stacked.some((h) => h.tools.some((t) => t.tool === name && !t.depth));
       const look = ahead.has(name) ? "hung ahead" : back ? "hung back" : "hung";
-      out += `<g data-tool="${name}" transform="translate(${back ? -16 : 0} 0)">${figure(name, hanging(name), look)}</g>`;
+      out += `<g data-tool="${name}" transform="translate(${back ? -16 : 0} 0)">${figure(name, spots(hanging(name)), look)}</g>`;
     }
     for (const hook of now.hooks) {
       const [x, y] = at(hook);
@@ -219,6 +220,7 @@ export function board(send, write) {
   }
 
   function save(message) {
+    if (now.mark && !["hooks", "retry_hooks"].includes(message.type)) message = { ...message, mark: now.mark };      // 보고 있던 기록과 다르면 서버가 거절한다
     if (!pending && send(message)) { pending = message.type; draw(); }
   }
 
@@ -258,6 +260,12 @@ export function board(send, write) {
       act("취소", () => choose(""));
       return;
     }
+    if (mode === "lies") {
+      $("about").textContent += "\n책상에 있다고 기록해요." + (hung.length ? ` ${told(nos(hung))}은 비었다고 바뀌어요.` : "");
+      act("책상에 있어요", () => save({ type: "lies", tool }), "main");
+      act("취소", () => choose(""));
+      return;
+    }
     if (mode === "hung" || mode === "home") {
       const place = mode === "home";
       $("about").textContent += "\n" + (place ? "정할 자리" : "지금 걸린 곳") + "의 후크를 고르세요. 망치는 두 개예요.";
@@ -278,7 +286,7 @@ export function board(send, write) {
     act("여기 걸려 있어요", () => choose("hung"), "main");
     if (mine.length && !hung.length && mine.every((id) => byId(id)?.tools.length === 0))
       act(`정한 자리(${told(nos(mine))})에 걸려 있어요`, () => save({ type: "hung", tool, hooks: mine }));
-    act("책상에 있어요", () => save({ type: "lies", tool }));
+    act("책상에 있어요", () => choose("lies"));
     act("어디 있는지 몰라요", () => choose("gone"));
     act("자리 정하기", () => choose("home"));
     if (mine.length) act("자리 지우기", () => choose("clear"));
@@ -315,7 +323,10 @@ export function board(send, write) {
         $("about").textContent += `\n${hook.no}번만 비었다고 기록해요. 정한 자리는 남아요.`;
         act(`${hook.no}번 비어 있음 확인`, () => save({ type: "empty", hook: hook.id }), "erase");
       } else if (mode === "number") {
-        for (const other of now.hooks) if (other !== hook) act(`${other.no}번과 번호 바꾸기`, () => save({ type: "number", hook: hook.id, no: other.no }));
+        for (const other of now.hooks) if (other !== hook) act(`${other.no}번과 번호 바꾸기`, () => { swap = other.no; choose("swap"); });
+      } else if (mode === "swap") {
+        $("about").textContent += `\n${hook.no}번과 ${swap}번의 번호를 맞바꿔요. 실제 판에 붙인 번호와 말로 부르는 번호도 같아야 해요.`;
+        act(`${hook.no}번 ↔ ${swap}번 바꾸기`, () => save({ type: "number", hook: hook.id, no: swap }), "main");
       } else if (mode === "pick") {
         $("about").textContent += "\n아래에서 공구를 고르세요.";
       } else {
@@ -411,7 +422,7 @@ export function board(send, write) {
       local = here; robot = how;
       if (!local) draft = null;
       if (now.retry && shelf.ok) $("hook-note").textContent = "후크 파일과 DB를 다시 맞췄어요. " + warning();
-      if (["gone", "clear", "empty"].includes(mode) && JSON.stringify(now) !== JSON.stringify(shelf)) mode = "";
+      if (["gone", "clear", "empty", "lies", "swap"].includes(mode) && JSON.stringify(now) !== JSON.stringify(shelf)) mode = "";
       now = shelf;
       hooks = now.ok ? hooks.filter(byId) : [];
       draw();
