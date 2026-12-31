@@ -16,10 +16,10 @@ WHERE n:Tool OR n:Place OR (n:Hook AND n.active)
 RETURN t.name, type(r), labels(n)[0], coalesce(n.id, n.name),
        r{.seen_at, .by, .set_at, .depth, .how, .pair, .margin}
 ORDER BY t.name, type(r), n.no, n.name, r.pair"""
-KNOWLEDGE = """MATCH (n) WHERE n:Job OR n:Material OR n:Action OR n:Alias OR n:Tool
-RETURN labels(n)[0] AS kind, coalesce(n.text, n.name) AS key ORDER BY kind, key"""
-EDGES = """MATCH (a)-[r:ACTION|MATERIAL|NEEDS|REFERS_TO]->(b)
-WHERE (a:Job OR a:Alias) AND (b:Material OR b:Action OR b:Tool)
+KNOWLEDGE = """MATCH (n) WHERE n:Job OR n:Material OR n:Action OR n:Alias OR n:Tool OR n:Group
+RETURN labels(n)[0] AS kind, coalesce(n.text, n.name) AS key, n.ko AS ko ORDER BY kind, key"""
+EDGES = """MATCH (a)-[r:ACTION|MATERIAL|NEEDS|REFERS_TO|IS_A]->(b)
+WHERE (a:Job OR a:Alias OR a:Tool) AND (b:Material OR b:Action OR b:Tool OR b:Group)
 RETURN labels(a)[0], coalesce(a.text, a.name), type(r), labels(b)[0], b.name, r{.present, .absent}
 ORDER BY labels(a)[0], coalesce(a.text, a.name), type(r), labels(b)[0], b.name"""
 KINDS = """MATCH (n) UNWIND labels(n) AS kind
@@ -43,8 +43,8 @@ def read(graph):
     queries = NODES, LINKS, KINDS, RELATIONS, RULES, KNOWLEDGE, EDGES
     nodes, links, kinds, relations, rules, facts, edges = graph.run(*((q, {}) for q in queries))
     knowledge = {}
-    for kind, key in facts:
-        title = NAMES.get(key, key) if kind == "Tool" else key
+    for kind, key, *ko in facts:
+        title = NAMES.get(key, key) if kind == "Tool" else (ko[0] if kind == "Group" and ko and ko[0] else key)
         props = {"text": key} if kind == "Alias" else {"name": key}
         knowledge[f"{kind}/{key}"] = dict(kind=kind, title=title, props=props)
     now, structure = {}, {}

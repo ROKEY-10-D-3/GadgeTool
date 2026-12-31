@@ -28,7 +28,7 @@ class FakeGraph:
              ["hammer", "CAN_HANG_ON", "Hook", "h", {"pair": "h+k", "margin": 2.5}]],
             [["Hole", 400, [["id", "row"], ["row", "xyz"]]], ["Job", 2, [["name"]]], ["Tool", 3, [["name"]]]],
             [["Job", "NEEDS", "Tool", 2, [["present"], ["absent"]]]],
-            [["자르기", "종이", "cutter", "ruler", None], ["자르기", "종이", "scissors", None, "ruler"]],
+            [["자르기", "종이", "cutter", "ruler", None], ["자르기", "종이", "square", None, "ruler"]],
             [["Tool", "cutter"], ["Alias", "종이"], ["Material", "종이"], ["Action", "자르기"],
              ["Job", "종이 자르기"]],
             [["Alias", "종이", "REFERS_TO", "Material", "종이", {}],
@@ -78,7 +78,7 @@ def test_read():
     assert all(link[k] in now["nodes"] for link in now["links"] for k in ("src", "dst"))
     assert structure["nodes"]["Hole"] == {"kind": "Hole", "count": 400, "keys": ["id", "row", "xyz"]}
     assert structure["links"][0]["keys"] == ["absent", "present"]
-    assert structure["rules"] == [["자르기", "종이", "커터칼", "쇠자", None], ["자르기", "종이", "가위", None, "쇠자"]]
+    assert structure["rules"] == [["자르기", "종이", "커터칼", "쇠자", None], ["자르기", "종이", "직각자", None, "쇠자"]]
 
 
 def test_offline():
@@ -378,3 +378,18 @@ def test_overview():
         assert(check("overview",new Set(["Alias","Hook"]),undefined,true).edges.every(e=>e.rel!=="ON"));
         assert(check("overview",new Set(["Alias"])).edges.some(e=>e.rel==="CAN_HANG_ON"));
     """)
+
+
+class GroupGraph(FakeGraph):
+    def run(self, *statements):
+        result = super().run(*statements)
+        result[5] = [*result[5], ["Group", "cutter", "커터칼 분류"]]
+        result[6] = [*result[6], ["Tool", "cutter", "IS_A", "Group", "cutter", {}]]
+        return result
+
+
+def test_공구_분류도_지식_화면에_나옴():
+    facts = get("/db/data", GroupGraph())["knowledge"]
+    assert facts["nodes"]["Group/cutter"] == dict(kind="Group", title="커터칼 분류", props={"name": "cutter"})
+    assert dict(src="Tool/cutter", rel="IS_A", dst="Group/cutter", props={}) in facts["links"]
+    assert "n:Group" in graph.KNOWLEDGE and "IS_A" in graph.EDGES and "b:Group" in graph.EDGES

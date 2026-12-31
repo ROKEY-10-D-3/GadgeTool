@@ -174,10 +174,10 @@ def test_책상에_있으면_보내지_않음(desk):
     assert desk.sent == []
 
 
-def test_오래된_기록과_가위():
-    assert TOOLS["scissors"] == "가위"
-    plan = [{"tool": "scissors"}, {"tool": "cutter", "recheck": True}, {"tool": "hammer"}]
-    assert shelf.take_words(plan) == "위치를 다시 확인한 뒤 가위와 커터칼을 차례로 치우고 망치를 꺼내야 해요."
+def test_오래된_기록과_직각자():
+    assert TOOLS["square"] == "직각자"
+    plan = [{"tool": "square"}, {"tool": "cutter", "recheck": True}, {"tool": "hammer"}]
+    assert shelf.take_words(plan) == "위치를 다시 확인한 뒤 직각자와 커터칼을 차례로 치우고 망치를 꺼내야 해요."
 
 
 def test_후크를_보고_저장하고_비교함(desk):
