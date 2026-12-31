@@ -8,6 +8,7 @@ import time
 from gt_task import hook_update, rack_words, stores
 from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, hook_id, named, revision, understand
 from gt_task.rack_words import told
+from gt_voice import tool_repo, tools
 from gt_voice.command import WAKE, parse
 
 FRESH = 900.0                 # 걸이대를 확인한 지 이 시간(초) 안이어야 본 후크를 저장한다
@@ -55,6 +56,7 @@ class Shelf:
         self.stops = 0                                       # 새 말이나 취소가 끼어들면 앞의 확인은 버린다
         self.read_at = time.monotonic()                      # DB 확인을 마지막으로 끝낸 시각
         self.synced, self.now = False, {"ok": False, "note": "걸이판 DB를 쓰지 않고 켰습니다."}
+        self.known = tool_repo.snapshot().version            # 화면이 쓰고 있는 공구 문서들
 
     def forget(self):
         self.next_turn()
@@ -101,6 +103,27 @@ class Shelf:
             self.now = {"ok": False, "note": "후크 파일을 저장하고 DB를 맞추고 있어요."}
             self.look()
             return self.now["note"]
+
+    def renew(self):
+        """5초마다 뒤에서. 등록하거나 고친 공구를 다시 켜지 않고 화면에 반영한다. MongoDB는 lock 밖에서 기다린다.
+        DB의 후크 목록은 건드리지 않는다. 그 공구를 걸 수 있는 후크는 등록한 쪽이 이미 적었다."""
+        tools.refresh()
+        version = tool_repo.snapshot().version
+        if version == self.known:
+            return
+        self.desk.space.load_hooks()
+        old = self.places.board if self.places else None
+        if old and old.version != revision(old.folder):
+            new = Board(old.folder)
+            with self.lock:
+                if self.pending_edit or self.places.board is not old:      # 후크를 고치는 중이다. 다음 번에 한다
+                    return
+                if new.rows != old.rows:                     # 파일의 후크까지 바뀌었으면 DB와 어긋날 수 있어 여기서 바꾸지 않는다
+                    self.desk.say("warn", "공구 치수를 바꾸지 못했어요. 후크 파일이 바뀌어 있어 화면 서버를 다시 켜야 해요.")
+                else:
+                    self.places.board = new
+                    self.hanging, self.paths = {}, {}        # 가림을 새 치수로 다시 계산한다
+        self.known = version
 
     def look(self):
         """1초마다. DB가 꺼져 있어도 다른 화면은 그대로 써야 한다."""
@@ -491,7 +514,7 @@ class Shelf:
             return
         if self.stopped(how, text, stops):
             return
-        lose = f" {', '.join(NAMES[t] for t in plan[1])} 자리는 지워져요." if plan[1] else ""
+        lose = f" {', '.join(NAMES.get(t, t) for t in plan[1])} 자리는 지워져요." if plan[1] else ""
         self.desk.turn(how, text, "ask", f"{answer} 이 배치를 정리할 때의 기준으로 삼을까요?{lose}", "look", "", [])
         self.ask(stops, "base", plan)
 

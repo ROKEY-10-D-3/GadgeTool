@@ -7,7 +7,7 @@ import { overlay } from "./seen.js";
 
 const MODES = { fake: "연습용 · 로봇 연결 안 함", virtual: "가상 로봇", remote: "유선으로 로봇 PC를 보는 모드", real: "로봇 PC에서 실행" };
 const show = camera($("image"), $("empty")), mark = overlay($("image"));
-const { tools, code } = await (await fetch("/setup")).json();
+let { tools, code } = await (await fetch("/setup")).json();
 $("code").textContent = code;
 const hear = microphone($("mic"), $("mic-note")), push = force($("push"), $("push-now"), $("push-note"));
 let mode = "";
@@ -41,7 +41,7 @@ function links() {
 }
 
 function rack(now) {
-  const key = JSON.stringify(now);
+  const key = JSON.stringify([now, tools]);
   if (key === drawn) return;
   drawn = key;
   $("rack").toggleAttribute("hidden", !now.ok);
@@ -93,7 +93,7 @@ const send = connect("/ws/user", {
     const task = now.task || (blind ? "공구 작업 상태를 받지 못해 알 수 없어요" : "하는 일이 없어요");
     if ($("task").textContent !== task) $("task").textContent = task;
     show(now.camera); mark(now.seen, now.mode === "fake");
-    rack(now.shelf); old();
+    tools = now.tools; rack(now.shelf); old();
     const log = $("log"), low = log.scrollHeight - log.scrollTop - log.clientHeight < 40;       // 위를 읽는 중이면 그대로 둔다
     const fresh = [...now.turns, ...now.events].sort((a, b) => a.id - b.id);
     for (const item of fresh) add(item);

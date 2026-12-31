@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from gt_voice.command import ALIASES, Result, by_color, distinct_name
 from gt_voice.tool_db import ToolDBError
-from gt_voice.tools import NAMES as TOOLS
+from gt_voice.tools import NAMES as TOOLS, Table
 
 CUT = '자르기'
 QUESTION = '(?:무슨공구|어떤공구|뭘|뭐)[를가]?(?:써|쓰|필요).*'
@@ -36,7 +36,8 @@ NEEDS = (
 NAIL = re.compile('못을?(?:하나|좀)?박(?:을|아야|는|게|으)')
 LINE = '선을?(?:좀|하나)?그(?:을|어야|으)'
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
-LABELS = {**TOOLS, 'ruler': '자', 'monkey_wrench': '몽키'}  # 말로 할 때는 짧게 부른다
+SHORT = {'ruler': '자', 'monkey_wrench': '몽키'}  # 말로 할 때는 짧게 부른다
+LABELS = Table(lambda: {**TOOLS, **SHORT})
 # "자를 잡아줘"의 "자를"은 쇠자다. 뒤에 "거야, 건데"처럼 하겠다는 말이 와야 자르기로 본다
 CUTTING = re.compile('[자짜]를(?:거(?:야|예요|에요|니까|라|임|다|$)|꺼(?:야|예요|에요|니까|$)|건데|껀데|게(?!시)|께|래|려고|려는|수있)'
                       '|[자짜]르(?:려|고싶|고시|자|는데|기)|잘라야|오릴|오리려|오려야|재단하|재단할')
@@ -56,8 +57,8 @@ def tool_names(labels):
     return names
 
 
-NAMES = tool_names(LABELS)
-VARIANTS = tool_names(ALIASES)
+NAMES = Table(lambda: tool_names(LABELS))
+VARIANTS = Table(lambda: tool_names(ALIASES))
 
 
 def choice_names(tools):

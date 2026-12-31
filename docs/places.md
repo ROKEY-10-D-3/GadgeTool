@@ -13,12 +13,12 @@
 | 점, 사진, 깊이 | `~/gadgetool_data/scene_날짜_시각` | 스캔할 때 |
 | 걸이판의 위치와 구멍 좌표 | `docs/scene/scene.json` | 걸이판이나 로봇을 옮겼을 때 |
 | 후크가 꽂힌 구멍과 종류 | `docs/scene/hooks.json` | 후크를 옮겼을 때 |
-| 공구 치수 | `docs/scene/tools.json` | 공구를 재거나 더할 때 |
+| 공구 치수 | [MongoDB](tool_db.md). 아직 옮기지 않은 공구만 `docs/scene/tools.json` | 공구를 재거나 더할 때(`bin/gt-tool`) |
 | 별명, 작업, 소재 | [db/tools.cypher](../db/tools.cypher) | 말이나 작업을 더할 때 |
 | 후크 번호, 공구 자리, 걸린 공구, 가림, 저장한 상태 | Neo4j (`gt_task/places.py`, [걸이판 보기](ui.md#걸이판에서-자리와-지금-위치-고치기)) | 사람이 정하거나 확인할 때 |
 
 - **후크는 구멍 번호로 구별한다.** 걸이판을 옮겨 좌표가 바뀌어도 번호와 자리는 그대로다.
-- `sync`는 후크와 구멍 좌표, 공구 치수를 파일에서 DB로 복사한다. 파일을 고치면 다시 한다.
+- `sync`는 후크와 구멍 좌표, 공구 치수를 Neo4j로 복사한다. 파일을 고치면 다시 한다. MongoDB에 닿지 않으면 후크만 맞추고 공구 이름과 치수는 그대로 둔다.
 - 정한 자리는 사람만 바꾼다. 걸린 곳은 확인한 뒤에만 시각과 방법을 함께 적는다. "걸어 놔"라고 말한 것만으로 걸렸다고 적지 않는다.
 - **DB 기록은 현재 위치를 보장하지 않는다.** [카메라로 재고 빼기](hang.md#카메라로-재고-빼기) 전에는 위치를 보정하지 않는다.
 - 로봇의 현재 상태와 정지는 DB에 두지 않는다. DB가 끊겨도 정지는 되어야 한다.
@@ -28,7 +28,7 @@
 ```bash
 source env.bash; set -a; source .env; set +a
 export PYTHONPATH=$PWD/src/gt_control:$PWD/src/gt_vision:$PWD/src/gt_task:$PYTHONPATH
-python3 -m gt_task.places sync            # hooks.json이나 tools.json을 고친 뒤. 새 후크는 다음 번호를 받는다
+python3 -m gt_task.places sync            # hooks.json을 고친 뒤. 새 후크는 다음 번호를 받는다
 python3 -m gt_task.places show
 python3 -m gt_task.places home hammer 5 6
 ```
@@ -231,7 +231,7 @@ plan = places.take_plan("hammer")
 
 - [ ] 곧은 후크의 길이(`FLAT`)와 휜 후크 끝의 높이(`RISE`)를 다시 재기. 사진으로 읽은 값이다. [현재 치수와 근거](scene/README.md#후크-치수) 참고
 - [ ] 공구를 건 걸이판을 스캔해 위 기준 확인하기
-- [ ] 톱 등 아직 등록하지 않은 공구의 치수를 `docs/scene/tools.json`에 넣기
+- [ ] 톱 등 아직 재지 않은 공구의 치수를 `bin/gt-tool edit`로 넣기
 
 ## 작업 기록
 

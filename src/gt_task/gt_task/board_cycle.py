@@ -26,8 +26,7 @@ log = get_logger("board_cycle")
 
 
 def version(scene):
-    files = [Path(scene) / "hooks.json", Path(scene) / "scene.json", hang.sizes(scene)[1]]
-    return tuple(Path(f).read_bytes() for f in files if f)
+    return *((Path(scene) / f).read_bytes() for f in ("hooks.json", "scene.json")), hang.stamp(scene)
 
 
 class Board:

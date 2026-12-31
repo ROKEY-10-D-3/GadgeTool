@@ -25,7 +25,7 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_voice.command import NAME, STOP_IN, WAKE
-from gt_voice.tools import NAMES
+from gt_voice.tools import BUILT_IN, NAMES
 
 log = get_logger("say")
 DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
@@ -326,7 +326,7 @@ class Speaker:
 
 def common():
     """시연에서 자주 나올 대답"""
-    tools = [t for t in ("hammer", "wrench", "monkey_wrench", "monkey_wrench_blue") if t in NAMES]
+    tools = [t for t in ("hammer", "wrench", "monkey_wrench", "monkey_wrench_blue") if t in NAMES] + [t for t in NAMES if t not in BUILT_IN]      # 등록한 공구도
     return [reply(a) for a in ("tidy", "check", "hold", "release")] + [reply("deliver", t) for t in tools] + [
         MOVING, "손을 떼고 잠시 기다린 뒤, 공구를 잡고 옆으로 살짝 당겨 주세요.", "요청을 취소했어요.",
         "검은 몽키, 파란 몽키 중 어느 것을 드릴까요?", "망치는 3, 4번에 걸칠게요.", *(f"{NAMES[t]}를 건넸어요." for t in tools)]

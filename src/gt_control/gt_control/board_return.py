@@ -46,6 +46,7 @@ from gt_control.tool_pick import ABOVE, EMPTY, LOWEST, ROI, WHOLE, Blocked, Drop
 from gt_control.tool_ring import RISE, find_blue
 from gt_control.tool_shoot import HOME, TCP_LENGTH, Web
 from gt_vision.grasp import SQUEEZE
+from gt_voice import tool_repo, tools
 
 log = get_logger("board_return")
 GRIP = 55.0                   # 머리 밑면에서 잡을 곳까지. 46보다 가까우면 놓을 때 벌린 손가락이 후크에 닿는다
@@ -669,17 +670,29 @@ class Return(Pick):
 
 
 def remember(scene, tool, hook, off):
-    """사람이 맞춰 끼운 거리를 tools.json에 적는다. 다음부터 그 후크에는 묻지 않고 끼운다."""
-    data, path = hang.sizes(scene)
+    """사람이 맞춰 끼운 거리를 MongoDB의 공구 문서에 적는다. 다음부터 그 후크에는 묻지 않고 끼운다.
+    MongoDB에 없는 공구와 치수 파일을 따로 둔 폴더는 tools.json에 적는다."""
+    data, path = hang.written(scene)
+    values = dict(nudge=off, nudge_hook=hook, nudge_close=True)
+    done = f"맞춘 자리를 저장했습니다: {tool}, {hook}, 오른쪽 {off[0]:+d}, 위 {off[1]:+d}mm. 다음부터는 묻지 않고 겁니다."
+    if path and os.path.realpath(path) == hang.SIZES and tool in tools.registered():
+        try:
+            if not tool_repo.set_hang(tool, values):
+                raise tool_repo.RepoError("걸기 치수가 있는 공구 문서가 없습니다.")
+            tools.refresh(force=True)
+            log.info(done)
+        except tool_repo.RepoError as why:
+            log.error(f"맞춘 자리를 저장하지 못했습니다. {why} 다음에 다시 맞추지 않으려면 적어 두세요: {json.dumps(values, ensure_ascii=False)}")
+        return
     if tool not in data or os.path.basename(path) != "tools.json":
         log.warning(f"맞춘 거리를 적을 곳이 없습니다: {path}")
         return
-    data[tool].update(nudge=off, nudge_hook=hook, nudge_close=True)
+    data[tool].update(values)
     new = path + ".new"
     with open(new, "w") as f:                                # 쓰다가 꺼져도 원래 파일이 남는다
         f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     os.replace(new, path)
-    log.info(f"맞춘 자리를 저장했습니다: {tool}, {hook}, 오른쪽 {off[0]:+d}, 위 {off[1]:+d}mm. 다음부터는 묻지 않고 겁니다.")
+    log.info(done)
 
 
 def main():

@@ -22,6 +22,7 @@ from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
 from gt_task.task_state import TaskState, question
+from gt_voice import tools
 
 log = get_logger("tool_task")
 # 로봇을 마주 본 사람의 왼쪽이 +x다
@@ -375,6 +376,13 @@ class ToolTask:
             self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
             self.job = self.pool.submit(self.work, action, msg.tool, list(getattr(msg, "hooks", ())))
 
+    def renew(self):
+        """등록하거나 고친 공구의 이름과 치수를 다시 읽는다. 작업 도중에 치수가 바뀌면 안 되므로 움직이기 전에만 부른다."""
+        try:
+            tools.refresh()
+        except Exception as why:                    # 못 읽어도 알고 있던 값으로 일한다
+            log.warning(f"공구를 다시 읽지 못해 알고 있던 값을 씁니다: {why!r}")
+
     def halt(self):
         self.cancel.set()
         with self.lock:
@@ -479,6 +487,7 @@ class ToolTask:
         spot = SPOTS.get(action)
         self.started = self.quit_early = False
         self.prefix = ""
+        self.renew()
         try:
             with grip.robot_lock():
                 self.check_start()

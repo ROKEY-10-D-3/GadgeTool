@@ -18,6 +18,7 @@ $("meter").append(...holes);
 let voice = {};
 let seen = 0;
 let loaded = false;
+let ready = false;                  // 아래의 공구 단추까지 만든 뒤
 let taskKind = "";
 const show = camera($("image"), $("empty"));
 const mark = overlay($("image"));
@@ -35,6 +36,7 @@ const send = connect("/ws/user", {
     }
     show(now.camera);
     mark(now.seen, now.mode === "fake");
+    if (ready) names(now.tools);
     rack.show(now.shelf, now.local, now.mode);
     if (!loaded && now.turns.length) $("turns").replaceChildren();
     for (const turn of now.turns) if (turn.id > seen) {
@@ -115,18 +117,26 @@ $("mute").onclick = () => send({ type: "mute", on: !voice.muted });
 $("stop").onpointerdown = () => send({ type: "stop" });
 $("stop").onclick = (event) => { if (event.detail === 0) send({ type: "stop" }); };      // 키보드로 누를 때
 
-const { tools } = await (await fetch("/setup")).json();
-rack.names(tools);
-for (const [name, label] of Object.entries(tools)) {
-  const button = document.createElement("button");
-  button.dataset.name = name;
-  button.innerHTML = `${drawing(name)}<span>${label}</span>`;
-  button.onclick = () => {
-    if ($("view").classList.contains("racked")) return rack.pick(name);
-    $("text").value = `${label} 가져다줘`; $("write").classList.add("ready");
-  };
-  $("tools").append(button);
+let tools = {};
+function names(all) {                       // 새로 등록하거나 지운 공구가 다시 열지 않아도 보이게 한다
+  if (JSON.stringify(all) === JSON.stringify(tools)) return;
+  tools = all;
+  rack.names(tools);
+  $("tools").replaceChildren(...Object.entries(tools).map(([name, label]) => {
+    const button = document.createElement("button"), word = document.createElement("span");
+    button.dataset.name = name;
+    button.innerHTML = drawing(name);
+    word.textContent = label;               // 등록하며 사람이 쓴 이름이다
+    button.append(word);
+    button.onclick = () => {
+      if ($("view").classList.contains("racked")) return rack.pick(name);
+      $("text").value = `${label} 가져다줘`; $("write").classList.add("ready");
+    };
+    return button;
+  }));
 }
+names((await (await fetch("/setup")).json()).tools);
+ready = true;
 const [place, wanted] = location.hash.split("=");
 const first = { "#board": "see-board", "#space": "see-space" }[place];      // 개발 화면에서 바로 열 때
 if (first) $(first).click();

@@ -159,8 +159,10 @@ class GiveTask(ToolTask):
                 self.locked("로봇이 멈춤 명령에 답하지 않았어요.")
 
     def work(self, action, tool, at=()):
-        self.started, self.prefix, name = False, "", NAMES.get(tool, tool)
+        self.started, self.prefix = False, ""
         self.doing, self.ended = (tool, list(at)) if action not in SPOTS else ("", []), False
+        self.renew()
+        name = NAMES.get(tool, tool)
         try:
             scene, away = scene_dir(), action not in SPOTS
             upright = stores.stands(scene, tool)                 # 후크가 아니라 꽂이에 두는 공구
@@ -346,6 +348,7 @@ def typed(task):
     if any("\ud800" <= c <= "\udfff" for c in line):                # 한글을 지우다 깨진 글
         log.warning("글자가 깨졌습니다. 다시 쳐 주세요.")
     elif line.strip():
+        task.renew()                                                 # 방금 등록한 공구도 알아듣는다. 여기는 쉬는 동안에만 온다
         try:
             task.put(heard(line.strip()))
         except Stop as why:

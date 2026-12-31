@@ -1,36 +1,66 @@
 """공구 이름과 한국어 이름. 다른 패키지도 여기서 가져간다. db/tools.cypher의 ko와 같아야 한다.
 
-새로 등록한 공구(gt_task.tool_store가 쓴 ~/gadgetool_data/tools/<id>.json 가운데 걸기 치수 hang이 있는 것)도
-NAMES에 더한다. 프로그램을 켤 때 한 번 읽으므로, 등록한 뒤에는 다시 켜야 음성과 걸기에 나온다."""
-import json
-import os
+공구 문서는 MongoDB에 있고 읽기는 tool_repo가 한다(docs/tool_db.md). NAMES는 원래 있던 공구(BUILT_IN)에
+새로 등록한 공구를 더하고 지운 공구를 뺀 것이다. refresh()를 부르면 다시 읽어 NAMES와, NAMES로 만든 표(Table)를 함께 바꾼다.
+로봇이 움직이는 동안에는 부르지 않는다."""
+from collections.abc import Mapping
+import threading
+
+from gt_voice import tool_repo
 
 
-def _items(folder):
-    folder = folder or os.path.join(os.path.expanduser(os.getenv('GT_DATA_DIR', '~/gadgetool_data')), 'tools')
-    if not os.path.isdir(folder):
-        return
-    for name in sorted(os.listdir(folder)):
-        if not name.endswith('.json'):
-            continue
-        try:
-            with open(os.path.join(folder, name), encoding='utf-8') as f:
-                item = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(item, dict):
-            yield item.get('id') or name[:-5], item
+class Table(Mapping):
+    """dict처럼 읽는 표. refresh가 새 dict로 한 번에 바꾸므로, 다른 스레드가 훑는 중이어도 깨지지 않는다."""
+
+    def __init__(self, make):
+        self._make, self._now = make, make()
+        _tables.append(self)
+
+    def __getitem__(self, key):
+        return self._now[key]
+
+    def __iter__(self):
+        return iter(self._now)
+
+    def __len__(self):
+        return len(self._now)
+
+    def __repr__(self):
+        return repr(self._now)
+
+    def keys(self):
+        return self._now.keys()
+
+    def values(self):
+        return self._now.values()
+
+    def items(self):
+        return self._now.items()
 
 
-def removed(folder=None):
-    """지운 공구 이름들. tool_store.remove가 {"id": ..., "removed": true}만 남긴 파일"""
-    return {name for name, item in _items(folder) if item.get('removed') is True}
+_tables, _changing = [], threading.Lock()                     # 만든 차례대로 다시 만든다. 뒤의 표가 앞의 표를 쓴다
 
 
-def registered(folder=None):
-    """{이름: 공구 파일 내용}. 걸기 치수(hang)와 한국어 이름(ko)이 있는 파일만. 읽지 못한 파일은 건너뛴다."""
-    return {name: item for name, item in _items(folder)
-            if not item.get('removed') and isinstance(item.get('hang'), dict) and item.get('ko')}
+def _items(folder=None):
+    return tool_repo.files(folder) if folder else tool_repo.snapshot().items
+
+
+def removed(folder=None, items=None):
+    """지운 공구 이름들. tool_store.remove가 지움 표시만 남긴 문서"""
+    items = _items(folder) if items is None else items
+    return {name for name, item in items.items() if item.get('removed') is True}
+
+
+def registered(folder=None, items=None):
+    """{이름: 공구 문서}. 한국어 이름(ko)이 있는 것만. 걸기 치수(hang)는 없을 수 있다."""
+    items = _items(folder) if items is None else items
+    return {name: item for name, item in items.items() if item.get('removed') is not True and item.get('ko')}
+
+
+def known(folder=None):
+    """(지운 공구, 등록한 공구). 한 번만 읽는다"""
+    items = _items(folder)
+    return removed(items=items), registered(items=items)
 
 
 BUILT_IN = {
@@ -48,6 +78,23 @@ BUILT_IN = {
     'square': '직각자',
 }
 
-# 지운 공구는 원래 있던 공구라도 뺀다. 시연에서 파란 몽키를 지웠다가 다시 등록할 때
-NAMES = {name: ko for name, ko in {**BUILT_IN, **{n: item['ko'] for n, item in registered().items()}}.items()
-         if name not in removed() or name in registered()}
+
+def _names():
+    gone, new = known()
+    names = {**BUILT_IN, **{name: item['ko'] for name, item in new.items()}}
+    return {name: ko for name, ko in names.items() if name not in gone}
+
+
+NAMES = Table(_names)
+
+
+def refresh(force=False):
+    """공구를 다시 읽는다. 이름이 달라졌으면 표를 새로 만들고 True를 돌려준다."""
+    tool_repo.refresh(force)
+    with _changing:
+        old = dict(NAMES)
+        for table in _tables:
+            new = table._make()
+            if new != table._now:
+                table._now = new
+        return dict(NAMES) != old
