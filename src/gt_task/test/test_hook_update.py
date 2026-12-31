@@ -64,7 +64,7 @@ def test_same_scan(scene, monkeypatch):
     before = path.read_bytes()
     (path.parent / "scene.json").write_text("{}")
     cv2.imwrite(str(path.parent / "rack.png"), np.zeros((4, 4, 3), np.uint8))
-    monkeypatch.setattr(update, "find_hooks", lambda img, data, known: [dict(OLD, score=8.2)])
+    monkeypatch.setattr(update, "load", lambda scan, known: (None, {}, [dict(OLD, score=8.2)]))
     draw = Mock()
     monkeypatch.setattr(update, "picture", draw)
     replies(monkeypatch)

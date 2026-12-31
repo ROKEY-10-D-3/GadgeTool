@@ -1,4 +1,4 @@
-"""스캔과 다른 후크만 하나씩 확인한다. python3 -m gt_task.hook_update 스캔폴더 [--picture 후크.png]"""
+"""스캔이나 걸이판 사진 한 장(overview 폴더)과 다른 후크만 하나씩 확인한다. python3 -m gt_task.hook_update 폴더 [--picture 후크.png]"""
 import argparse
 from datetime import datetime
 import json
@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import cv2
 
-from gt_control.hook_find import compare, find_hooks, front, name, picture
+from gt_control.hook_find import compare, load, name, picture
 from gt_task.places import FULL, SCENE, PlaceError, hook_id, revision
 
 HOOKS = Path(SCENE) / "hooks.json"
@@ -217,13 +217,8 @@ def main(argv=None):
     p.add_argument("--picture", help="원본과 찾은 자리를 나란히 그릴 파일")
     a = p.parse_args(argv)
     try:
-        folder = Path(front(a.scan))
-        scene = json.loads((folder / "scene.json").read_bytes())
-        img = cv2.imread(str(folder / "rack.png"))
-        if img is None:
-            raise ValueError("rack.png를 읽을 수 없습니다.")
         known = json.loads(HOOKS.read_bytes())["hooks"]
-        found = find_hooks(img, scene, known)
+        img, scene, found = load(a.scan, known)
         if a.picture:
             picture(img, scene, found, a.picture)
         return review(found, known) or 0
