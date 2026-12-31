@@ -2,8 +2,9 @@
 import { $ } from "./common.js";
 
 const POINT = `#version 300 es
-in vec3 p; in vec4 c; uniform mat4 m; uniform float s; out vec3 v;
-void main() { gl_Position = m * vec4(p, 1.); gl_PointSize = clamp(s / gl_Position.w, 1., 9.); v = c.bgr; }`;
+in vec3 p; in vec4 c; uniform mat4 m; uniform float s; uniform bool only; out vec3 v;
+void main() { gl_Position = only && c.a > 0. ? vec4(2., 2., 2., 1.) : m * vec4(p, 1.);   // 빈칸에 표시가 있으면 물건이 아닌 점
+  gl_PointSize = clamp(s / gl_Position.w, 1., 9.); v = c.bgr; }`;
 const PLAIN = `#version 300 es
 precision mediump float; in vec3 v; out vec4 o; uniform bool dots;
 void main() { if (dots && distance(gl_PointCoord, vec2(.5)) > .5) discard; o = vec4(v, 1.); }`;
@@ -148,7 +149,12 @@ function scene(canvas) {
       for (const part of shown) g.drawArrays(g.POINTS, part.start, part.count);
     }
     const overlay = mode === "live" && (live.count || growing.count);
-    if (overlay) { put(live, g.POINTS); put(growing, g.POINTS); }
+    if (overlay || mode === "things") {
+      const only = g.getUniformLocation(points, "only");
+      g.uniform1i(only, mode === "things");
+      put(live, g.POINTS); put(growing, g.POINTS);
+      g.uniform1i(only, 0);
+    }
     use(face, 0);
     g.uniform3fv(g.getUniformLocation(face, "eye"), eye);
     g.uniformMatrix4fv(g.getUniformLocation(face, "u"), false, identity);

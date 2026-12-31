@@ -216,3 +216,35 @@ def test_hide_parts():
         groups.hook.off = false;
         assert.equal(tap().start, 0);
     """], cwd=Path(__file__).resolve().parents[1] / "static", check=True)
+def test_물건만_남김(monkeypatch):
+    folder = hooks.FOLDER
+    space = space3d.Space3D(SimpleNamespace(link=Mock(), mode="remote"))
+    space.load()
+    spots = {(h.row, *h.cols) for h in space.found}
+    saved = space3d.read_ply(space3d.MAP)
+    marked, left = space.mark("map", saved, spots)
+    assert left < 50 and len(marked) == len(saved)                  # 빈 작업장에는 물건이 없다
+    assert space.mark("map", saved, spots)[0] is marked             # 같은 점은 다시 셈하지 않는다
+
+    def dots(center, size=8, n=5):
+        grid = np.stack(np.meshgrid(*[np.linspace(-size, size, n)] * 3), -1).reshape(-1, 3)
+        row = np.zeros(len(grid), space3d.ROW)
+        row["p"] = (grid + center) / 1000
+        return row.tobytes()
+
+    def seen(center, spots=spots):
+        return space.mark("live", dots(center), spots)[1]
+
+    table = json.loads((folder / "scene.json").read_text())["bench"]["height"]
+    hook, slot = space.found[0], space3d.holder_plan.load(folder)[0][1]
+    middle = hook.base + hook.out * 25
+    assert seen([500, 0, table + 40]) == 125                        # 책상 위 물건
+    assert seen([500, 0, table - 2]) == 0 and seen([500, 900, 100]) == 0
+    assert seen(middle) < 10 and seen(middle, set()) == 125         # 등록한 후크만 뺀다
+    assert seen(slot.center - [0, 0, 30]) == 0 and seen(slot.center + [0, 0, 60]) == 125      # 꽂힌 공구는 보인다
+
+    rows = np.frombuffer(saved, space3d.ROW).copy()                 # 기울어 찍힌 책상도 책상이다
+    rows["p"][:, 2] += (rows["p"][:, 0] - .4) * .02
+    assert space.mark("map", rows.tobytes(), spots)[1] < 50
+
+

@@ -17,6 +17,7 @@ from gt_control.hook_find import HOLE
 from gt_control.space import ARM_BALLS, TOOL_BALLS, body
 from gt_task.places import NAMES, STAND
 from gt_ui import hooks, seen, shell
+from gt_ui.things import Things
 from rclpy.logging import get_logger
 
 ROW = np.dtype([("p", "<f4", 3), ("c", "u1", 4)])
@@ -242,7 +243,7 @@ def scanned(slots, table, saved):
                       & (points[:, 2] > table + 20) & (points[:, 2] < s.center[2] + 15)) > 200 for s in slots.values())
 
 
-def sources(mode, clean, saved, camera, growing):
+def sources(mode, clean, saved, camera, growing, left=0):
     if camera is not None or growing is not None:
         age = camera if camera is not None else growing
         live = f"실시간 · {age:.1f}초 전"
@@ -256,7 +257,12 @@ def sources(mode, clean, saved, camera, growing):
         live = "수신 없음 · 로봇 노트북에서 ros2 run gt_bringup cloud_share를 켜세요"
     else:
         live = "수신 없음 · 다른 터미널에서 GT_CLOUD_LOCAL=1 ros2 run gt_bringup cloud_share를 켜세요"
-    return {"clean": "깔끔하게 · 등록한 작업장" if clean else "작업장 면이 없음",
+    things = live
+    if camera is not None or growing is not None:
+        things += " · 책상, 걸이대, 꽂이, 후크는 뺐습니다" + ("" if left else " · 남은 물건 점이 없음")
+        if left is None:
+            things = "작업장 좌표를 읽지 못해 물건만 가려내지 못합니다"
+    return {"clean": "깔끔하게 · 등록한 작업장" if clean else "작업장 면이 없음", "things": things,
             "scan": "실제 스캔 · 저장해 둔 작업장 맵" if saved else "저장한 맵이 없음", "live": live}
 
 
@@ -277,6 +283,7 @@ class Space3D:
         self.bent, self.skin = None, b""
         self.hooks, self.labels, self.note, self.found = b"", [], "", []
         self.cup, self.cup_at, self.cup_seen = b"", None, False
+        self.things, self.marked = None, {}
 
     def load(self):
         """화면을 열 때마다 부른다. 맵을 바꿨으면 다시 읽는다."""
@@ -290,6 +297,7 @@ class Space3D:
             get_logger("ui_space").error(f"작업장 면을 만들지 못했습니다: {why!r}")
         self.load_cup()
         self.load_hooks()
+        self.load_things()
 
     def load_cup(self):
         self.cup, self.cup_at, self.cup_seen = b"", None, False
@@ -302,6 +310,25 @@ class Space3D:
             self.cup_at = (np.mean([s.center for s in slots.values()], axis=0) / 1000).round(4).tolist()
         except (OSError, ValueError, KeyError, TypeError, IndexError) as why:
             get_logger("ui_space").error(f"꽂이를 그리지 못했습니다: {why!r}")
+
+    def load_things(self):
+        self.things, self.marked = None, {}
+        try:
+            height = json.loads((hooks.FOLDER / "scene.json").read_text())["bench"]["height"]
+            points = np.frombuffer(self.saved, ROW)["p"] * 1000
+            top = points[np.abs(points[:, 2] - height) <= DOT, :2]
+            self.things = Things(hooks.FOLDER, [top.min(0), top.max(0)])
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as why:
+            get_logger("ui_space").error(f"물건만 가려낼 준비를 하지 못했습니다: {why!r}")
+
+    def mark(self, name, data, spots):
+        """물건이 아닌 점에 표시한다. 같은 점이면 다시 셈하지 않는다."""
+        if not data or self.things is None:
+            return data, 0
+        old = self.marked.get(name)
+        if old is None or old[0] is not data or old[1] != spots:
+            old = self.marked[name] = data, spots, self.things.mark(data, ROW, spots)
+        return old[2]
 
     def load_hooks(self):
         try:
@@ -344,9 +371,11 @@ class Space3D:
         fresh, growing = self.desk.link.received("map")
         live, camera = self.desk.link.received("live")
         robot = self.robot()
-        text = sources(self.desk.mode, self.clean, self.saved, camera, growing)
         tools = seen.labels(self.desk.link.seen_tools())
         shelf = self.desk.shelf.now
+        spots = {(h.row, *h.cols) for h in self.found} | {(h["row"], *h["cols"]) for h in (shelf["hooks"] if shelf["ok"] else [])}
+        (live, near), (fresh, far) = self.mark("live", live, spots), self.mark("map", fresh, spots)
+        text = sources(self.desk.mode, self.clean, self.saved, camera, growing, None if self.things is None else near + far)
         named = hooks.numbered(self.found, shelf) if shelf["ok"] else self.labels
         if self.cup_at:
             inside = [NAMES[r["tool"]] for r in shelf.get("lying", []) if r["place"] == STAND] if shelf["ok"] else []
