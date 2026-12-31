@@ -29,13 +29,23 @@ export function figure(name, spots, look) {
   return `<g class="${look}" transform="translate(${x - 55} ${spots[0][1] - (HANG[name] || 12) * 1.1}) scale(1.1)"><g transform="${TURNED[name] || ""}">${SHAPES[name] || ""}</g></g>`;
 }
 
-// 꽂이. 꽂혀 있으면 짙게, 아니면 옅게 그린다. 쇠줄 그림은 손잡이가 아래라 뒤집는다
-export function cup(now, labels) {
+const inCup = (now, name) => now.lying.some((t) => t.tool === name && t.place === "꽂이");
+
+function cupState(now, name) {
+  const nos = now.hooks.filter((h) => h.tools.some((t) => t.tool === name)).map((h) => h.no);
+  if (nos.length) return told(nos) + "에 걸림";
+  const place = now.lying.find((t) => t.tool === name)?.place;
+  return !place ? "위치 모름" : place === "꽂이" ? "꽂혀 있음" : (place === "table" ? "책상" : place) + "에 있음";
+}
+
+// 꽂이. 꽂혀 있으면 짙게, 아니면 옅게 그린다. 쇠줄 그림은 손잡이가 아래라 뒤집는다. chosen은 고른 공구다
+export function cup(now, labels, chosen = "") {
   return (now.stand || []).map(({ no, tool }, i) => {
-    const there = now.lying.some((t) => t.tool === tool && t.place === "꽂이"), x = i * 150;
-    return `<g class="cell" data-tool="${tool}"><rect class="hit" x="${x}" y="0" width="150" height="100"/>
-      <g class="${there ? "hung" : "home"}" transform="translate(${x + 48} 2) scale(.54)"><g transform="${tool === "file" ? "rotate(180 50 85)" : ""}">${SHAPES[tool] || ""}</g></g>
-      <rect class="cup" x="${x + 1}" y="60" width="148" height="39"/><text x="${x + 75}" y="85">${no}번 ${labels[tool] || tool}</text></g>`;
+    const x = i * 150, on = chosen === tool, name = labels[tool] || tool, state = cupState(now, tool);
+    const button = ` tabindex="0" role="button" aria-pressed="${on}" aria-label="꽂이 ${no}번 ${name}, ${state}"`;
+    return `<g class="cell${on ? " on" : ""}" data-tool="${tool}"${button}><rect class="hit" x="${x}" y="0" width="150" height="100"/>
+      <g class="${inCup(now, tool) ? "hung" : "home"}" transform="translate(${x + 48} 2) scale(.54)"><g transform="${tool === "file" ? "rotate(180 50 85)" : ""}">${SHAPES[tool] || ""}</g></g>
+      <rect class="cup" x="${x + 2}" y="57" width="146" height="41"/><text x="${x + 75}" y="75">${no}번 ${name}</text><text class="cup-state" x="${x + 75}" y="92">${state}</text></g>`;
   }).join("");
 }
 
@@ -295,11 +305,18 @@ export function board(send, write) {
       return;
     }
     if (cell(tool)) {
+      const there = inCup(now, tool);
       $("about").textContent = `${position(tool)} · 꽂이 ${cell(tool).no}번 칸에 두는 공구`;
-      act("꽂이에 꽂혀 있어요", () => save({ type: "stands", tool }), "main");
+      // 쇠줄이 1번 칸에 있으면 2번 칸에 손이 들어가지 못한다(gt_task/stand.py의 order)
+      if (!there && tool === "screwdriver" && cell("file") && inCup(now, "file"))
+        $("about").textContent += `\n${label("file")}이 꽂혀 있어 로봇 손이 들어갈 자리가 없어요. ${label("file")}을 먼저 빼 주세요.`;
+      else if (!there && tool === "file" && cell("screwdriver") && !inCup(now, "screwdriver"))
+        $("about").textContent += `\n${label("screwdriver")}도 꽂을 거면 ${label("screwdriver")}를 먼저 꽂아 주세요.`;
+      if (there) act("로봇에게 가져다 달라고 하기", () => write(`${label(tool)} 가져다줘`), "main");
+      else act("꽂이에 꽂혀 있어요", () => save({ type: "stands", tool }), "main");
       act("책상에 있어요", () => choose("lies"));
       act("어디 있는지 몰라요", () => choose("gone"));
-      act("로봇에게 꽂아 달라고 하기", () => write(`${label(tool)} 꽂아 줘`));
+      if (!there) act("로봇에게 꽂아 달라고 하기", () => write(`${label(tool)} 꽂아 줘`));
       act("다른 공구 보기", () => choose("", "", []));
       return;
     }
@@ -384,14 +401,15 @@ export function board(send, write) {
     const key = JSON.stringify([now, tool, hooks, labels, mode, pending, ages, draft, local, robot]);
     if (key === drawn) return;
     drawn = key;
-    const focus = document.activeElement?.dataset?.id;
+    const focus = document.activeElement?.dataset?.id, held = document.activeElement?.closest?.("#cup .cell")?.dataset.tool;
     $("front").classList.toggle("editing", !!draft);
     $("front").toggleAttribute("hidden", !now.ok);
     if (now.ok) front(); else $("layers").textContent = "";
     $("cup").toggleAttribute("hidden", !now.ok || !!draft || !now.stand?.length);
-    $("cup").innerHTML = now.ok ? cup(now, labels) : "";
+    $("cup").innerHTML = now.ok ? cup(now, labels, tool) : "";
     panel();
     if (focus) $("front").querySelector(`[data-id="${focus}"]`)?.focus({ preventScroll: true });
+    if (held) $("cup").querySelector(`[data-tool="${held}"]`)?.focus({ preventScroll: true });
     if ($("view").classList.contains("racked")) for (const button of $("tools").children) button.classList.toggle("on", button.dataset.name === tool);
   }
 
@@ -424,6 +442,7 @@ export function board(send, write) {
   $("front").addEventListener("click", press);
   $("front").addEventListener("keydown", press);
   $("cup").addEventListener("click", press);
+  $("cup").addEventListener("keydown", press);
   $("see-board").addEventListener("click", () => { drawn = ""; draw(); });
   return {
     pick,

@@ -9,7 +9,7 @@
 | `hooks.json` | 후크의 종류와 꽂힌 구멍. 후크를 옮기면 고친다 |
 | `tools.json` | 걸 공구의 치수. `layout1`도 이 파일을 쓴다. [빼기용 값의 뜻](../hang.md#카메라로-재고-빼기) |
 | `layout1/` | **1차 배치**: 정리된 걸이판을 다시 스캔해 찾은 후크 8개와 정면 사진. [layout1/README.md](layout1/README.md) |
-| `cloud.ply` | 색이 있는 3D 점. MeshLab이나 CloudCompare로 연다. **이 파일만 단위가 m** |
+| `cloud.ply` | 색이 있는 3D 점. MeshLab이나 CloudCompare로 연다. **이 파일만 단위가 m**. 꽂이 부분의 점 3,822개는 2026-12-31 스캔(`scene_1231_123124`)에서 잘라 더했다 |
 
 | 항목 | 값 |
 |---|---|

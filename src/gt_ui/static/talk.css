@@ -88,8 +88,9 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
 .places span { font-weight: 600; color: var(--soft); white-space: normal; text-align: right; }
 .rack-picture { display: flex; flex-direction: column; min-height: 0; }
 .rack-picture #front { flex: 1; }
-#cup { flex: none; height: 96px; width: 100%; padding: 0 0 10px; } .cell { cursor: pointer; }
-.cup { fill: var(--plate); stroke: var(--shadow); stroke-width: 2; } #cup text { font-size: 17px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
+#cup { flex: none; height: 96px; width: 100%; padding: 0 0 10px; } .cell { cursor: pointer; } .cell:focus-visible { outline: none; } .cell:focus-visible .cup { stroke: var(--ink); stroke-width: 4; }
+.cell.on .cup { fill: var(--signal); stroke: var(--ink); }
+.cup { fill: var(--plate); stroke: var(--shadow); stroke-width: 2; } #cup text { font-size: 16px; font-weight: 700; text-anchor: middle; fill: var(--ink); } #cup .cup-state { font-size: 14px; }
 #layers { white-space: pre-line; text-align: center; font-weight: 700; background: var(--plate); max-height: 30%; overflow: auto; }
 #layers:not(:empty) { padding: 6px; }
 .hung.back { fill: var(--enamel-deep); stroke: var(--shadow); stroke-width: 1.5; }

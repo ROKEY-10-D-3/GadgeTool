@@ -5,9 +5,10 @@ h1 { font-size: 20px; }
 header code { font-size: 13px; opacity: .8; overflow-wrap: anywhere; }
 nav { margin-left: auto; display: flex; gap: 18px; }
 nav a { color: #fff; }
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr) 380px; gap: 12px; padding: 12px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) 330px; gap: 12px; padding: 12px; }
 main > section, .views > section { background: #fff; border-radius: 8px; padding: 14px; min-height: 0; display: flex; flex-direction: column; }
-main > .work { background: none; padding: 0; gap: 12px; }
+main > .work, main > .side { background: none; padding: 0; gap: 12px; }
+.links { flex: 1; min-height: 0; background: #fff; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; }
 h2 { font-size: 16px; margin-bottom: 10px; display: flex; align-items: baseline; gap: 8px; }
 h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; font-size: 14px; color: var(--shadow); }
 
@@ -20,25 +21,14 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 
 .views.graphs { flex: 0 0 clamp(190px, 27vh, 250px); } .graphs h2 { margin-bottom: 2px; } #push-note, #mic-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 
-#now { background: #fff; border-radius: 8px; padding: 12px 18px; }
+#now { flex: none; background: #fff; border-radius: 8px; padding: 12px 18px; }
 #now small { color: var(--soft); }
-#task { font-size: 24px; font-weight: 700; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 22vh; overflow: auto; }
+#task { font-size: 21px; font-weight: 700; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
 #now[data-kind="확인 대기"] { background: var(--signal); } #now[data-kind="잠김"] { background: var(--stop); color: #fff; }
 #now[data-kind="확인 대기"] small, #now[data-kind="잠김"] small { color: inherit; }
 #failed { margin-top: 4px; color: var(--stop); font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
-.old { margin-top: 8px; padding: 6px 10px; border-radius: 5px; background: var(--signal); font-weight: 700; }
 .cut .links ul, .cut .views { opacity: .45; }
 .views { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-#rack { flex: 1; min-height: 0; width: 100%; }
-#cup { flex: none; height: 76px; width: 100%; margin-top: 8px; } #cup .hit { fill: none; } .cup { fill: #f4f7f5; stroke: var(--line); stroke-width: 2; } #cup text { font-size: 17px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
-#rack-note, #hung { margin-top: 8px; color: var(--soft); white-space: pre-line; }
-#hung { color: var(--ink); font-weight: 600; }
-#view { flex: 1; min-height: 0; margin: 0; display: grid; place-items: center; background: #dfe6e2; border-radius: 5px; color: var(--soft); }
-#view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.sheet { fill: #f4f7f5; stroke: var(--line); stroke-width: 2; } .pin { fill: #d3ddd7; }
-.home { fill: #d9e2dd; } .home .hole { fill: #f4f7f5; } .hung { fill: var(--shadow); } .hung .hole { fill: #fff; }
-.badge { fill: var(--ink); } .badge.unknown { fill: #8a9992; } .rod { fill: #fff; stroke: var(--ink); stroke-width: 2; }
-#rack text { fill: #fff; font-size: 16px; font-weight: 700; text-anchor: middle; }
 
 #log { flex: 1; min-height: 80px; overflow: auto; list-style: none; margin: 0; padding: 0; font-size: 14px; }
 #log li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; padding: 6px 0; border-top: 1px solid #edf1ee; overflow-wrap: anywhere; }
@@ -52,13 +42,12 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 .talk .stop { margin: 10px 0 4px; min-height: 60px; font-size: 24px; flex: none; }
 @media (max-width: 1250px) {
   body { height: auto; } main { grid-template-columns: 1fr 1fr; } .work { grid-column: 1 / -1; order: -1; }
-  #rack, #view { flex: none; height: 380px; } #log { max-height: 300px; }
+  .screens { flex: none; } .screens .shot { flex: none; height: 380px; } .screens.three { height: 560px; } .links { max-height: 420px; } #log { max-height: 300px; }
 }
 @media (max-width: 760px) {
   header { flex-wrap: wrap; } nav { margin-left: 0; flex-wrap: wrap; } main, .views { grid-template-columns: minmax(0, 1fr); }
-  main { padding-bottom: 96px; } .talk .stop { position: fixed; inset: auto 12px 14px; margin: 0; z-index: 5; }
+  main { padding-bottom: 96px; } .side { order: -2; } .screens .shot { height: 56vw; } .views.graphs { flex: none; } .graphs > section { height: 220px; } .talk .stop { position: fixed; inset: auto 12px 14px; margin: 0; z-index: 5; }
 }
-@media (max-height: 800px) and (min-width: 1251px) { #rack-note.fine { display: none; } .old { font-size: 13px; padding: 4px 8px; } }
 #health { flex: 1; min-height: 0; }
 #see-examples { flex: none; margin-top: 10px; min-height: 46px; background: var(--ink); color: #fff; border-radius: 6px; font-weight: 700; }
 #write.ready input, #write.ready button { background: var(--signal); color: var(--ink); }
@@ -66,3 +55,24 @@ h2 small { color: var(--soft); font-weight: 500; } h2 a { margin-left: auto; fon
 .links .examples li { grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 4px 0; font-size: 13px; color: var(--soft); }
 .links .examples li button { min-height: 34px; padding: 2px 10px; font-size: 15px; color: var(--ink); }
 .links .examples h2 { font-size: 15px; margin: 10px 0 2px; } .links .examples p { font-size: 13px; }
+
+/* 카메라 두 칸. 3D를 누르면 두 칸 자리에 3D를 크게 그린다 */
+.screens { grid-template-rows: minmax(0, 1fr); gap: 8px 12px; } .screens .cam { padding: 10px; } .cam h2 { min-height: 34px; align-items: center; margin-bottom: 8px; }
+/* 로봇 카메라 제목 줄의 오른쪽. 3D에서는 그림 위에 얹힌다 */
+.screens .see { top: 10px; right: 10px; padding: 3px; background: #edf2ef; } .screens .see button { min-height: 28px; padding: 0 14px; font-size: 14px; }
+.shot { position: relative; flex: 1; min-height: 0; margin: 0; padding: 0 16px; display: grid; place-items: center; overflow: hidden; background: #dfe6e2; border-radius: 5px; color: var(--soft); text-align: center; }
+.shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#webcam-off { margin-left: auto; padding: 2px 12px; border-radius: 6px; background: #edf2ef; font-size: 14px; }
+.stage { display: none; }
+.screens.three { grid-template-rows: minmax(0, 1fr) auto; } .three .cam { display: none; }
+.three .stage { display: block; position: relative; grid-column: 1 / -1; min-height: 190px; overflow: hidden; border-radius: 8px; background: var(--ink); }
+.three .look { position: static; grid-column: 1 / -1; justify-content: center; gap: 6px; }
+.three .look button { min-height: 36px; padding: 0 10px; background: #fff; font-size: 14px; } .three .look button[aria-pressed="true"] { background: var(--ink); }
+.three .look div { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 14px; } .three #source, .three #detail { margin: 0; font-size: 13px; }
+#kinds button::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: 5px; border-radius: 50%; background: var(--dot); }
+#kinds button[aria-pressed="false"] { opacity: .65; text-decoration: line-through; }
+.three .tag::before {
+  content: ""; position: absolute; left: 50%; top: 50%; height: var(--length); width: 1px;
+  transform-origin: top; transform: rotate(var(--angle)); background: linear-gradient(transparent var(--edge), #eef3ef99 var(--edge));
+}
+@media (max-width: 760px) { .screens .see { position: static; justify-self: end; } .screens.three { grid-template-rows: auto minmax(0, 1fr) auto; } }      /* 한 줄로 쌓이면 웹캠의 끄기와 겹친다 */

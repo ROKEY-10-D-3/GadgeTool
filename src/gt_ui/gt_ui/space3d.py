@@ -235,6 +235,13 @@ def cup(slots, table):
     return b"".join(face(shell.box(np.subtract(b, a)) + np.add(a, b) / 2, (126, 146, 176)) for a, b in boxes)
 
 
+def scanned(slots, table, saved):
+    """저장해 둔 맵에 꽂이가 찍혀 있는지. 꽂이를 달기 전에 찍은 맵일 수 있다"""
+    points = np.frombuffer(saved, ROW)["p"] * 1000
+    return all(np.sum((np.abs(points[:, :2] - s.center[:2]) < np.array(s.inner) / 2 + holder_plan.WALL).all(1)
+                      & (points[:, 2] > table + 20) & (points[:, 2] < s.center[2] + 15)) > 200 for s in slots.values())
+
+
 def sources(mode, clean, saved, camera, growing):
     if camera is not None or growing is not None:
         age = camera if camera is not None else growing
@@ -269,7 +276,7 @@ class Space3D:
         self.pose, self.shape = None, b""
         self.bent, self.skin = None, b""
         self.hooks, self.labels, self.note, self.found = b"", [], "", []
-        self.cup, self.cup_at = b"", None
+        self.cup, self.cup_at, self.cup_seen = b"", None, False
 
     def load(self):
         """화면을 열 때마다 부른다. 맵을 바꿨으면 다시 읽는다."""
@@ -285,12 +292,13 @@ class Space3D:
         self.load_hooks()
 
     def load_cup(self):
-        self.cup, self.cup_at = b"", None
+        self.cup, self.cup_at, self.cup_seen = b"", None, False
         if not (hooks.FOLDER / "holders.json").is_file():
             return
         try:
             slots = holder_plan.load(hooks.FOLDER)[0]
-            self.cup = cup(slots, json.loads((hooks.FOLDER / "scene.json").read_text())["table_setting"])
+            table = json.loads((hooks.FOLDER / "scene.json").read_text())["table_setting"]
+            self.cup, self.cup_seen = cup(slots, table), scanned(slots, table, self.saved)
             self.cup_at = (np.mean([s.center for s in slots.values()], axis=0) / 1000).round(4).tolist()
         except (OSError, ValueError, KeyError, TypeError, IndexError) as why:
             get_logger("ui_space").error(f"꽂이를 그리지 못했습니다: {why!r}")
@@ -346,4 +354,4 @@ class Space3D:
         practice = "공구는 연습용" if tools and self.desk.mode == "fake" else ""
         parts = self.saved, live, robot, self.hooks + self.cup, self.shell(), self.clean, fresh
         return parts, {"map": text, "live": bool(live or fresh), "robot": bool(robot),
-                       "hooks": self.note, "practice": practice, "labels": named + tools}
+                       "cup": {"at": self.cup_at, "corners": len(self.cup) // shell.CORNER.itemsize, "seen": self.cup_seen}, "hooks": self.note, "practice": practice, "labels": named + tools}

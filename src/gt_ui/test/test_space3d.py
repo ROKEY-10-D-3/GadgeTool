@@ -44,6 +44,11 @@ def test_꽂이를_실제_자리에_그림(tmp_path, monkeypatch):
         assert not inside.any()                               # 칸은 비어 있어야 한다
     assert np.isclose(p[:, 2].min(), table, atol=.01) and np.isclose(p[:, 2].max(), max(s.center[2] for s in slots.values()), atol=.01)
 
+    saved = space3d.read_ply(folder / "cloud.ply")            # 꽂이까지 찍힌 맵
+    assert space3d.scanned(slots, table, saved)
+    points = np.frombuffer(saved, space3d.ROW)
+    assert not space3d.scanned(slots, table, points[points["p"][:, 0] > .335].tobytes())
+
 
 def test_reload(tmp_path, monkeypatch):
     scene = json.loads((hooks.FOLDER / "scene.json").read_text())

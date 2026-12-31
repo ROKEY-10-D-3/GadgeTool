@@ -7,7 +7,7 @@
   ... --no-mic             마이크를 쓰지 않고 글과 버튼만 받는다
   ... --lan                다른 기기에서도 사용자 화면을 연다
 
-개발 화면은 http://localhost:8100, 음성·3D 화면은 /talk, 관리자 화면은 http://localhost:8100/admin 이다.
+개발 화면은 http://localhost:8100, 걸이판 기록을 고치는 화면은 /talk, 관리자 화면은 http://localhost:8100/admin 이다.
 관리자 화면은 --lan을 줘도 서버를 켠 노트북에서만 열린다(docs/ui.md).
 """
 import argparse
@@ -249,7 +249,7 @@ class Desk:
             name = STATE_NAMES.get(now["state"], "알 수 없음") if now else "로봇 연결 안 됨"
         return {"mode": self.mode, "connected": ok, "state": now["state"] if now else None, "state_name": name,
                 "task": task, "task_kind": kind, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
-                "seen": self.link.seen_tools()}
+                "webcam": self.link.webcam.state(), "seen": self.link.seen_tools()}
 
     def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
@@ -384,6 +384,7 @@ class Desk:
         if self.pendant.owner is not None:
             self.pendant.halt("서버를 끄면서 멈췄습니다.")
         self.closing.set()
+        self.link.close()
 
 
 def same_site(headers):
@@ -477,20 +478,27 @@ def make_app(desk):
             return HTMLResponse(NO_ADMIN, 404)
         return FileResponse(pages / "admin.html")
 
-    @app.get("/camera")
-    async def camera(request: Request):
+    def video(request, feed):
         async def frames():
-            desk.link.viewers += 1
+            feed.viewers += 1
             last = 0
             try:
                 while not await request.is_disconnected() and not desk.closing.is_set():
-                    if desk.link.count != last:
-                        last, data = desk.link.count, desk.link.jpeg
+                    if feed.count != last:
+                        last, data = feed.count, feed.jpeg
                         yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + data + b"\r\n"
                     await asyncio.sleep(0.03)
             finally:
-                desk.link.viewers -= 1
+                feed.viewers -= 1
         return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    @app.get("/camera")
+    async def camera(request: Request):
+        return video(request, desk.link)
+
+    @app.get("/webcam")
+    async def webcam(request: Request):
+        return video(request, desk.link.webcam)
 
     async def talk(socket, state, handle, every):
         """상태를 주기적으로 보내고 명령을 하나씩 처리한다. 거절한 이유도 화면에 돌려준다."""

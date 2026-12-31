@@ -11,6 +11,7 @@ from gt_ui.voice import TOOLS
 from rclpy.logging import get_logger
 
 CAMERA, LAN_CAMERA = "/camera/color/image_raw", "/camera_view/compressed"
+LAN_WEBCAM = "/webcam_view/compressed"
 WIDTH, FPS, QUALITY = 960, 8.0, 70       # 사람이 보는 화면이라 줄여서 보낸다
 KINDS = {"대기", "확인 중", "이동 중", "확인 대기", "완료", "거절", "취소", "중단", "잠김"}
 BUSY = "작업 중이라 새 요청을 받지 않았어요."      # 단계는 그대로이고 뒤에 잠깐 붙는 글(gt_task/task_state.py)
@@ -22,8 +23,24 @@ def stamp(message):
     return at.sec + at.nanosec * 1e-9 if at else 0
 
 
+class Feed:
+    """고정 웹캠의 마지막 한 장과 보는 수. note는 안 나오는 까닭"""
+
+    def __init__(self):
+        self.jpeg, self.count, self.viewers, self.seen, self.note = None, 0, 0, 0.0, ""
+
+    def take(self, data):
+        self.jpeg = data
+        self.count, self.seen = self.count + 1, time.monotonic()
+
+    def state(self):
+        ok = time.monotonic() - self.seen < 2.0
+        return {"ok": ok, "note": "" if ok else self.note}
+
+
 class Link:
     def __init__(self):
+        self.webcam = Feed()
         self.task, self.other = "", lambda action, tool: None      # other: 다른 노드가 보낸 명령을 들었을 때
         self.jpeg, self.count, self.viewers, self.seen = None, 0, 0, 0.0
 
@@ -81,6 +98,9 @@ class Link:
     def camera_ok(self):
         return time.monotonic() - self.seen < 2.0
 
+    def close(self):
+        """서버를 끌 때"""
+
 
 class FakeLink(Link):
     """작업 노드가 없으므로 전달 단계만 글로 흉내 낸다. 카메라와 공구 인식도 그림으로 흉내 낸다."""
@@ -117,6 +137,8 @@ class FakeLink(Link):
         self.take_tools(json.dumps({"stamp": time.time(), "size": [1280, 720], "tools": tools}))
         if self.viewers:
             self.paint(shapes)
+        if self.webcam.viewers:
+            self.paint_webcam()
 
     def paint(self, shapes):
         import cv2
@@ -126,6 +148,17 @@ class FakeLink(Link):
             cv2.fillPoly(image, [np.int32(np.array(shape) * WIDTH / 1280)], (70, 80, 75))
         self.jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])[1].tobytes()
         self.count, self.seen = self.count + 1, time.monotonic()
+
+    def paint_webcam(self):
+        """작업대를 위에서 비스듬히 본 그림"""
+        import cv2
+        import numpy as np
+        image = np.full((540, WIDTH, 3), (96, 104, 100), np.uint8)
+        cv2.fillPoly(image, [np.int32([[260, 150], [700, 150], [880, 500], [80, 500]])], (205, 212, 210))
+        x = int(480 + 120 * math.sin(time.monotonic() / 4))
+        cv2.line(image, (480, 60), (x, 300), (235, 235, 235), 34)
+        cv2.circle(image, (x, 300), 24, (70, 80, 75), -1)
+        self.webcam.take(cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])[1].tobytes())
 
     def play(self, turn):
         for step in self.STEPS:
@@ -167,6 +200,8 @@ class RosLink(Link):
         node.create_subscription(String, "tools_seen", lambda m: self.take_tools(m.data), self.newest)
         node.create_timer(0.5, self.camera)
         node.create_timer(0.5, self.space)
+        self.webcam_sub, self.webcam_open = None, None
+        node.create_timer(0.5, self.watch_webcam)
         if lan:                                              # real은 로봇에서 직접 읽는다
             node.create_timer(0.5, self.watch_force)
 
@@ -320,6 +355,28 @@ class RosLink(Link):
                 self.program_sub, self.program_until = None, 0.0
             self.node.destroy_subscription(self.sub)
             self.sub, self.count = None, 0                   # 다시 열 때 지난 화면을 먼저 보내지 않는다
+
+    def watch_webcam(self):
+        """볼 때만 받는다. 로봇 PC에서 켰으면 웹캠을 직접 연다."""
+        feed = self.webcam
+        if not self.lan:
+            if feed.viewers and self.webcam_open is None:
+                from gt_control.webcam_stream import WebcamStream
+                self.webcam_open = WebcamStream(lambda: feed.viewers > 0, feed.take).start()
+            feed.note = self.webcam_open.note if self.webcam_open else ""
+        elif feed.viewers and self.webcam_sub is None:
+            from sensor_msgs.msg import CompressedImage
+            self.webcam_sub = self.node.create_subscription(CompressedImage, LAN_WEBCAM, lambda m: feed.take(bytes(m.data)), self.newest)
+        elif not feed.viewers and self.webcam_sub is not None:
+            self.node.destroy_subscription(self.webcam_sub)
+            self.webcam_sub = None
+        if self.lan:
+            feed.note = "로봇 PC의 웹캠 USB와, 웹캠을 쓰는 다른 프로그램이 있는지 보세요" if self.node.count_publishers(LAN_WEBCAM) \
+                else "로봇 PC에서 새 camera_share를 켜세요"
+
+    def close(self):
+        if self.webcam_open:
+            self.webcam_open.close()
 
     def watch_force(self):
         """화면을 볼 때만 받는다. lan_bridge는 받는 쪽이 없으면 로봇에 묻지 않는다."""
