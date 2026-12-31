@@ -10,9 +10,12 @@ ALIASES = {
     'monkey_wrench': (NAMES['monkey_wrench'], '몽키', '몽키렌치', '몽키스패너'),
     'monkey_wrench_blue': (NAMES['monkey_wrench_blue'], '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
 }
+# "파란 몽키스패너"를 파란 몽키와 스패너로 나눠 읽지 않게, 색과 이름을 붙인 것도 한 이름으로 본다
+COLORS = {'monkey_wrench': ('검은', '검은색', '검정', '검정색', '까만'), 'monkey_wrench_blue': ('파란', '파란색', '파랑', '파랑색')}
+MONKEYS = tuple(m + kind for m in ('몽키', '멍키', '몽끼') for kind in ('', '렌치', '스패너'))
 DELIVER_WORDS = {
     '줘', '줘요', '주세요', '줄래', '줄래요', '주라', '달라', '가져와', '가져와줘',
-    '가져다', '가져다줘', '가져다주세요', '갖다', '갖다줘', '갖다주세요',
+    '가져다줘', '가져다주세요', '갖다줘', '갖다주세요',
     '건네줘', '건네주세요', '꺼내줘', '꺼내주세요',
 }
 # 사람이 로봇을 마주 보고 말하는 쪽. 이때는 "놔줘"도 달라는 말이다
@@ -24,12 +27,21 @@ FILLER_WORDS = {
     '빨리', '지금', '여기', '이제',
 }
 
+# 공구 이름을 뺀 나머지 전체가 이 꼴이면 달라는 말이다. 하나라도 모르는 말이 섞이면 되묻는다
+_WHERE = '(?:(?:책상|작업대)(?:위)?에|(?:내|제|나)?앞에|가운데(?:에|로)?|이리|이쪽으로|일로)'
+_ASK = '(?:줘|줘요|주세요|줄래|줄래요|주라|주실래요|줄수있어|줄수있어요|줄수있나|줄수있나요|줄수있을까요?|주실수있나요|주실수있어요|주실수있을까요|주시겠어요|주이소)'
+REQUEST = re.compile(
+    '(?:저|그|거기|저기|걸려있는|걸린|거기있는|저기있는)?(?:을|를|이|가|은|는|도|좀|하나만|하나|한개만|한개|빨리|지금|이제|나|나한테|내게|저한테)*'
+    f'(?:(?:{_WHERE})?(?:좀)?(?:가져다|갖다|갖고와|가지고와|가져와|꺼내|빼|내려|집어|건네|전달해)?{_ASK}|{_WHERE}(?:좀)?(?:놔|놓아|갖다놔)(?:줘|주세요|줄래)'
+    '|(?:갖고|가지고)와(?:요|라|줄래)?|부탁해요?|부탁합니다|부탁드려요|필요해요?|필요합니다)')
+_POLITE = re.compile('줄래|줄수|주실|주시겠')       # 물음표가 붙어도 부탁인 말. "망치 필요해?"는 묻는 말이다
+
 # 자 고정과 놓기. 띄어쓰기와 문장부호를 뺀 문장 전체가 맞아야 한다. "차, 짜, 좌, 쟈"는 "자"를 잘못 적은 것이다
 _PLEASE = '(?:줘|조|죠|져|주세)요?'
 HOLD = re.compile(
     '(?:이제)?(?:(?:이|그)?(?:쇠자|[자차짜좌쟈])|이거|그거|이것)?(?:좀|즘|를|을)*(?:꽉|꼭|잘|단단히)?(?:좀)?'
     f'(?:잡아|고정(?:좀)?해|고정시켜|눌러){_PLEASE}')
-RELEASE = re.compile(f'(?:이제|그만|자)*(?:(?:놔|나|놓아|노아|놰){_PLEASE}|놔|놓아)')
+RELEASE = re.compile(f'(?:이제|그만|자)*(?:(?:놔|나(?!줘)|놓아|노아|놰){_PLEASE}|놔|놓아)')
 
 
 class Result(NamedTuple):
@@ -44,7 +56,8 @@ def with_labels(aliases):
     """갱신 전 DB에도 있는 공구만 화면의 색 이름으로 부를 수 있게 한다."""
     tools = set().union(*aliases.values())
     labels = {names[0].replace(' ', ''): {t} for t, names in ALIASES.items() if t in tools}
-    return {**labels, **aliases}
+    colored = {color + name: {t} for t, colors in COLORS.items() if t in tools for color in colors for name in MONKEYS}
+    return {**labels, **colored, **aliases}
 
 
 def distinct_name(tool, aliases):
@@ -90,9 +103,15 @@ def parse(text, aliases):
     words = [w for w in words if not any(name.fullmatch(w) for name in SIDES.values())]
     if sides:
         words = ['줘' if w in PUT_WORDS else w for w in words]
-    wants = any(word in DELIVER_WORDS for word in words)
+    if sides and any(re.match('가(?:줘|주|라|$)', w) for w in words) or len(sides) == 1 and any(re.fullmatch('가운데(?:에|로)?', w) for w in words):
+        return Result(ask='어느 쪽에 드릴까요? "망치 왼쪽에 줘"처럼 말해 주세요.')
+    wants = any(word in DELIVER_WORDS for word in words) and not re.search(r'(?:이|가|은|는)\s*좀?\s*달라\W*$', text)      # "렌치가 달라"는 다르다는 말이다
     unknown = [w for w in words if w not in DELIVER_WORDS and w not in FILLER_WORDS or sides and w == '가']      # "왼쪽으로 가 줘"는 달라는 말이 아니다
     tools = set().union(*(aliases[name] for name in found))
+    if not (wants and not unknown):
+        said = ''.join(words)
+        if len(found) == 1 and REQUEST.fullmatch(said) and (_POLITE.search(said) or not re.search(r'[?？]\W*$', text)):
+            wants, unknown = True, [w for w in words if sides and w == '가']
 
     if len(tools) > 1:
         names = distinct_names(tools, aliases) if any(len(aliases[a]) > 1 for a in found) else ', '.join(dict.fromkeys(found))
@@ -110,12 +129,48 @@ def parse(text, aliases):
 
 
 # 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 있으면 받지 않는다(로봇이 움직이므로)
-WAKE = re.compile(r"(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트][\s,.!?야아]*", re.I)
+WAKE = re.compile(r"(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트][\s,.!?야아]*|(?:헬로우?|헤이|hello)[\s,.!]*(?:로키|로끼|rokey)[\s,.!?야아]*", re.I)
 HALT = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
 CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
 
 
+_NOW = '(?:로봇아?|야|아|어|빨리|당장|바로|얼른|지금|즉시|이제|일단|좀|잠깐|잠깐만|제발|그냥|비상|긴급|안돼|그만)*'
+_STOP = '(?:멈춰라?|멈추라고?|멈추세요|멈추십시오|멈추시오|멈추이소|멈추소|(?:(?<=말고)|(?<=바로)|(?<!고)(?<!논))스[톱탑](?!워치|버튼|모션))'
+_END = '(?:있어)?(?:봐|줘|줄래|주세요|주실래요|라|요|해|하세요|하라고)*'
+STOP_IN = re.compile(_STOP)
+# 문장이 멈추라는 말로 끝나면 앞에 "놓지 말고", "잡지 마"가 있어도 멈춘다
+STOP_END = re.compile(f'{_STOP}{_END}$|(?:^|말고|지마|지마라|지마세요|니까|건데){_NOW}정지{_END}$|(?:일단|즉시|비상|긴급|당장|빨리)정지{_END}$')
+ASKING = re.compile('어떻게|어떡|언제|뭐라고|버튼|어디')
+AFTER_NOT = re.compile(f'(?:말고|지마|지마라|지마세요){_NOW}(?:{_STOP}|정지){_END}$')
+STOPPED = re.compile(r'멈춰\s*있어\s*요?\s*[?？]')       # 멈춰 있는지 묻는 말
+CANCEL_IN = re.compile('취소(?:해|해요|해줘|해줘요|해주세요|할게|할게요|하자)?$')
+NOT_STOP = re.compile('지마|지말|지는마|지는말|멈춰도|멈춰있|멈춰서|멈춰선|멈춰버|멈춰야|멈추라(?:고|는|며)(?:했|하|한|안|말|얘기|소리|지시|시킨|시켰)|멈추라는|안해도')
+# 다른 뜻으로도 쓰는 말은 문장 전체일 때만. 시동어를 부른 뒤에만 듣는다
+DANGER = re.compile('(?:야|어|아|로봇)*(?:(?:안돼|기다려|기다려봐|위험해|조심해|비켜|비켜봐|스탑|정지해|손있어|손조심|손조심해|놓쳤어|떨어진다|떨어졌어|떨어지겠다|부딪히겠다|부딪힌다|부딪쳐|너무가까워|뒤로(?:좀)?가|가까이오지마|오지마|움직이지(?:마|마라|마세요|말아줘|말아주세요|말라고))(?:요|줘|봐)?)+')
+
+
+HALT_ALONE = re.compile(f'(?:.{{0,12}}(?:말고|지마|지마라|지마세요))?(?:{_NOW}(?:{_STOP}|정지){_END})+')
+
+
+def halts(text):
+    """시동어 없이 들어도 멈출 말. 옆 사람과 하는 말에 섞이는 "잠깐, 안 돼"는 넣지 않는다."""
+    whole = re.sub(r'[\W_]', '', text)
+    return bool(HALT_ALONE.fullmatch(whole)) and not STOPPED.search(text)
+
+
 def stop_action(text):
-    """시동어를 뺀 문장 전체가 멈춤이나 취소일 때만 보낸다."""
+    """시동어를 뺀 말이 멈춤이나 취소면 'stop', 'cancel'. 다른 말보다 먼저 본다."""
     whole = re.sub(r'[\W_]', '', WAKE.sub('', text))
-    return 'stop' if HALT.fullmatch(whole) else 'cancel' if CANCEL.fullmatch(whole) else ''
+    if HALT.fullmatch(whole) or DANGER.fullmatch(whole):
+        return 'stop'
+    if AFTER_NOT.search(whole):
+        return 'stop'
+    if ASKING.search(whole) or STOPPED.search(text):      # 방법이나 상태를 묻는 말
+        return ''
+    if STOP_END.search(whole):
+        return 'stop'
+    if CANCEL.fullmatch(whole):
+        return 'cancel'
+    if len(whole) > 30 or NOT_STOP.search(whole):
+        return ''
+    return 'stop' if STOP_IN.search(whole) else 'cancel' if CANCEL_IN.search(whole) else ''

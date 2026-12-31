@@ -113,6 +113,7 @@ class Ros:
 
 class Robot:
     wait = 3.0
+    unheard = False           # 마지막 stop에 답이 없었다. 거부는 답을 받은 것이다
 
     def __init__(self, ros):
         from dsr_msgs2 import srv
@@ -229,8 +230,12 @@ class Robot:
         self.call("motion/move_stop", timeout=2.0, check=False, stop_mode=1)
 
     def stop(self):
+        self.unheard = True
         try:
-            self.call("motion/move_stop", timeout=2.0, stop_mode=1)
+            answer = self.call("motion/move_stop", timeout=2.0, check=False, stop_mode=1)
+            self.unheard = False
+            if not answer.success:
+                raise Stop("로봇이 정지 명령을 거부했습니다.")
             log.info("정지 명령을 보냈습니다.")
         except BaseException:
             log.fatal("!!! 정지 명령이 전달되지 않았습니다. 지금 비상정지 버튼을 누르세요 !!!")

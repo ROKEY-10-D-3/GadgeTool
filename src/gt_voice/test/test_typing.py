@@ -1,8 +1,10 @@
+import io
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from gt_voice.listen_node import ListenNode
+from gt_voice.listen_node import Button, ListenNode
 from gt_voice.utterance import FRAME
 
 LOUD = np.full(FRAME, 3000, dtype=np.int16)
@@ -182,3 +184,16 @@ def test_단독_인식_중_글을_쳐도_정지와_취소(monkeypatch):
 
         node._client.audio.transcriptions.create.side_effect = recognize
         assert ListenNode.transcribe(node, LOUD) == text
+
+
+@pytest.mark.parametrize('line, expected', [
+    ('파란 몽키 줘\n', '파란 몽키 줘'),
+    ('\n', ''),
+    ('망치\udcea파란몽키가져와\n', None),        # 지운 말이 섞여 있을 수 있다
+    ('\udcec멈춰\n', '멈춰'),                     # 멈추라는 말은 깨져도 받는다
+])
+def test_한글을_지우다_깨진_글에_죽지_않는다(monkeypatch, line, expected):
+    """12-30 17:47: 깨진 글자를 로그에 쓰다 듣기가 꺼졌다."""
+    monkeypatch.setattr('sys.stdin', io.StringIO(line))
+    monkeypatch.setattr('gt_voice.listen_node.select.select', lambda *a: ([1], [], []))
+    assert Button().read() == expected

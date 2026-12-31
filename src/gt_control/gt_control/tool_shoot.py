@@ -156,6 +156,7 @@ class Web:
 
 class Shoot:
     last_depth = None
+    push_limit = PUSH_LIMIT   # 움직이는 중 이만큼(N) 힘이 바뀌면 멈춘다. None이면 보지 않는다(tool_grab이 잡은 공구를 들 때)
     state, fresh, flash = Rig.state, Rig.fresh, Hover.flash
 
     def __init__(self, cfg):
@@ -434,8 +435,9 @@ class Shoot:
             while True:
                 self.show(note)
                 self.state()
-                if np.linalg.norm(self.robot.push() - base) > PUSH_LIMIT:
-                    raise Stop("평소보다 큰 힘이 걸렸습니다. 어딘가 닿았는지 확인하세요.")
+                pushed = float(np.linalg.norm(self.robot.push() - base))
+                if self.push_limit is not None and pushed > self.push_limit:
+                    raise Stop(f"평소보다 큰 힘이 걸렸습니다({pushed:.0f}N, {note}). 어딘가 닿았는지 확인하세요.")
                 now = left()
                 if now[0] < 0.5 and now[1] < 0.1 and not self.robot.busy():
                     return

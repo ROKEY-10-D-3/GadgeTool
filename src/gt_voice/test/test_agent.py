@@ -166,7 +166,7 @@ def test_판단_순서():
     assert hear('망치 줘').tool == 'hammer'
     assert hear('자를 잡아줘').action == 'hold'
     assert hear('놔줘').action == 'release'
-    assert hear('폼보드 자를 거야').tool == 'cutter'
+    assert '커터칼 드릴까요' in hear('폼보드 자를 거야').ask          # 할 일만 말하면 공구를 묻고 나서 드린다
     assert hear('자르지 마').ask
     node._client.chat.completions.create.assert_not_called()
     assert '걸어' in hear('자를 게시판에 걸어줘').ask
@@ -206,7 +206,7 @@ def test_모델_대기_중_취소():
     node = Obj(_work=None, _dialog=None, _client=api, _db=db(), _judge_model='model', _camera=Camera(),
                _executor_voice=Mock(), _notify=Mock(return_value=True), _publisher=Mock(), get_logger=Mock())
     node.decide = lambda *args: ListenNode.decide(node, *args)
-    ListenNode.interpret(node, '도와줘')
+    ListenNode.interpret(node, '두드릴 게 필요한데')
     future, _ = node._work
     try:
         assert called.wait(1)
@@ -231,7 +231,7 @@ def test_확인_전후_발행():
     node = Obj(_work=None, _dialog=None, _client=client(proposal()), _db=db(), _judge_model='model',
                _camera=Camera(), _executor_voice=Mock(), _notify=Mock(), _publisher=Mock(), get_logger=Mock())
     node.decide = lambda *args: ListenNode.decide(node, *args)
-    for text in ('못 박을래', '응'):
+    for text in ('두드릴 게 필요한데', '응'):
         ListenNode.interpret(node, text)
         node._work[0].result(timeout=2)
         ListenNode.poll(node)

@@ -2,33 +2,63 @@
 <html lang="ko">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>가제툴 관리자</title>
+<title>가제툴 로봇 직접 조작</title>
 <link rel="stylesheet" href="/static/common.css">
 <link rel="stylesheet" href="/static/admin.css">
 <div id="lost" class="lost" role="alert" hidden>서버와 연결이 끊겼습니다. 다시 연결하고 있습니다.</div>
-<header class="bar">
-  <h1>가제툴 관리자</h1>
-  <p id="mode" class="mode"></p>
-  <p id="state" class="state">확인 중</p>
+<header>
+  <h1>로봇 직접 조작</h1>
+  <span id="mode" class="mode"></span>
+  <p id="now" role="status"><b id="state">확인 중</b> <span id="moving"></span></p>
   <button id="recover" class="plain" hidden></button>
-  <p id="moving"></p>
-  <button id="stop" class="stop">멈춤</button>
+  <nav><a href="/">개발 화면</a><a href="/talk">음성·3D 화면</a></nav>
 </header>
 <main>
-  <section class="jog" aria-labelledby="jog-title">
-    <h2 id="jog-title">직접 움직이기</h2>
-    <div class="choices" id="frames" role="group" aria-label="움직이는 기준">
-      <button data-kind="joint">관절</button>
-      <button data-kind="base">로봇 기준</button>
-      <button data-kind="tool">손끝 기준</button>
+  <section class="hand">
+    <div class="card jog">
+      <div class="choices" id="frames" role="group" aria-label="움직이는 기준">
+        <button data-kind="joint">관절</button>
+        <button data-kind="base">로봇 기준</button>
+        <button data-kind="tool">손끝 기준</button>
+      </div>
+      <div class="choices" id="steps" role="group" aria-label="움직이는 거리"></div>
+      <div id="axes" class="axes"></div>
+      <label class="speed">속도 <input id="speed" type="range" min="5" max="100" step="5" value="20"><output id="percent">20%</output></label>
+      <p id="limit" class="hint"></p>
     </div>
-    <div class="choices small" id="steps" role="group" aria-label="움직이는 거리"></div>
-    <div id="axes" class="axes"></div>
-    <label class="speed">속도 <input id="speed" type="range" min="5" max="100" step="5" value="20"><output id="percent">20%</output></label>
-    <p id="limit" class="hint"></p>
+    <div class="card">
+      <h2>그리퍼 <strong id="width">-</strong></h2>
+      <div class="grip">
+        <button id="open" class="plain">열기</button>
+        <button id="close" class="plain">닫기</button>
+        <button id="set" class="plain">폭 맞추기</button>
+        <label>폭 <input id="to" type="number" min="0" max="110" value="50" inputmode="numeric"> mm</label>
+        <label>힘 <input id="newton" type="number" min="3" max="40" value="20" inputmode="numeric"> N</label>
+      </div>
+    </div>
+    <dl class="card numbers">
+      <div><dt>손 방향 A, B, C</dt><dd id="turns">-</dd></div>
+      <div><dt>TCP</dt><dd id="tcp">-</dd></div>
+      <div><dt>모드</dt><dd id="robot-mode">-</dd></div>
+    </dl>
   </section>
-  <section class="middle">
-    <figure id="view" class="view">
+  <section class="graphs">
+    <div class="card big">
+      <h2>외력 <small>N, 로봇 기준</small> <span id="push-note"></span></h2>
+      <ul id="push-now" class="legend"></ul>
+      <div id="push" role="img" aria-label="최근 30초 동안 손끝에 걸린 힘"></div>
+    </div>
+    <div class="card">
+      <h2>마이크 소리 <small id="ear"></small> <span id="mic-note"></span></h2>
+      <div id="mic" role="img" aria-label="최근 30초 동안 마이크 소리와 말소리로 듣는 기준"></div>
+    </div>
+    <div class="card">
+      <h2>시동어 점수 <span id="wake-note"></span></h2>
+      <div id="wake" role="img" aria-label="최근 30초 동안 시동어 점수와 기준"></div>
+    </div>
+  </section>
+  <section class="side">
+    <figure id="view" class="view card">
       <img draggable="false" id="image" alt="로봇 손목 카메라 화면" hidden>
       <figcaption id="empty">카메라가 꺼져 있습니다.</figcaption>
       <div class="stage">
@@ -55,42 +85,20 @@
         <span id="source"></span>
       </div>
     </figure>
-    <dl id="numbers" class="numbers">
-      <div><dt>손 방향 A, B, C</dt><dd id="turns">-</dd></div>
-      <div><dt>TCP</dt><dd id="tcp">-</dd></div>
-      <div><dt>모드</dt><dd id="robot-mode">-</dd></div>
-      <div><dt>손끝에 걸린 힘</dt><dd id="force">-</dd></div>
-    </dl>
-    <h2>음성</h2>
-    <p id="ear"></p>
-    <div class="level"><div id="level"></div></div>
-    <p id="score" class="hint"></p>
-    <h2>연결</h2>
-    <ul id="nodes" class="nodes"></ul>
-    <h2>기록</h2>
-    <ol id="events" class="events" tabindex="0" aria-label="기록"></ol>
-  </section>
-  <section class="side">
-    <h2>그리퍼</h2>
-    <p class="width"><strong id="width">-</strong> 벌어짐</p>
-    <div class="grip">
-      <button id="open" class="big">열기</button>
-      <button id="close" class="big">닫기</button>
-      <label>폭 <input id="to" type="number" min="0" max="110" value="50" inputmode="numeric"> mm</label>
-      <button id="set" class="plain">폭 맞추기</button>
-      <label>힘 <input id="newton" type="number" min="3" max="40" value="20" inputmode="numeric"> N</label>
+
+    <div class="card">
+      <h2>저장한 위치</h2>
+      <form id="save" class="save">
+        <input id="name" maxlength="20" placeholder="위치 이름" aria-label="위치 이름" autocomplete="off">
+        <button class="plain">저장</button>
+      </form>
+      <ul id="points" class="points"></ul>
     </div>
-    <h2>저장한 위치</h2>
-    <form id="save" class="save">
-      <input id="name" maxlength="20" placeholder="위치 이름" aria-label="위치 이름" autocomplete="off">
-      <button class="plain">지금 위치 저장</button>
-    </form>
-    <ul id="points" class="points"></ul>
-    <h2>명령 시험</h2>
-    <form id="test" class="save">
-      <select id="tool" aria-label="명령"></select>
-      <button class="plain">보내기</button>
-    </form>
+    <div class="card log">
+      <h2>기록</h2>
+      <ol id="events" class="events" tabindex="0" aria-label="기록"></ol>
+    </div>
+    <button id="stop" class="stop">멈춤</button>
   </section>
 </main>
 <dialog id="ask"><p id="question"></p><div><button id="no" class="plain">그만두기</button><button id="yes" class="big"></button></div></dialog>

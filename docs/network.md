@@ -47,6 +47,7 @@
 | `voice_command` | `gt_interfaces/msg/VoiceCommand` | 다른 노트북 → 로봇 | RELIABLE, KEEP_LAST 10 |
 | `task_state` | `std_msgs/msg/String` | 로봇 → 다른 노트북 | RELIABLE, KEEP_LAST 10 |
 | `tools_seen` | `std_msgs/msg/String` (JSON) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `tool_force` | `geometry_msgs/msg/Vector3Stamped` (N, 로봇 기준) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `program_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 PC 안 | BEST_EFFORT, KEEP_LAST 1 |
 | `camera_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/live` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
@@ -54,7 +55,7 @@
 | `scan/robot` | `visualization_msgs/msg/MarkerArray` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
 
 - 모두 VOLATILE이다. 늦게 켠 작업 노드가 옛 명령을 받아 움직이지 않도록 TRANSIENT_LOCAL을 쓰지 않는다.
-- `lan_bridge`는 앞의 세 토픽만 옮긴다. 랜에서 로봇으로 받는 것은 `voice_command` 하나다. `tools_seen`은 인식 쪽에서 따로 보내야 한다.
+- `lan_bridge`는 앞의 세 토픽을 옮기고, 랜에서 받는 화면이 있을 때만 드라이버에 0.2초마다 외력을 물어 `tool_force`로 보낸다. 랜에서 로봇으로 받는 것은 `voice_command` 하나다. `tools_seen`은 인식 쪽에서 따로 보내야 한다.
 - `scan/map`은 한 번에 최대 2.4MB다. 조각 하나를 잃어도 지도 한 장을 버리게 되어 재전송하는 RELIABLE을 쓴다.
 - 옛 화면과 RViz 설정(RELIABLE)은 새 `scan/live`, `scan/robot`(BEST_EFFORT)을 받지 못한다. 새 화면은 옛 RELIABLE 발행도 받는다. 옛 브리지는 `tools_seen`을 옮기지 않는다.
 - 한 대로 쓰는 길은 2026-12-28에 저장한 스캔을 토픽으로 흘려 화면 쪽까지 오는 것을 확인했다. 실제 카메라, 두 도메인 동시 전송, 모두 켰을 때의 부하는 확인하지 않았다.

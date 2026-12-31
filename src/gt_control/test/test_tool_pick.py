@@ -88,14 +88,14 @@ class Sim(tp.Pick, Fake):
 
 class Slips:
     """들고 있던 공구를 when에서 놓친다. stuck이면 다 오므라들어도 그리퍼가 계속 '잡음'이라고 알린다."""
-    when, stuck, left_width, lost, stops = "", True, 0.7, False, 0
+    when, stuck, left_width, slid_out, stops = "", True, 0.7, False, 0
 
     def lose(self):
-        self.lost, self.opening = True, self.left_width
+        self.slid_out, self.opening = True, self.left_width
 
     def start_line(self, pose, vel):
         here = self.posx()[2]
-        holding = self.got and not self.lost
+        holding = self.got and not self.slid_out
         if holding and self.when == ("들기" if pose[2] > here else "내려놓기"):
             pose = [*pose[:2], (here + pose[2]) / 2, *pose[3:]]    # 가는 길의 절반에서 놓친다
             super().start_line(pose, vel)
@@ -104,13 +104,13 @@ class Slips:
 
     def move(self, width, force):
         super().move(width, force)
-        self.lost = False
+        self.slid_out = False
 
     def status(self):
-        return (grip.GRIPPED if self.stuck else 0) if self.lost else super().status()
+        return (grip.GRIPPED if self.stuck else 0) if self.slid_out else super().status()
 
     def width(self):
-        return self.opening if self.lost else super().width()
+        return self.opening if self.slid_out else super().width()
 
     def stop(self):
         self.stops += 1
@@ -128,7 +128,7 @@ class Slips:
 
 class PickSlips(Slips, Sim):
     def show(self, note, *_):
-        if "들고 있는지" in note and self.when == "버티기" and not self.lost:
+        if "들고 있는지" in note and self.when == "버티기" and not self.slid_out:
             self.lose()
         return 255
 

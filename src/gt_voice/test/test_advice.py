@@ -28,20 +28,20 @@ def test_아니_소재_바꾸기():
     advisor = Advisor(DB(), lambda names: Seen('종이', {'ruler': False}))
     assert advisor.hear('이거 자를 거야').ask
     assert advisor.hear('아니').ask
-    assert advisor.hear('우드락').tool == 'cutter'
+    assert '드릴까요' in advisor.hear('우드락').ask and advisor.hear('응').tool == 'cutter'
     assert advisor.hear('이거 자를 거야').ask
-    assert advisor.hear('아니 폼보드').tool == 'cutter'
+    assert '드릴까요' in advisor.hear('아니 폼보드').ask and advisor.hear('응').tool == 'cutter'
 
 
 def test_자_유무():
     advisor = Advisor(DB())
     assert advisor.hear('이거 자를 거야').ask
     assert advisor.hear('종이').ask
-    assert advisor.hear('있어').tool == 'cutter'
+    assert '드릴까요' in advisor.hear('있어').ask and advisor.hear('응').tool == 'cutter'
     assert advisor.hear('종이 자를 거야').ask
-    assert advisor.hear('없어').tool == 'scissors'
-    assert advisor.hear('자 없이 종이 자를 거야').tool == 'scissors'
-    assert advisor.hear('자 대고 종이 자를 거야').tool == 'cutter'
+    assert '드릴까요' in advisor.hear('없어').ask and advisor.hear('응').tool == 'scissors'
+    assert '드릴까요' in advisor.hear('자 없이 종이 자를 거야').ask and advisor.hear('응').tool == 'scissors'
+    assert '드릴까요' in advisor.hear('자 대고 종이 자를 거야').ask and advisor.hear('응').tool == 'cutter'
 
 
 def test_사진_소재만_앎():

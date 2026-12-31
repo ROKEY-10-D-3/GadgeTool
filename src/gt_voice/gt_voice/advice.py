@@ -1,7 +1,7 @@
 """공구 이름 없이 작업을 말하면 소재와 작업 영역, 걸린 곳을 보고 공구를 고른다. 규칙은 DB(db/tools.cypher)에 있다.
 
 얇은 것(종이, 필름)은 작업 영역에 자가 있으면 커터칼, 없으면 가위. 두꺼운 것(폼보드, 골판지)은 늘 커터칼.
-소재나 자를 말로 하지 않았으면 카메라로 보고, 카메라로 판단했으면 맞는지 물은 뒤에 명령을 낸다."""
+소재나 자를 말로 하지 않았으면 카메라로 본다. 할 일만 말한 것은 짐작이므로 늘 맞는지 물은 뒤에 명령을 낸다."""
 
 import base64
 import json
@@ -25,12 +25,22 @@ JOBS = {
     '선 긋기': re.compile('(종이|폼보드|나무)에?선을?그(?:을때|으려면|으려는데)' + QUESTION),
     '직각 재기': re.compile('(나무)의?직각을?(?:잴때|재려면|재려는데)' + QUESTION),
 }
+# 공구를 묻지 않고 할 일이나 문제만 말한 것. 늘 되묻고 나서 드리므로 넓게 듣는다. "못"은 박는 말과 붙어 있어야 한다
+NEEDS = (
+    ('조이기', '볼트|너트|나사', '조이|조일|조여|잠그|잠글|잠가|헐거|헐겁|헐렁|풀렸|덜렁|흔들'),
+    ('풀기', '볼트|너트|나사', '풀(?!렸|었)|안빠|빠지지|빼(?!냈)|뺄|안돌아|꽉끼|꽉꼈|꼈어|꼈네|분리'),
+    ('구부리기', '철사', '구부(?!렸|러)|휘어야|휘게'),
+    ('다듬기', '금속', '다듬(?!었)|갈아야|갈아내|거칠'),
+    ('직각 재기', '나무', '직각'),
+)
+NAIL = re.compile('못을?(?:하나|좀)?박(?:을|아야|는|게|으)')
+LINE = '선을?(?:좀|하나)?그(?:을|어야|으)'
 WAIT = 20.0  # 되물은 뒤 이 시간(초) 안의 대답만 이어서 듣는다
 LABELS = {**TOOLS, 'ruler': '자', 'monkey_wrench': '몽키'}  # 말로 할 때는 짧게 부른다
 # "자를 잡아줘"의 "자를"은 쇠자다. 뒤에 "거야, 건데"처럼 하겠다는 말이 와야 자르기로 본다
 CUTTING = re.compile('[자짜]를(?:거(?:야|예요|에요|니까|라|임|다|$)|꺼(?:야|예요|에요|니까|$)|건데|껀데|게(?!시)|께|래|려고|려는|수있)'
                       '|[자짜]르(?:려|고싶|고시|자|는데|기)|잘라야|오릴|오리려|오려야|재단하|재단할')
-_NOT = re.compile('안[자짜]|안오|지마|지말|지않|말고|못[자짜]|^못(?:박겠|써)')
+_NOT = re.compile('안[자짜]|안오|지마|지말|지않|말고|못[자짜]|^못(?:박겠|써)|필요(?:가|는)?없|안줘도|자를게아니|자르기(?:는)?(?:끝났|금지|싫)|자르려다|거라고(?:했|하)|한다고(?:했|하)|끝났|대신')
 _WITH = re.compile('자(?:를|에|가|는)?(?:대고|대서|있어|있는|있으)|똑바로|반듯|일자로|직선')
 _WITHOUT = re.compile('자(?:는|가|도)?(?:없|안쓰|안대)')
 YES = {'응', '네', '넵', '예', '어', '그래', '맞아', '맞아요', '좋아', '좋아요', '오케이', '줘', '주세요', '그거줘', '가져다줘', '부탁해'}
@@ -98,6 +108,23 @@ def ruler_in(whole):
     return {}
 
 
+def job_in(whole, names):
+    """(작업, 소재). 할 일이나 문제만 말했을 때. 모르면 None"""
+    if re.search('지마|지말|지않|필요(?:가|는)?없|일이?없|안풀렸|나사못을?박|했어|끝났|잡고|잡아|고정|눌러|누르', whole):      # 자를 잡아 달라는 말일 수 있다
+        return None
+    if NAIL.search(whole):
+        return '박기', '못'
+    said = material_in(whole, names)
+    for action, materials, words in NEEDS:
+        if said and re.fullmatch(materials, said) and re.search(words, whole):
+            return action, said
+    if said in ('', '종이', '폼보드', '나무') and re.search(LINE, whole):
+        return '선 긋기', said or '종이'
+    if not said and re.search('직각을?(?:재|잴|맞)', whole):
+        return '직각 재기', '나무'
+    return None
+
+
 class Advisor:
     def __init__(self, db, see=None, check_front=False):
         """see(소재 이름들)는 작업 영역을 보고 Seen을 돌려준다. 카메라가 없으면 None"""
@@ -120,6 +147,9 @@ class Advisor:
             for action, pattern in JOBS.items():
                 if job := pattern.fullmatch(whole):
                     return self.recommend(action, job[1], ruler_in(whole))
+            if not cutting and kind not in ('choice', 'condition') and re.search('못|볼트|너트|나사|스크류|철사|와이어|금속|철판|알루미늄|선을?|직각', whole):
+                if job := job_in(whole, self.db.materials()):
+                    return self.recommend(*job, ruler_in(whole))
             if kind == 'choice':
                 options = known.pop('options')
                 matches = NAMES.get(whole, set())
@@ -234,12 +264,11 @@ class Advisor:
             return Result(ask=f'{", ".join(LABELS.get(t, t) for t in tools) or "맞는 공구"} 중 어느 것을 드릴까요?' if tools else '맞는 공구를 찾지 못했어요.')
         needed = next(n for n in needs[material] if n[0] == tools[0])
         ruler = f', {LABELS.get(needed[1], needed[1])} 있음' if needed[1] else f', {LABELS.get(needed[2], needed[2])} 없음' if needed[2] else ''
-        why = f'{material}{ruler}: {LABELS.get(tools[0], tools[0])}'
-        if sure and not pick(needs[material], spoken)[1]:
-            return self.give(tools[0], why)
+        seen = '' if sure and not pick(needs[material], spoken)[1] else '사진 확인, '
+        why = f'{seen}{material}{ruler}: {LABELS.get(tools[0], tools[0])}'
         result = self.ask(f'{material}{ruler}. {LABELS.get(tools[0], tools[0])} 드릴까요?', 'sure',
-                          material=material, tool=tools[0], why='사진 확인, ' + why, there=there, spoken=spoken)
-        return result._replace(say='사진 확인, ' + why)
+                          material=material, tool=tools[0], why=why, there=there, spoken=spoken)
+        return result._replace(say=why)
 
     def give(self, tool, why):
         return Result(action='deliver', tool=tool, say=why)

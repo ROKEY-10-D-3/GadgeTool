@@ -57,3 +57,51 @@ def test_브리지와_작업은_별개(link):
     for _ in range(2):
         now = Desk.common(desk)
         assert now["task_kind"] == "잠김" and "담당자" in now["task"]
+
+
+def test_단계가_바뀔_때만_걸린_시간과_함께_알림(link):
+    link.news = Mock()
+    link.receive("[tool_task] 확인 중 · 길을 보고 있어요.")
+    links.time.monotonic.return_value = 11
+    link.receive("[tool_task] 확인 중 · 길을 보고 있어요.")
+    link.receive(f"[tool_task] 확인 중 · 길을 보고 있어요. {links.BUSY}")
+    links.time.monotonic.return_value = 12
+    assert link.step_age() == 2
+    link.receive("[tool_task] 중단 · 길이 막혔어요.")
+    assert [c.args for c in link.news.call_args_list] == [
+        ("확인 중", "길을 보고 있어요.", None, None), ("중단", "길이 막혔어요.", "확인 중", 2)]
+    assert link.dropped() is None
+    links.time.monotonic.return_value = 20
+    assert link.step_age() is None
+    assert link.dropped()[:2] == ("중단", "길이 막혔어요.") and link.dropped() is None      # 한 번만
+    link.receive("[tool_task] 완료 · 놓았어요.")
+    assert link.news.call_args.args == ("완료", "놓았어요.", None, None)
+
+
+def test_실패는_다음_완료까지_남김():
+    desk = SimpleNamespace(say=Mock(), failed=None)
+    Desk.task_news(desk, "중단", "막혔어요.", "이동 중", 12.4)
+    assert desk.failed["text"] == "막혔어요." and desk.say.call_args.args == ("warn", "공구 작업 중단: 막혔어요. (앞 단계 '이동 중' 12초)")
+    Desk.task_news(desk, "대기", "기다려요.", "중단", 10)
+    Desk.task_news(desk, "확인 중", "봐요.", "대기", 5)
+    assert desk.failed
+    Desk.task_news(desk, "완료", "놓았어요.", "이동 중", 5)
+    assert desk.failed is None
+
+
+def test_랜에서는_작업_상태로_받을_노드를_판단(link):
+    assert link.ready("deliver")                          # 같은 컴퓨터에서는 노드 수로 안다
+    link.lan = True
+    pubs = link.node.get_publishers_info_by_topic
+    pubs.return_value = [SimpleNamespace(node_name="lan_bridge")]
+    assert link.ready("deliver") is False and link.ready("hold") is None and link.ready("cancel")
+    link.receive("[tool_task] 대기 · 준비")
+    assert link.ready("deliver")
+    pubs.return_value = []
+    assert not link.ready("deliver")
+
+
+def test_다른_노드의_오래된_글에는_시간을_붙임(link):
+    link.receive("[ruler_task] 잡고 있어요")
+    links.time.monotonic.return_value = 200
+    assert link.task_state()[1] == "[ruler_task] 잡고 있어요 (3분 전)"

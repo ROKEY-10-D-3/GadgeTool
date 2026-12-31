@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# 말로 로봇을 시킨다. 로봇 PC의 다리(lan_bridge)와 give_task, 이 노트북의 마이크를 함께 켜고, 끝내면(Ctrl+C) 함께 끈다. 로봇이 움직인다.
+host="${GT_ROBOT_SSH:-jjk27@192.168.1.32}"
+env='source ~/GadgeTool-board/board.bash; cd ~/GadgeTool-board'
+task="${GT_TALK_TASK:-python3 -u -m gt_task.give_task $*}"      # 로봇 없이 시험할 때만 바꾼다
+here="$(cd "$(dirname "$0")" && pwd)"
+pids=()
+
+remote() {      # 이름, 명령. -tt라서 이쪽이 꺼지면 로봇 PC의 것도 꺼진다. 입력은 열어만 둔다
+    ssh -tt -o BatchMode=yes -o ServerAliveInterval=2 -o ServerAliveCountMax=3 "$host" "$env; exec $2" \
+        < <(exec sleep infinity) > >(sed -u "s/\r$//; s/^/[$1] /" | grep --line-buffered -v '로봇 -> 랜 task_state') 2>&1 &
+    pids+=($!)
+}
+finish() {
+    trap - EXIT INT TERM HUP
+    echo "끕니다."
+    kill "${pids[@]}" 2>/dev/null
+    wait "${pids[@]}" 2>/dev/null
+}
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
+
+if ssh -o BatchMode=yes "$host" 'pgrep -f "gt_task[.](give_task|tool_task)|gt_task/(give_task|tool_task)|lib/gt_bringup/lan_bridg[e]"' >/dev/null; then
+    echo "로봇 PC에 give_task, tool_task, lan_bridge 가운데 하나가 이미 켜져 있습니다. 끄고 다시 하세요." >&2
+    exit 1
+fi
+remote 다리 "ros2 run gt_bringup lan_bridge"
+remote 로봇 "$task"
+sleep 4
+for p in "${pids[@]}"; do
+    kill -0 "$p" 2>/dev/null || { echo "로봇 PC의 프로그램이 켜지지 않았습니다. 위의 글을 보세요." >&2; exit 1; }
+done
+[ -t 0 ] && stty iutf8      # 한글을 한 글자씩 지운다. 꺼져 있으면 바이트만 지워져 글이 깨진다
+"$here/give-voice"

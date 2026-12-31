@@ -155,6 +155,17 @@ def fit(tool, hooks):
     return Fit(margin >= ERROR, margin, f"손잡이 옆 {between_rods:.0f}, 머리가 걸치는 여유 {on_rods:.0f}")
 
 
+def slack(tool, hooks, shift, roll=0.0):
+    """걸린 공구가 오른쪽으로 shift만큼 치우치고 자루 끝이 오른쪽으로 roll도 기울었을 때 옆으로 남는 여유. 음수면 그렇게 걸려 있을 수 없다."""
+    if tool["way"] == "hole":
+        return fit(tool, hooks).margin - abs(shift)
+    half = np.linalg.norm(hooks[0][1] - hooks[1][1]) / 2
+    lean = (OVER + ROD) * np.tan(np.radians(abs(roll)))          # 들고 나오는 동안 막대 옆을 지나는 자루가 기운 만큼
+    beside = half - ROD / 2 - tool["neck"] / 2 - abs(shift) - lean
+    on_rods = min(tool["left"] - shift, tool["right"] + shift) - half     # 머리는 양쪽 길이가 다르다
+    return min(beside, on_rods)
+
+
 def points(tool, hooks, rack, before=BEFORE[0]):
     """공구의 거는 점이 지나는 [(이름, 위치)]. 휜 막대의 모양을 따라 들어가고, 마지막에 내려 얹는다."""
     o, kinds = np.mean([h[1] for h in hooks], 0), [h[2] for h in hooks]
@@ -164,6 +175,7 @@ def points(tool, hooks, rack, before=BEFORE[0]):
         out.append((d, (low + high) / 2 if tool["way"] == "hole" else high + (ENTER if tool["way"] == "fork" else OVER)))
     keep = corners(out)
     rest = ROD / 2 + {"hole": -tool.get("hole", 0) / 2, "head": 0, "fork": DROP}[tool["way"]]
+    o = o + rack.r * tool.get("aside", 0.0)                  # 두 후크의 가운데에서 오른쪽으로 치우쳐 걸 거리
     at = lambda d, up: o + rack.n * d + rack.u * up
     return [("밀어 넣기" if k else "후크 앞", at(*p)) for k, p in enumerate(keep)] + [("내려 걸기", at(keep[-1][0], rest))]
 
@@ -230,7 +242,8 @@ def solid(tool):
     if tool["way"] == "hole":
         ring = tool["hole"] / 2 + 4
         P = [(ring * np.cos(a), ring * np.sin(a), 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
-        P += [(x, -y, 0) for x in (-tool["width"] / 2, tool["width"] / 2) for y in np.arange(ring, down, 8)]
+        wide = tool.get("body", tool["width"]) / 2           # 가는 곳을 잡아도 자루 전체는 등록한 폭으로 본다
+        P += [(x, -y, 0) for x in (-wide, wide) for y in np.arange(ring, down, 8)]
         P += [(ring * np.cos(a), ring * np.sin(a) - down + ring, 0) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
         if "foot" in tool:
             wide = tool["foot"] / 2 - r
@@ -426,6 +439,9 @@ def check(q, stops, names, tools, now, tool, rack, table, sticks, rest, others, 
     why = problem(wrap(start[-1]), table)
     if why:
         return fail(why)
+    rough = follow(q, stops[::5] + stops[-1:])                    # 뒤의 검사가 오래 걸려, 관절 범위를 벗어나는 자세는 듬성듬성 보고 먼저 뺀다
+    if rough is not None and (np.abs(rough + (start[-1] - rough[0])) > RANGE - ROOM).any():
+        return fail("관절 범위 밖")
     P, r = solid(tool)
     lowest = min(TOOL_CLOSE, low_start(now, tool, flip, table))
     for p in start[::-2]:                                         # 후크에 가까운 쪽이 잘 걸리므로 뒤에서부터 본다
