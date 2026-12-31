@@ -47,7 +47,7 @@ source install/setup.bash
 | [“망치 줘” 단계별 안내](docs/voice-flow.html) | 로컬 브라우저에서 열어 정상 전달, 측정 실패, 취소, DB 변경을 비교하는 설명 화면 |
 | [음성 명령](docs/commands.md) | 명령, 작업 상태, 못 알아들었을 때 |
 | [공구 자리와 관계 DB](docs/places.md) | 후크 번호, 정한 자리, 걸린 공구, 작업과 공구 |
-| [공구 값 DB](docs/tool_db.md) | 공구 등록, 고치기, 지우기(`bin/gt-tool`), MongoDB |
+| [공구 값 DB](docs/tool_db.md) | 공구 등록, 고치기, 지우기(공구함 화면, `bin/gt-tool`), MongoDB |
 | [걸기와 빼기](docs/hang.md) | `board_return`, `board_take`, `board_look`, `board_cycle`, 팔 자세 |
 | [바닥 공구 집기](docs/tool_pick.md) | `tool_pick`, `tool_tilt`, `tool_balance`, 잡을 점 |
 | [그리퍼](docs/gripper.md) | `gripopen`, `gripclose`, `grip 50` |
