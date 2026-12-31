@@ -350,3 +350,98 @@ def test_대답을_소리로도_말함():
     Desk.turn(desk, "다른 화면", "", "command", "망치 가져다 달라는 말로 이해했어요.", "deliver", "hammer")
     Desk.turn(desk, "말", "", "miss", "말소리를 듣지 못했어요.")
     assert say.call_count == 2
+
+
+# 마이크 없이 친 글을 GPT-4o로 푼다 ---------------------------------------------------
+class Now:
+    """따로 도는 풀이를 그 자리에서 끝낸다."""
+    def __init__(self, target, args=(), **_):
+        self.start = lambda: target(*args)
+
+
+def reads(monkeypatch, screen, *answers):
+    """GPT-4o의 답을 정해 둔다. (도구, 인자)"""
+    import json
+    from gt_ui import voice
+    from gt_voice.agent import Agent
+    client = Mock()
+    client.chat.completions.create.side_effect = [SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[
+        SimpleNamespace(id="1", function=SimpleNamespace(name=name, arguments=json.dumps(args)))]))]) for name, args in answers]
+    db = Mock()
+    db.list_known.return_value = dict(tools=["wrench", "hammer"], materials=[], actions=[])
+    db.tool_aliases.return_value = {"렌치": {"wrench"}, "망치": {"hammer"}}
+    screen.voice.agent = Agent(db, client)
+    monkeypatch.setattr(voice, "threading", SimpleNamespace(Thread=Now))
+    return client
+
+
+@pytest.fixture
+def typed(screen):
+    if screen.voice.node:
+        pytest.skip("음성 노드는 자기 Agent를 쓴다")
+    screen.mode = "remote"
+    screen.shelf.now["blocks"] = []
+    return screen
+
+
+@pytest.mark.parametrize("answer, text, sent", [
+    (("tidy_desk", {}), "여기 너무 지저분하다", ("return", "")),
+    (("check_rack", {}), "벽 쪽은 요즘 어떤 모양이려나", ("check", "")),
+    (("propose", dict(action="deliver", tool="wrench", reason="볼트")), "저 은색 길쭉한 거 필요한데", ("deliver", "wrench"))])
+def test_모르는_글은_풀어서_묻고_응이면_보낸다(typed, monkeypatch, answer, text, sent):
+    reads(monkeypatch, typed, answer)
+    assert "까요?" in typed.write(text) and not typed.sent
+    said = typed.write("응")
+    if sent == ("return", ""):                               # 두 번 묻지 않는다
+        assert "정리할게요" in said
+    assert typed.sent == [sent]
+    typed.write("응")
+    assert typed.sent == [sent]
+
+
+@pytest.mark.parametrize("between", ["아니", "취소", "멈춰", "렌치 어디 있어?"])
+def test_다른_말이_끼면_풀이를_잊는다(typed, monkeypatch, between):
+    reads(monkeypatch, typed, ("check_rack", {}))
+    typed.write("벽 쪽은 요즘 어떤 모양이려나")
+    typed.write(between)
+    typed.sent.clear()
+    typed.write("응")
+    assert not typed.sent
+
+
+@pytest.mark.parametrize("between", ["멈춰", "취소", "렌치 어디 있어?"])
+def test_늦게_온_풀이는_버린다(typed, monkeypatch, between):
+    from gt_ui import voice
+    client = reads(monkeypatch, typed, ("check_rack", {}))
+    late = []
+    monkeypatch.setattr(voice, "threading", SimpleNamespace(
+        Thread=lambda target, args, **_: SimpleNamespace(start=lambda: late.append((target, args)))))
+    typed.write("벽 쪽은 요즘 어떤 모양이려나")
+    typed.write(between)                                     # 풀이를 기다리는 동안에도 받는다
+    typed.sent.clear()
+    said = typed.turn.call_count
+    late[0][0](*late[0][1])
+    assert client.chat.completions.create.called and typed.turn.call_count == said
+    typed.write("응")
+    assert not typed.sent
+
+
+def test_키가_없으면_다시_말해_달라고_한다(typed, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert "다시 말해" in typed.write("벽 쪽은 요즘 어떤 모양이려나") and not typed.sent
+
+
+def test_음성_노드도_바꾼_문장을_화면에_넘긴다(screen):
+    import time
+    from concurrent.futures import Future
+    from gt_voice.command import Result
+    if not screen.voice.node:
+        pytest.skip("음성 노드만 본다")
+    node, done = screen.voice.node, Future()
+    done.set_result((Result(again="걸이대 확인해 줘"), None))
+    screen.mode = "remote"
+    node._work, node._work_request = (done, time.monotonic() + 9), screen.voice.keys.generation
+    ListenNode.poll(node)
+    assert screen.sent == [("check", "")]
+    ListenNode.poll(node)
+    assert len(screen.sent) == 1

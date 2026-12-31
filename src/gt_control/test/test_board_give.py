@@ -650,3 +650,21 @@ def test_공구_앞까지_덜_도는_순서로_찍고_같은_길을_두_번_계�
     assert p.check() is moves
     p.views(p.wide)
     assert not p.planned
+
+
+@pytest.mark.parametrize("widths, shift, ok", [((8.5, 9.1, 13.3), 0.2, True), ((7.0, 9.1, 10.8), 0.2, False), ((8.5, 9.1, 18.0), 0.2, False),
+                                               ((8.5, 5.0, 13.3), 0.2, False), ((8.5, 9.1, 13.3), 0.8, False)])
+def test_홈을_가장자리로_본_렌치는_가운데_선으로_잡는다(monkeypatch, widths, shift, ok):
+    """12-31 16:22 실기: 회색 렌치의 홈 때문에 폭이 사진마다 달라 잡을 곳을 못 정했다. 셋 다 좁거나 가운데 선이 다르면 그대로 멈춘다."""
+    tool = dict(way="hole", hole=22.6, thick=7.0, grip=62.0, width=13.0)
+    down = np.arange(15, 74, 0.5)
+    found = [bg.hung_find.Found(down, np.full(len(down), i * shift - w / 2), np.full(len(down), i * shift + w / 2), 0.0, i * shift, 15.0, 0.0, 1.0)
+             for i, w in enumerate(widths)]
+    monkeypatch.setattr(bg.hung_find, "find", lambda shot, *_: found[shot])
+    monkeypatch.setattr(bg.hung_look, "seat", lambda *_: 11.5)
+    rack, _ = bg.hang.load(bg.hang_scene() if hasattr(bg, "hang_scene") else SCENE)
+    m = bg.on_hook(range(3), rack, rack.hooks[0], tool)
+    assert m.ok is ok
+    if ok:
+        (at, side, width), = m.spots
+        assert at == 62.0 and width == 13.0 and abs(side - shift) < 0.01

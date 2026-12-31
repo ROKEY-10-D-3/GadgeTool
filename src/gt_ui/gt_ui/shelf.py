@@ -11,6 +11,7 @@ from gt_task.rack_words import told
 from gt_voice.command import WAKE, parse
 
 WAIT = 20.0                   # 물은 뒤 이 시간(초) 안의 대답만 받는다. gt_voice.advice와 같다
+SWEEP = re.compile("책상|전부|모두|싹")      # "정리해 줘"만 말하면 기록을 보고 하나씩 묻고, 이 말이 있으면 "망치 걸어 줘"처럼 바로 보내 로봇이 책상을 보고 다 한다
 PLAIN = {"응", "네", "넵", "예", "어", "그래", "그래요", "맞아", "맞아요", "좋아", "좋아요", "오케이", "부탁해", "해줘"}
 YES = PLAIN | {"걸어줘", "걸어"}                     # 뒤의 둘은 걸까요?에만 맞는 대답이다
 NO = {"아니", "아니요", "아니야", "아뇨", "하지마", "됐어"}
@@ -388,6 +389,20 @@ class Shelf:
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), "return", tool)
 
+    def sweep(self, how, text, stops):
+        """책상의 공구를 모두 정리하라고 보낸다. 이름 없는 return이고, 무엇을 어디에 걸지는 로봇 쪽 give_task가 사진을 보고 정한다."""
+        try:
+            if self.stopped(how, text, stops):
+                return
+            self.desk.link.send("return", "")
+            ready = getattr(getattr(self.desk, "desk", self.desk).link, "ready", None)
+            later = " 연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
+                " 그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if ready and ready("return") is False else ""
+            self.desk.turn(how, text, "command", "책상을 찍어 보고 공구를 하나씩 정리할게요." + later)
+            self.desk.say("info", f"{how}: {text} -> 책상 정리")
+        except PlaceError as why:
+            self.desk.turn(how, text, "error", str(why))
+
     def place(self, how, text, stops, tool, ids):
         """자리 없는 공구에 물어본 빈 후크를 자리로 정하고 건다. 그 사이 바뀌었으면 정하지 않는다."""
         try:
@@ -469,6 +484,9 @@ class Shelf:
                 if kind == "diff":
                     found = rack_words.changes(saved, state)
                     turn(how, text, "command", f"{rack_words.clock(saved['at'])}에 저장한 것과 비교했어요. " + (" ".join(found) or "걸린 공구가 같아요."), "look", "", [])
+                    return
+                if what == "home" and SWEEP.search(re.sub(r"\s", "", text)):
+                    self.sweep(how, text, stops)
                     return
                 target = state["homes"]
                 if what == "saved":

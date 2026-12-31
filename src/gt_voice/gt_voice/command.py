@@ -51,6 +51,7 @@ class Result(NamedTuple):
     ask: str = ''  # 비어 있지 않으면 명령 대신 되물을 말
     unsure: bool = False  # 자를 고정하거나 놓으라는 말일 수도 있어 더 판단해 볼 만함
     say: str = ''  # 명령과 함께 알려 줄 까닭
+    again: str = ''  # 이 문장을 사람이 한 말처럼 다시 넣는다. 번호와 정리는 화면의 검사를 거쳐야 한다
 
 
 def with_labels(aliases):

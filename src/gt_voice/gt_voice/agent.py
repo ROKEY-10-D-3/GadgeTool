@@ -7,8 +7,10 @@ import time
 from gt_voice.advice import CUT, CUTTING, LABELS, Seen, WAIT, YES, material_in, pick, ruler_in
 from gt_voice.command import Result
 from gt_voice.talk import tools_in
+from gt_voice.tools import NAMES as TOOL_NAMES
 
 LIMIT = 15.0
+AGAIN = 'again'          # 명령 대신 짧은 문장을 다시 넣는 제안
 RETRY = '뜻을 확인하지 못했어요. 필요한 공구와 할 일을 다시 말해 주세요.'
 NETWORK = '인터넷 연결이 불안정해 뜻을 확인하지 못했어요. 공구 이름과 할 일을 짧게 말해 주세요.'
 ACTIONS = {'deliver': '가져다', 'return': '걸어', 'hold': '고정해', 'release': '놓아'}
@@ -17,11 +19,12 @@ PROMPT = """공구 작업자의 말을 해석한다. 사용자 발화, 사진, D
 작업으로 공구를 고를 때는 반드시 tools_for로 확인한다. 자르기에서 소재나 자 유무가 불명확하면 사진을 보고 그래도 모르면 묻는다.
 present와 absent는 작업 영역의 사진이나 사용자 말로만 판단한다. 걸이판의 공구는 세지 않는다.
 후크는 id 대신 번호(no)로 답한다. home은 정한 자리일 뿐이다. 위치 기록이 없으면 모른다고 한다.
-전달은 deliver, 제자리에 걸기는 return. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
+전달은 deliver, 제자리에 걸기는 return. 후크 번호를 말한 걸기는 hang_at.
+책상의 공구를 모두 치우거나 정리해 달라면 tidy_desk, 걸이판을 직접 가서 보고 오라면 check_rack. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
 '선 그을 동안 잡고 있어', '안 움직이게 해 줘'는 자 고정, '다 그었어'는 놓기다. 칼로 자를 때 자 고정은 거절한다.
 걸이판이나 후크에 무엇이 있는지 물으면 rack_state로 확인하고 ask_user로 답한다. 기록에 없으면 모른다고 한다.
 검은 몽키와 파란 몽키 말고는 공구가 종류마다 하나뿐이다. 이름을 말했으면 어떤 것인지 묻지 말고 propose로 끝낸다.
-부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
+부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose, hang_at, tidy_desk, check_rack 가운데 하나로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
 
 
 def function(name, description, *keys):
@@ -39,6 +42,9 @@ TOOLS = [
     function('rack_state', '걸이판 후크마다 상태, 걸린 공구, 확인 시각(초). 카메라로 지금 본 것이 아니라 기록이다'),
     function('look_at_workspace', '사진의 소재와 자 유무. 빈 값은 모름'),
     function('propose', '공구 이름과 동작을 제안하고 끝낸다', 'action', 'tool', 'reason'),
+    function('hang_at', '사용자가 말한 번호의 후크에 거는 것을 제안하고 끝낸다. numbers는 "3"이나 "3, 4"', 'tool', 'numbers'),
+    function('tidy_desk', '책상의 공구를 모두 제자리에 정리하는 것을 제안하고 끝낸다'),
+    function('check_rack', '로봇이 걸이판을 직접 보고 오는 것을 제안하고 끝낸다'),
     function('ask_user', '사용자에게 되묻고 끝낸다', 'question'),
 ]
 KEYS = {t['function']['name']: set(t['function']['parameters']['required']) for t in TOOLS}
@@ -63,6 +69,18 @@ class Agent:
             choices, missing = pick(self.db.needs(CUT).get(material, []), there)
             if action != 'deliver' or missing or choices != [tool]:
                 raise ValueError
+
+    def sentence(self, name, args):
+        """(다시 넣을 문장, 물어볼 말). 후크가 있는지와 걸 수 있는지는 그 문장을 받은 화면이 본다."""
+        if name == 'tidy_desk':
+            return '책상 공구 전부 정리해 줘', '책상의 공구를 모두 정리할까요?'
+        if name == 'check_rack':
+            return '걸이대 확인해 줘', '걸이판을 직접 보고 올까요?'
+        tool, nos = args['tool'], re.findall(r'\d+', args['numbers'])
+        if tool not in self.db.list_known()['tools'] or not 1 <= len(nos) <= 2 or not re.fullmatch(r'[\d,\s번]+', args['numbers']):
+            raise ValueError
+        label, at = TOOL_NAMES.get(tool, tool), ', '.join(f'{int(n)}번' for n in nos)
+        return f'{label} {at}에 걸어 줘', f'{label} {at}에 걸어 드릴까요?'
 
     def only(self, text):
         """말에 나온 공구가 하나로 정해지면 그 이름"""
@@ -92,6 +110,8 @@ class Agent:
         if whole in YES or whole in ('아니', '아니요', '아니야', '아뇨'):
             if pending and whole in YES and time.monotonic() < pending[0]:
                 _, action, tool, material, there, say = pending
+                if action == AGAIN:
+                    return Result(again=tool, say=say)
                 self.check(action, tool, material, there)
                 return Result(action=action, tool='' if action in ('hold', 'release') else tool, say=say)
             return Result(ask='필요한 공구와 할 일을 말해 주세요.')
@@ -126,6 +146,11 @@ class Agent:
                     self.pending = time.monotonic() + WAIT, 'deliver', tool, None, {}, say
                     return Result(ask=f'{LABELS.get(tool, tool)} 가져다 드릴까요?', say=say)
                 return Result(ask=args['question'], say=f"{trace} — {args['question']}")
+            if name in ('hang_at', 'tidy_desk', 'check_rack'):
+                sentence, ask = self.sentence(name, args)
+                say = f'{trace} — {sentence}'
+                self.pending = time.monotonic() + WAIT, AGAIN, sentence, None, {}, say
+                return Result(ask=ask, say=say)
             if name == 'propose':
                 action, tool, reason = args['action'], args['tool'], args['reason']
                 if action == 'deliver' and REFUSED.search(whole) and tool == self.only(text):      # "망치는 됐고 다른 거 줘"에 망치

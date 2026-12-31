@@ -646,3 +646,10 @@ def test_받을_노드가_없으면_찾아본다고만_하지_않음(desk):
     desk.shelf.places.take_plan = Mock(side_effect=NoRecord("위치를 모릅니다."))
     desk.mode, desk.link.listeners = "real", lambda: 0
     assert "꺼져 있으면 로봇은 움직이지 않아요" in hear(desk, "망치 줘")[1][1]
+
+
+@pytest.mark.parametrize("text", ["책상 정리해 줘", "공구 전부 정리해줘", "책상 공구 전부 정리해 줘"])
+def test_책상_정리는_로봇에_맡긴다(desk, text):
+    kind, words = hear(desk, text)[1][:2]
+    assert kind == "command" and "하나씩 정리할게요" in words and desk.sent == [("return", "")]
+    assert hear(desk, "응") == (False, None) and len(desk.sent) == 1
