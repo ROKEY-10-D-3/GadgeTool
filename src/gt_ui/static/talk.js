@@ -36,7 +36,7 @@ const send = connect("/ws/user", {
     }
     show(now.camera);
     mark(now.seen, now.mode === "fake");
-    if (ready) names(now.tools);
+    if (ready) names(now.tools, now.able);
     rack.show(now.shelf, now.local, now.mode);
     if (!loaded && now.turns.length) $("turns").replaceChildren();
     for (const turn of now.turns) if (turn.id > seen) {
@@ -112,17 +112,21 @@ $("write").onsubmit = (event) => {
   $("write").classList.remove("ready");
 };
 for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
+for (const button of document.querySelectorAll("[data-fill]")) button.onclick = () => {      // 로봇이 움직이는 말은 보내기를 눌러야 나간다
+  $("text").value = button.dataset.fill; $("write").classList.add("ready"); $("text").focus();
+};
 $("speak").onclick = () => send({ type: "talk" });
 $("mute").onclick = () => send({ type: "mute", on: !voice.muted });
 $("stop").onpointerdown = () => send({ type: "stop" });
 $("stop").onclick = (event) => { if (event.detail === 0) send({ type: "stop" }); };      // 키보드로 누를 때
 
-let tools = {};
-function names(all) {                       // 새로 등록하거나 지운 공구가 다시 열지 않아도 보이게 한다
-  if (JSON.stringify(all) === JSON.stringify(tools)) return;
-  tools = all;
+let tools = {}, able = [];
+function names(all, can) {                       // 새로 등록하거나 지운 공구가 다시 열지 않아도 보이게 한다
+  if (JSON.stringify([all, can]) === JSON.stringify([tools, able])) return;
+  tools = all; able = can;
   rack.names(tools);
-  $("tools").replaceChildren(...Object.entries(tools).map(([name, label]) => {
+  // 로봇이 못 가져오는 공구는 걸이판의 목록에서만 보인다
+  $("tools").replaceChildren(...Object.entries(tools).filter(([name]) => able.includes(name)).map(([name, label]) => {
     const button = document.createElement("button"), word = document.createElement("span");
     button.dataset.name = name;
     button.innerHTML = drawing(name);
@@ -135,7 +139,8 @@ function names(all) {                       // 새로 등록하거나 지운 공
     return button;
   }));
 }
-names((await (await fetch("/setup")).json()).tools);
+const setup = await (await fetch("/setup")).json();
+names(setup.tools, setup.able);
 ready = true;
 const [place, wanted] = location.hash.split("=");
 const first = { "#board": "see-board", "#space": "see-space" }[place];      // 개발 화면에서 바로 열 때

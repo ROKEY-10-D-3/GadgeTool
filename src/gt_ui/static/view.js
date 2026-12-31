@@ -34,7 +34,8 @@ void main() {
 const NEAR = 0.02, FAR = 20, FOCUS = 1.6;
 const START = { yaw: 0.95, pitch: 0.62, far: 1.3, at: [0.38, -0.1, 0.2] };
 const VIEWS = { home: {}, top: { yaw: -Math.PI, pitch: 1.55 }, side: { yaw: Math.PI / 2, pitch: 0.12 },
-  rack: { yaw: 1.15, pitch: 0.3, far: 0.32, at: [0.48, -0.43, 0.45] } };
+  rack: { yaw: 1.15, pitch: 0.3, far: 0.32, at: [0.48, -0.43, 0.45] },
+  cup: { yaw: 1.9, pitch: 0.7, far: 0.45 } };           // 보는 곳은 서버가 준 꽂이 자리
 
 const sub = (a, b) => a.map((x, i) => x - b[i]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -111,7 +112,7 @@ function scene(canvas) {
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   let mode = "clean";
   let bones = null, bubbles = false;
-  let tags = [];
+  let tags = [], cup = null;
 
   function ask() { if (!waiting) { waiting = true; requestAnimationFrame(draw); } }
   function draw() {
@@ -134,7 +135,7 @@ function scene(canvas) {
       g.uniformMatrix4fv(g.getUniformLocation(prog, "m"), false, m);
       g.uniform1f(g.getUniformLocation(prog, "s"), size);
     };
-    const put = (what, kind) => { if (what.count) { g.bindVertexArray(what.array); g.drawArrays(kind, 0, what.count); } };
+    const put = (what, kind, less = 0) => { if (what.count > less) { g.bindVertexArray(what.array); g.drawArrays(kind, 0, what.count - less); } };
     use(points, diameter(w, h));
     const dots = g.getUniformLocation(points, "dots");
     g.uniform1i(dots, 0);
@@ -156,7 +157,8 @@ function scene(canvas) {
     }
     if (mode !== "scan" && mode !== "parts") put(clean, g.TRIANGLES);
     g.disable(g.BLEND);
-    if (mode !== "parts") put(hooks, g.TRIANGLES);
+    // 꽂이 상자는 후크 뒤에 붙어 온다. 스캔에 진짜 꽂이가 찍혀 있으면 상자가 가리지 않게 뺀다
+    if (mode !== "parts") put(hooks, g.TRIANGLES, mode === "scan" && cup?.seen ? cup.corners : 0);
     use(round, h * f);
     g.uniform2f(g.getUniformLocation(round, "z"), -k, q);
     const real = bones && shell.count;
@@ -272,7 +274,8 @@ function scene(canvas) {
     filter(groups) { shown = visible(groups); $("detail").textContent = HINT; ask(); },
     show(name) { mode = name; ask(); },
     balls(want) { bubbles = want; ask(); },
-    turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name] })); ask(); },
+    cup(found) { cup = found; },
+    turn(name) { Object.assign(look, structuredClone({ ...START, ...VIEWS[name], ...(name === "cup" && cup?.at ? { at: cup.at } : {}) })); ask(); },
   };
 }
 
@@ -309,7 +312,7 @@ export function three() {
     if (maps.some((b) => b.dataset.map === saved)) mode = saved;
   } catch { /* 이번만 */ }
   function show() {
-    button.disabled = !now?.classified;
+    button.hidden = button.disabled = !now?.classified;
     if (now && mode === "parts" && (button.disabled || split?.error)) mode = "clean";
     const divided = mode === "parts";
     if (divided && now && !split && !requested) { socket.send("parts"); requested = true; }
@@ -318,7 +321,7 @@ export function three() {
     made?.show(mode);
     if (!now) return;
     const source = split?.at ? `스캔 ${split.at} · 작업장 밖 점은 뺐습니다 · 지금 모습과 다를 수 있습니다` : "구분한 점을 읽는 중";
-    const help = button.disabled || split?.error ? (split?.error || "구분한 스캔이 없음") +
+    const help = split?.error ? split.error +
       ` · python3 -m gt_control.scene_parts "${now.folder}/scene_날짜_시각"` : "";
     $("source").textContent = [divided ? source : now.map[mode], now.robot ? "" : "로봇 자세를 모름",
       divided ? "" : now.hooks, divided ? "" : now.practice, help].filter(Boolean).join(", ");
@@ -334,9 +337,9 @@ export function three() {
   };
   const bubbles = $("see-balls");
   let round = false;
-  try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
-  const swell = () => { bubbles.setAttribute("aria-pressed", round); made?.balls(round); };
-  bubbles.onclick = () => { round = !round; try { localStorage.setItem(KEPT, round ? "1" : "0"); } catch { /* 이번만 */ } swell(); };
+  if (bubbles) try { round = localStorage.getItem(KEPT) === "1"; } catch { /* 저장을 막은 브라우저 */ }
+  const swell = () => { bubbles?.setAttribute("aria-pressed", round); made?.balls(round); };
+  if (bubbles) bubbles.onclick = () => { round = !round; try { localStorage.setItem(KEPT, round ? "1" : "0"); } catch { /* 이번만 */ } swell(); };
   async function dress() {                            // 못 받으면 공으로 그린다
     try { const got = await fetch("/robot"); if (got.ok) made.shell.fill(new Uint8Array(await got.arrayBuffer())); } catch { /* 공 */ }
   }
@@ -366,6 +369,8 @@ export function three() {
         clearTimeout(timer);
         if (now.live) timer = setTimeout(mine.onclose, 4000);
         if (now.floor !== level) { level = now.floor; made.floor(level); }
+        made.cup(now.cup);
+        for (const b of document.querySelectorAll("[data-look=cup]")) b.hidden = !now.cup?.at;
         made.label(now.labels);
         show();
       } else made.parts[new DataView(data).getUint32(0, true)].fill(new Uint8Array(data, 4));

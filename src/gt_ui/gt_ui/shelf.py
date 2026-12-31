@@ -6,7 +6,7 @@ import threading
 import time
 
 from gt_task import hook_update, rack_words, stores
-from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, hook_id, named, revision, understand
+from gt_task.places import NAMES, SCENE, STAND, Board, NoRecord, PlaceError, hook_id, named, revision, understand
 from gt_task.rack_words import told
 from gt_voice import tool_repo, tools
 from gt_voice.command import WAKE, parse
@@ -36,6 +36,16 @@ def blocking(tool, hung):
         return board_take.blocking(settings.load(), tool, hung[tool], SCENE, [(t, ids) for t, ids in hung.items() if t != tool])
     except Stop as why:
         raise PlaceError(str(why)) from why
+
+
+def cells(board):
+    """꽂이의 칸마다 정해진 공구 [{"no", "tool"}]. 꽂이가 없는 작업장이거나 파일을 읽지 못하면 빈 목록"""
+    try:
+        from gt_task import stand                            # 로봇 동작까지 불러와 무겁다
+        have = stand.slots(board.folder) or {}
+    except (ImportError, OSError, ValueError, KeyError, IndexError, TypeError):
+        return []
+    return [{"no": n, "tool": t} for t, n in sorted(stand.PLACE.items(), key=lambda p: p[1]) if n in have and t in NAMES]
 
 
 def mark(state):
@@ -149,7 +159,7 @@ class Shelf:
                 saved = self.places.saved()
                 if saved:
                     saved = {"at": saved["at"], "changes": rack_words.changes(saved, state)}
-                self.synced, self.now = True, {"ok": True, "note": "", **state, "saved": saved, "version": self.places.board.version, "mark": mark(state)}
+                self.synced, self.now = True, {"ok": True, "note": "", **state, "stand": cells(self.places.board), "saved": saved, "version": self.places.board.version, "mark": mark(state)}
                 self.pending_edit = None
                 hung = rack_words.hanging(state)
                 if hung != self.hanging:
@@ -219,6 +229,19 @@ class Shelf:
         self.change(self.places.lies if self.places else None, tool, "책상", "사람")
         self.desk.say("info", f"책상에 있다고 사람이 고침: {tool}")
 
+    def stands(self, tool):
+        if tool not in [c["tool"] for c in self.now.get("stand", [])]:
+            raise PlaceError("꽂이에 정해진 칸이 없는 공구예요.")
+        self.change(self.places.lies, tool, STAND, "사람")
+        self.desk.say("info", f"꽂이에 있다고 사람이 고침: {tool}")
+
+    def able(self):
+        """로봇이 가져다줄 수 있는 공구들. 화면의 공구 버튼은 이것만 보인다."""
+        if self.places is None:
+            return list(NAMES)
+        board = self.places.board
+        return [t for t in NAMES if board.sizes.get(t, {"way": "fork"})["way"] != "fork" or stores.upright(board, t)]
+
     def gone(self, tool):
         self.change(self.places.lost if self.places else None, tool, [])
         self.desk.say("info", f"위치 기록을 사람이 지움: {tool}")
@@ -265,7 +288,7 @@ class Shelf:
         aliases = names()
         got = rack_words.understand(text, aliases, {h["no"] for h in state.get("hooks", [])})
         if got:
-            if got[0] in ("hung", "lies", "gone", "empty", "front"):
+            if got[0] in ("hung", "lies", "stands", "gone", "empty", "front"):
                 self.record(how, text, stops, *got)
             else:
                 self.whole(how, text, stops, *got)
@@ -299,7 +322,7 @@ class Shelf:
         try:
             if not self.now["ok"]:
                 raise PlaceError(self.now["note"])
-            state = self.places.state() if confirmed else self.now
+            state = {**self.places.state(), "stand": self.now.get("stand", [])} if confirmed else self.now
             note, same, args = rack_words.fact(state, kind, what)
             if self.stopped(how, text, stops):
                 return
@@ -317,7 +340,7 @@ class Shelf:
             elif kind == "empty":
                 self.empty(args[0])
             else:
-                {"hung": self.hung, "lies": self.lies, "gone": self.gone}[kind](*args)
+                {"hung": self.hung, "lies": self.lies, "stands": self.stands, "gone": self.gone}[kind](*args)
             self.desk.turn(how, text, "command", f"{note} 기록했어요.")
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why))
@@ -415,7 +438,7 @@ class Shelf:
             desk = getattr(self.desk, "desk", self.desk)
             ready = getattr(desk.link, "ready", None)
             later = "연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
-                "그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if ready and ready("return") is False else "tool_task가 켜져 있으면 확인 후 로봇이 움직입니다."
+                "그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if ready and ready("return") is False else "로봇이 움직이니 떨어져 주세요."
             self.desk.turn(how, text, "command", f"{stores.words(tool, nos, stores.said(text), stores.how(board, tool), new)} {later}", "return", tool)
             self.desk.say("info", f"{how}: {text} -> return {tool} {nos}")
         except PlaceError as why:
@@ -548,6 +571,8 @@ class Shelf:
                 turn(how, text, "command", rack_words.look(state, what), "look", "", [h["id"] for h in state["hooks"] if h["no"] in what])
             elif kind == "list":
                 turn(how, text, "command", rack_words.everything(state), "look", "", [])
+            elif kind == "stand":
+                turn(how, text, "command", rack_words.standing(state), "look", "", [])
             elif kind == "where":
                 turn(how, text, "command", rack_words.where(state, what), "look", what, rack_words.hanging(state).get(what, []))
             else:

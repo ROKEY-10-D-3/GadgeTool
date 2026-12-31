@@ -7,7 +7,7 @@
   ... --no-mic             마이크를 쓰지 않고 글과 버튼만 받는다
   ... --lan                다른 기기에서도 사용자 화면을 연다
 
-개발 화면은 http://localhost:8100, 음성·3D 화면은 /talk, 관리자 화면은 http://localhost:8100/admin 이다.
+개발 화면은 http://localhost:8100, 걸이판 기록을 고치는 화면은 /talk, 관리자 화면은 http://localhost:8100/admin 이다.
 관리자 화면은 --lan을 줘도 서버를 켠 노트북에서만 열린다(docs/ui.md).
 """
 import argparse
@@ -43,7 +43,7 @@ from gt_ui.voice import TOOLS, Voice, understood
 from gt_voice.say import Speaker, reply
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
-EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "gone", "empty", "number")
+EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "stands", "gone", "empty", "number")
 LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
 EXPECTED = (Refused, Stop, grip.GripError, PlaceError)              # 이유를 화면에 그대로 보여 줄 실패
@@ -249,11 +249,11 @@ class Desk:
             name = STATE_NAMES.get(now["state"], "알 수 없음") if now else "로봇 연결 안 됨"
         return {"mode": self.mode, "connected": ok, "state": now["state"] if now else None, "state_name": name,
                 "task": task, "task_kind": kind, "listeners": self.link.listeners(), "camera": self.link.camera_ok(),
-                "seen": self.link.seen_tools()}
+                "webcam": self.link.webcam.state(), "seen": self.link.seen_tools()}
 
     def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
-                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "tools": dict(TOOLS), "health": self.health(),
+                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "tools": dict(TOOLS), "able": self.shelf.able(), "health": self.health(),
                 "task_for": self.link.step_age(), "failed": self.failed}
 
     def health(self):
@@ -384,6 +384,7 @@ class Desk:
         if self.pendant.owner is not None:
             self.pendant.halt("서버를 끄면서 멈췄습니다.")
         self.closing.set()
+        self.link.close()
 
 
 def same_site(headers):
@@ -436,6 +437,8 @@ def edit(shelf, message):
         raise ValueError
     if kind == "lies":
         return shelf.lies(tool)
+    if kind == "stands":
+        return shelf.stands(tool)
     if kind == "gone":
         return shelf.gone(tool)
     hooks = message["hooks"]
@@ -475,20 +478,27 @@ def make_app(desk):
             return HTMLResponse(NO_ADMIN, 404)
         return FileResponse(pages / "admin.html")
 
-    @app.get("/camera")
-    async def camera(request: Request):
+    def video(request, feed):
         async def frames():
-            desk.link.viewers += 1
+            feed.viewers += 1
             last = 0
             try:
                 while not await request.is_disconnected() and not desk.closing.is_set():
-                    if desk.link.count != last:
-                        last, data = desk.link.count, desk.link.jpeg
+                    if feed.count != last:
+                        last, data = feed.count, feed.jpeg
                         yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + data + b"\r\n"
                     await asyncio.sleep(0.03)
             finally:
-                desk.link.viewers -= 1
+                feed.viewers -= 1
         return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    @app.get("/camera")
+    async def camera(request: Request):
+        return video(request, desk.link)
+
+    @app.get("/webcam")
+    async def webcam(request: Request):
+        return video(request, desk.link.webcam)
 
     async def talk(socket, state, handle, every):
         """상태를 주기적으로 보내고 명령을 하나씩 처리한다. 거절한 이유도 화면에 돌려준다."""
@@ -690,7 +700,7 @@ def make_app(desk):
 
     @app.get("/setup")
     async def setup():
-        return {"code": version, "tools": dict(TOOLS), "steps": STEPS, "far": FAR, "turn": TURN,
+        return {"code": version, "tools": dict(TOOLS), "able": desk.shelf.able(), "steps": STEPS, "far": FAR, "turn": TURN,
                 "width": grip.MAX_WIDTH, "force": [grip.MIN_FORCE, grip.MAX_FORCE, grip.FORCE]}
 
     graph.mount(app, desk, same_site)

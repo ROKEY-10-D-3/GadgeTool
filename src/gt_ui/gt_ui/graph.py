@@ -48,7 +48,10 @@ def read(graph):
         props = {"text": key} if kind == "Alias" else {"name": key}
         knowledge[f"{kind}/{key}"] = dict(kind=kind, title=title, props=props)
     now, structure = {}, {}
+    known = lambda kind, key: kind != "Tool" or key in NAMES      # 뺀 공구의 노드가 DB에 남아 있을 수 있다
     for kind, key, props in nodes:
+        if not known(kind, key):
+            continue
         title = NAMES.get(key, key) if kind == "Tool" else key
         if kind == "Hook":
             title = f"{props['no']}번 후크"
@@ -60,7 +63,7 @@ def read(graph):
     return {
         "now": {"nodes": now, "links": [
             dict(src=f"Tool/{tool}", rel=rel, dst=f"{kind}/{key}", props=present(props))
-            for tool, rel, kind, key, props in links]},
+            for tool, rel, kind, key, props in links if known("Tool", tool) and known(kind, key)]},
         "knowledge": {"nodes": knowledge, "links": [
             dict(src=f"{a}/{src}", rel=rel, dst=f"{b}/{dst}", props=present(props))
             for a, src, rel, b, dst, props in edges]},
@@ -92,7 +95,7 @@ def mount(app, desk, allowed):
         if places is None:
             return {"error": "지금은 DB를 쓰지 않습니다."}
         try:
-            return read(places.graph)
+            return {**read(places.graph), "stand": (getattr(desk.shelf, "now", None) or {}).get("stand", [])}
         except PlaceError as error:
             # DB가 보낸 오류 원문에는 접속 정보가 들어갈 수 있다.
             if getattr(error.__cause__, "code", None) == 401:

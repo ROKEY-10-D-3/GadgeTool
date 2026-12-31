@@ -18,10 +18,11 @@ box.innerHTML = `
     <li><button data-put="망치 어디 있어?">망치 어디 있어?</button><span>기록에서 찾아 말해요</span></li>
     <li><button data-put="걸이판에 뭐 걸려 있어?">걸이판에 뭐 걸려 있어?</button><span>기록에 있는 공구를 모두 말해요</span></li>
     <li><button data-put="망치 5, 6번에 걸려 있어">망치 5, 6번에 걸려 있어</button><span>손으로 옮긴 것을 기록해요</span></li>
+    <li><button data-put="드라이버 꽂이에 있어">드라이버 꽂이에 있어</button><span>손으로 꽂은 것을 기록해요</span></li>
     <li><button data-put="앞으로 망치는 3번에 걸어">앞으로 망치는 3번에 걸어</button><span>공구의 자리를 정해요</span></li>
     <li><button data-put="이대로 저장해">이대로 저장해</button><span>지금 배치를 저장해요. 후크를 옮겼으면 걸이대 확인 뒤에 말하세요</span></li>
   </ul>
-  <p>걸고 건네는 공구: 망치, 렌치, 검은 몽키, 파란 몽키<br>"아니, 5번에 걸어"는 공구를 집기 전까지만 돼요.<br>비슷하게 말해도 돼요. 뜻을 풀어 먼저 물어보면 "응"이라고 답하세요.</p>`;
+  <p>걸고 건네는 공구: 망치, 렌치, 검은 몽키, 파란 몽키<br>꽂고 건네는 공구: 드라이버, 쇠줄<br>"아니, 5번에 걸어"는 공구를 집기 전까지만 돼요.<br>비슷하게 말해도 돼요. 뜻을 풀어 먼저 물어보면 "응"이라고 답하세요.</p>`;
 const opener = document.getElementById("see-examples"), health = document.getElementById("health");
 if (health) {                                   // 첫 화면: 연결 상태와 자리를 바꿔 가며 보인다
   box.setAttribute("role", "group"); box.hidden = true;

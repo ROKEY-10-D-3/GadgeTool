@@ -4,6 +4,7 @@
   ros2 run gt_bringup camera_share --ros-args -p fps:=10.0 -p mbps:=15.0
 
 보는 사람이 없으면 압축도 전송도 하지 않는다. mbps는 보는 사람 모두에게 보내는 양을 합한 상한이다.
+고정 웹캠도 webcam_view/compressed로 보낸다(10fps, 10Mbps 이하).
 상한에 가까워지면 프레임을 유지하고 화질을 먼저 낮춘다. 화질을 끝까지 낮춰도 넘칠 때만 프레임을 거른다.
 """
 import sys
@@ -12,6 +13,7 @@ import time
 from gt_bringup.lan_bridge import connect
 
 BEST, WORST = 80, 25       # JPEG 화질
+WEBCAM_MBPS = 10.0         # 고정 웹캠이 따로 쓰는 상한
 
 
 class Budget:
@@ -128,8 +130,32 @@ def share(robot, team):
     robot.create_timer(5.0, report)
 
 
+def share_webcam(robot, team):
+    """고정 웹캠. 화면에서 볼 때만 웹캠을 열어 다른 프로그램이 쓸 수 있게 한다."""
+    from gt_control.webcam_stream import FPS, WebcamStream
+    from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import CompressedImage
+
+    newest = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+    publisher = team.create_publisher(CompressedImage, "webcam_view/compressed", newest)
+    budget = Budget(FPS, WEBCAM_MBPS)
+
+    def send(data):
+        viewers, now = publisher.get_subscription_count(), time.monotonic()
+        if viewers and budget.allow(len(data), viewers, now):
+            message = CompressedImage(format="jpeg", data=data)
+            message.header.stamp = robot.get_clock().now().to_msg()
+            publisher.publish(message)
+    return WebcamStream(publisher.get_subscription_count, send, quality=lambda: budget.quality).start()
+
+
+def share_all(robot, team):
+    share(robot, team)
+    share_webcam(robot, team)
+
+
 def main():
-    connect("camera_share", share)
+    connect("camera_share", share_all)
 
 
 if __name__ == "__main__":

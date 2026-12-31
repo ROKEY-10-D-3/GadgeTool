@@ -2,7 +2,7 @@
 import re
 import time
 
-from gt_task.places import _NUMBERS, _PLEASE, BENCH, EMPTY, FULL, KOREAN, NAMES, UNKNOWN, RACK, PlaceError, named, split
+from gt_task.places import _NUMBERS, _PLEASE, BENCH, EMPTY, FULL, KOREAN, NAMES, STAND, UNKNOWN, RACK, PlaceError, named, split
 from gt_voice.command import distinct_names
 
 OLD = 600.0                   # 확인한 지 이만큼(초) 지났으면 지금은 다를 수 있다고 덧붙인다
@@ -30,6 +30,9 @@ _TOOLS = re.compile(f"(?:지금|여기|(?:{RACK}|{BENCH})에)*"
                     "|(?:빈|비어있는)(?:후크|자리|고리|데|곳)(?:는|가|이)?(?:어디야|어디있어|있어|있나|몇번이야|알려줘)?요?|걸려있는(?:거|것|공구)(?:들)?(?:다|전부|모두)?(?:말해|알려|읽어|보여)(?:줘|봐|줄래)?)")
 _MISSING = re.compile("(?:뭐가?|혹시|지금)*(?:빠진|없어진|안걸린|안돌아온)(?:거|것|공구)(?:는|가)?(?:없어|없지|있어|있나|뭐야|있는지봐줘|알려줘)?요?|뭐가?(?:바뀌었|달라졌|없어졌|빠졌)(?:어|지)요?")
 
+_CUP = "(?:연필)?꽂이에(?:는)?"
+_IN_CUP = re.compile(f"(?:지금)?{_CUP}(?:지금)?(?:뭐가?|무엇이|(?:무슨|어떤)공구가?)(?:꽂혀|꼽혀)?있(?:어|나|니)요?")
+
 
 def report(whole, aliases, known):
     """알려 준 사실만 읽는다. 실제로 기록할지는 화면에서 다시 묻는다."""
@@ -56,6 +59,8 @@ def report(whole, aliases, known):
         rest = re.sub("^[은는이가을를]", "", rest)
     if re.fullmatch("책상(?:위)?에있어요?", rest):
         return "lies", tool
+    if re.fullmatch(f"{_CUP}(?:꽂혀|꼽혀)?있어요?", rest):
+        return "stands", tool
     if re.fullmatch("치웠어요?", rest):
         return "gone", tool
     back = re.fullmatch(f"({name})앞에있어요?", rest)
@@ -115,6 +120,8 @@ def understand(text, aliases, known):
         return "look", nos
     if checking(text):
         return "check", []
+    if _IN_CUP.fullmatch(whole):
+        return "stand", []
     rack, saved = re.search(_RACK, whole), re.search("저장|아까|그때", whole)
     if _KEEP.fullmatch(whole) and (rack or re.search("상태|이대로|배치|기준", whole)):
         return "save", []
@@ -170,6 +177,10 @@ def fact(state, kind, what):
         same = any(b["front"] == front and b["back"] == back for b in state.get("blocks", []))
         return f"{named(front, '이가')} {NAMES.get(back, back)} 앞에 있다고", same, (front, back)
     places = [r["place"] for r in state["lying"] if r["tool"] == what]
+    if kind == "stands":
+        if what not in [c["tool"] for c in state.get("stand", [])]:
+            raise PlaceError(f"{named(what, '은는')} 꽂이에 정해진 칸이 없어요.")
+        return f"{named(what, '이가')} 꽂이에 꽂혀 있다고", STAND in places, (what,)
     if kind == "lies":
         return f"{named(what, '이가')} 책상에 있다고", any(p in ("책상", "table") for p in places), (what,)
     return f"{NAMES.get(what, what)} 위치를 모른다고", what not in hung and not places and not any(
@@ -240,6 +251,14 @@ def everything(state):
     return " ".join(text) + (checked(min(times)) if times else "")
 
 
+def standing(state):
+    """꽂이에 꽂혀 있다고 적힌 공구들을 알리는 말"""
+    rows = [r for r in state["lying"] if r["place"] == STAND]
+    if not rows:
+        return "꽂이에 꽂혀 있다고 기록된 공구가 없어요."
+    return f"꽂이에 {', '.join(NAMES.get(r['tool'], r['tool']) for r in rows)} 있어요." + checked(min(r["seen_at"] or 0 for r in rows))
+
+
 def misplaced(state):
     """정한 자리와 다른 곳에 걸린 공구들을 알리는 말. 자리는 바꾸지 않는다."""
     no = {h["id"]: h["no"] for h in state["hooks"]}
@@ -256,7 +275,7 @@ def where(state, tool):
         return f"{name} {told(no[i]['no'] for i in ids)}에 걸려 있어요." + checked(seen(no[ids[0]]))
     lies = next((r for r in state["lying"] if r["tool"] == tool), None)
     if lies:
-        return f"{name} {lies['place']}에 있어요." + checked(lies["seen_at"])
+        return f"{name} {lies['place']}에 {'꽂혀 ' if lies['place'] == STAND else ''}있어요." + checked(lies["seen_at"])
     home = [no[i]["no"] for i in state["homes"].get(tool, []) if i in no]
     return f"{name} 어디 있는지 몰라요." + (f" 정한 자리는 {told(home)}이에요." if home else "")
 
@@ -334,7 +353,7 @@ def tidy(state, board, target):
                 why = "아직 로봇이 걸 줄 몰라요"
         out.append({"tool": tool, "to": ids, "why": why})
     taken = {i for ids in [*state["homes"].values(), *target.values()] for i in ids}
-    for t in [*now, *(r["tool"] for r in state["lying"])]:
+    for t in [*now, *(r["tool"] for r in state["lying"] if r["place"] != STAND)]:
         if t in target:
             continue
         ids = []
