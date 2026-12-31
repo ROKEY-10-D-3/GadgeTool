@@ -75,11 +75,11 @@ MERGE (a)-[:REFERS_TO]->(m);
 
 // 작업. 공구 분류(group)로 적는다. 그 분류의 종류가 여럿이면 사용자에게 되묻는다.
 // present: 작업 영역에 이 공구가 있을 때만, absent: 없을 때만 쓴다. 비우면 늘 쓴다.
-// 자가 있으면 자를 대고 칼로 긋는다. 두꺼운 것은 늘 칼이다.
+// 자르기는 늘 칼이다(가위는 YOLO에 없어 뺐다). 자가 있으면 자를 대고 긋는다.
 UNWIND [
   {action: '박기',   material: '못',     group: 'hammer'},
-  {action: '자르기', material: '종이',   group: 'cutter',   present: 'ruler'},
-  {action: '자르기', material: '필름',   group: 'cutter',   present: 'ruler'},
+  {action: '자르기', material: '종이',   group: 'cutter'},
+  {action: '자르기', material: '필름',   group: 'cutter'},
   {action: '자르기', material: '폼보드', group: 'cutter'},
   {action: '자르기', material: '골판지', group: 'cutter'},
   {action: '자르기', material: '나무',   group: 'saw'},
