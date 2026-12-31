@@ -1,15 +1,14 @@
 {
- "hammer": {"kind": "망치", "how": "hook", "spots": [["r2c8-9", "r2c10-11"]]},
- "wrench": {"kind": "렌치", "how": "hook", "spots": [["r11c5-6"], ["r11c13-14"], ["r2c13-14"], ["r2c15-16"]]},
- "monkey_wrench": {"kind": "몽키", "how": "hook", "spots": [["r11c13-14"], ["r2c15-16"]]},
- "monkey_wrench_blue": {"kind": "몽키", "how": "hook", "spots": [["r2c15-16"], ["r11c13-14"]]},
- "long_nose": {"kind": "플라이어", "how": "hook"},
- "pliers": {"kind": "플라이어", "how": "hook"},
- "saw": {"kind": "톱", "how": "hook"},
- "scissors": {"kind": "가위", "how": "hook"},
- "screwdriver": {"kind": "드라이버", "how": "holder"},
- "cutter": {"kind": "커터칼", "how": "holder"},
- "file": {"kind": "쇠줄", "how": "holder"},
- "ruler": {"kind": "자", "how": "desk"},
- "square": {"kind": "자", "how": "desk"}
+ "hammer": {"how": "hook", "spots": [["r2c8-9", "r2c10-11"]]},
+ "wrench": {"how": "hook", "spots": [["r11c5-6"], ["r11c13-14"], ["r2c13-14"], ["r2c15-16"]]},
+ "monkey_wrench": {"how": "hook", "spots": [["r11c13-14"], ["r2c15-16"]]},
+ "monkey_wrench_blue": {"how": "hook", "spots": [["r2c15-16"], ["r11c13-14"]]},
+ "long_nose": {"how": "hook"},
+ "pliers": {"how": "hook"},
+ "saw": {"how": "hook"},
+ "screwdriver": {"how": "holder"},
+ "cutter": {"how": "holder"},
+ "file": {"how": "holder"},
+ "ruler": {"how": "desk"},
+ "square": {"how": "desk"}
 }

@@ -23,7 +23,7 @@ def understood(action, tool):
     return {"deliver": f"{name} 가져다 달라는 말로 이해했어요.", "deliver_left": f"{name} 왼쪽에 가져다 달라는 말로 이해했어요.",
             "deliver_right": f"{name} 오른쪽에 가져다 달라는 말로 이해했어요.", "hold": "자를 눌러 고정해 달라는 말로 이해했어요.",
             "release": "누르던 자를 놓아 달라는 말로 이해했어요.", "cancel": "하던 일을 취소하라는 말로 이해했어요.",
-            "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
+            "check": "걸이판을 직접 보고 오라는 말로 이해했어요.", "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
 
 
 class WakeGate:

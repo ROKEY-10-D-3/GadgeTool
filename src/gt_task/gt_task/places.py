@@ -45,6 +45,10 @@ _NUM = "(?:[0-9]+|[일이삼사오육칠팔구])"
 _NUMBERS = re.compile(f"{_NUM}(?:번(?:후크)?(?:하고|이랑|랑|과|와)?|하고|이랑|랑|과|와|{_NUM})*(?<=번)|{_NUM}(?:번|하고|이랑|랑|과|와|{_NUM})*번")
 _PLEASE = "(?:놔|놓아|놔둬|둬|두어|줘|줄래|주세요|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요|해|해줘|해줘요|해주세요|해놔|해둬|해두세요)?"
 _PUT = "(?:놔|놓아|놔둬|둬|두어|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요)"
+# 걸이판을 부르는 말. "작업대 위에 놔줘"의 작업대는 책상이라, 걸거나 확인하라는 말에서만 걸이판으로 본다
+RACK = "공구걸이대|공구걸이판|공구걸이|걸이대|걸이판|거치대|거치판|타공판|타공보드|페그보드|공구대|공구판|공구보드|작업판|걸이"
+BENCH = "작업대"
+_ON_RACK = re.compile(f"(?:{RACK}|{BENCH}(?=(?:에다가|에다|에)?(?:좀)?(?:[걸꽂꼽끼]|$)))(?:에다가|에다|에|의)?(?!있)")
 _VERB = "걸어|걸쳐|꽂아|꼽아|끼워"      # 말한 방식이 달라도 뜻은 제자리에 두라는 것 하나다(stores.py)
 _HANG = re.compile("(?:을|를|은|는|이|가|도|좀|이제|다시|사이|후크|자리|제자리|원래|로|에|에다|에다가)*"
                    f"(?:(?:{_VERB}|보관|정리){_PLEASE}|(?:갖다|가져다){_PUT}|(?:제자리|원래자리)(?:에|에다|에다가|로)(?:좀)?(?:{_PUT}|놓아주세요|넣어{_PLEASE}))")     # "갖다줘"는 달라는 말이다
@@ -72,11 +76,13 @@ def understand(text, aliases, known, last=""):
     tools = set().union(*(plain[f] for f in found))
     number = _NUMBERS.search(rest)
     if number:
-        rest = rest[:number.start()] + rest[number.end():]
+        rest = _ON_RACK.sub("", rest[:number.start()], count=1) + rest[number.end():]
         tools = tools or ({last} if last else set())
         if not _HOME.fullmatch(rest) or not tools:
             return None
         keep = re.search("앞으로|자리[은는를]|정(?!리)", rest) or not re.search(f"{_VERB}|보관|정리|갖다|가져다|둬|놔", rest)
+    else:
+        rest = _ON_RACK.sub("", rest, count=1)
     if not number and not _HANG.fullmatch(rest) or number and keep and re.search(r"[?？]\W*$", text) or re.search(rf"(?:놔|놓아|넣어|정리|{_VERB})\s*[?？]\W*$", text):      # 걸까 묻는 말
         return None
     if len(tools) > 1:

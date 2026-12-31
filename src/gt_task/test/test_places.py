@@ -21,6 +21,8 @@ STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
     ("렌치는 1번 후크", ("home", "wrench", [1])), ("몽키렌치 2번에 둬", ("return", "monkey_wrench", [2])),
     ("망치 3번 자리에 걸어줘", ("return", "hammer", [3])), ("아니, 망치 2번에 걸어", ("return", "hammer", [2])), ("망치 3번에 꽂아줘", ("return", "hammer", [3])),
     ("앞으로 망치는 3번에 걸어", ("home", "hammer", [3])), ("망치 자리는 3번에 걸어줘", ("home", "hammer", [3])), ("망치 자리 2번으로 정해줘", ("home", "hammer", [2])),
+    ("망치 걸이대에 걸어줘", ("return", "hammer", [])), ("망치 작업대에 걸어줘", ("return", "hammer", [])), ("망치 걸이대 3번에 걸어줘", ("return", "hammer", [3])),
+    ("작업판에 망치 걸어줘", ("return", "hammer", [])), ("망치 작업대에 갖다 놔", None), ("망치 걸이대에 걸지 마", None),
     ("망치 꽂아줘", ("return", "hammer", [])), ("드라이버 끼워줘", None),
     ("망치 걸어놔", ("return", "hammer", [])), ("망치 보관해", ("return", "hammer", [])), ("망치 보관해줘", ("return", "hammer", [])),
     ("망치 좀 걸어 줘.", ("return", "hammer", [])), ("커터칼 정리해줘", ("return", "cutter", [])), ("망치 갖다 놔", ("return", "hammer", [])),

@@ -23,7 +23,7 @@ from gt_control.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
 from gt_task.board_cycle import Board, detect
 from gt_task import rack_words, stores
 from gt_task.laps import Laps, Timed
-from gt_task.places import NAMES, named
+from gt_task.places import EMPTY, FULL, NAMES, UNKNOWN, PlaceError, named
 from gt_task.no_enter import NoEnter
 from gt_task.tool_task import VoiceReturn
 
@@ -480,11 +480,11 @@ class Tidying:
         with self.laps("연결"):
             return self.connect(kind(self.cfg))
 
-    def photo(self, area, board):
+    def photo(self, area, board, plan="걸이판과 책상을 찍고, 책상의 공구를 하나씩 빈 후크에 겁니다."):
         """(사진 폴더, 걸린 공구 {이름: 번호}, 치수 없는 것들, 모르는 후크)"""
         self.open_eyes()                                         # 팔이 움직이기 전에 모델이 켜지는지부터 본다
         with closing(self.opened(Look)) as look:
-            look.plan_text = "걸이판과 책상을 찍고, 책상의 공구를 하나씩 빈 후크에 겁니다. 로봇이 멈출 때까지 가까이 오지 마세요."
+            look.plan_text = f"{plan} 로봇이 멈출 때까지 가까이 오지 마세요."
             with self.task.using(look):
                 folder = look.run(area)
             if not folder:
@@ -537,6 +537,33 @@ class Tidying:
             log.info(self.laps.text())
             if self.folder:
                 self.laps.save(self.folder)
+
+    def check(self):
+        """걸이판만 찍고 홈포즈로 돌아와 본 것을 말한다. 지금 걸린 곳만 적고, 정한 자리는 바꾸지 않는다."""
+        board, state = Board(self.scene), self.places.state()
+        if {h["id"] for h in state["hooks"]} != set(board.order):
+            raise Stop("DB의 후크가 지금 파일과 달라요. python3 -m gt_task.places sync를 먼저 해 주세요.")
+        at = time.time()                                         # 찍는 동안 사람이 고친 기록을 덮지 않게 움직이기 전의 시각을 쓴다
+        try:
+            _, hung, things, unsure = self.photo("rack", board, "걸이판을 찍고 돌아옵니다. 공구는 건드리지 않습니다.")
+        finally:
+            self.close_eyes()
+        if self.task.cancel.is_set():                            # 사진에서 찾는 동안 온 멈춤
+            raise Stop("정지 요청으로 중단했습니다.")
+        seen, notes = saw(board, hung, things, unsure)
+        kept = False
+        if self.task.record_db:
+            try:
+                self.places.record({"at": at, **seen})
+                kept = True
+            except PlaceError as why:
+                log.warning(f"본 것을 DB에 적지 못했습니다: {why}")
+        now = {**state, "hooks": [{**h, "state": seen["hooks"][h["id"]], "checked_at": at,
+                                   "tools": [{"tool": t, "seen_at": at} for t, ids in seen["tools"].items() if h["id"] in ids]} for h in state["hooks"]]}
+        moved = rack_words.misplaced(now)
+        if moved and kept:
+            moved += " 이대로 쓰려면 화면에서 \"이대로 저장해\"라고 말해 주세요."
+        return " ".join(filter(None, ["걸이판을 보고 왔어요.", rack_words.everything(now), *notes, moved, "" if kept else "본 것을 기록하지는 않았어요."]))
 
     def asked(self, board, only, at):
         """말로 정해 준 후크들의 번호. 걸 수 없으면 움직이기 전에 멈춘다."""
@@ -624,6 +651,27 @@ class Tidying:
                     ids = [board.order[k - 1] for k in ks]
                     task.note(lambda: self.places.hung(name, ids, "give_task"), "걸린 것")
         return done, failed, unseen
+
+
+def saw(board, hung, things, unsure):
+    """사진에서 본 것을 places.record에 줄 (tools와 hooks, 덧붙일 말들)로 바꾼다. 확실하지 않은 후크는 확인 못 함으로 둔다."""
+    tools, notes = {n: list(ks) for n, ks in hung.items()}, []
+    full, doubt = {k for ks in tools.values() for k in ks}, set(unsure)
+    for name, ks, _ in things:
+        taken = {k for t in tools.values() for k in t}
+        if name in NAMES and name not in tools and ks and not set(ks) & taken and board.sizes.get(name, {"way": "fork"})["way"] == "fork":
+            tools[name] = list(ks)                               # 치수는 없어도 무엇이 어디 있는지는 안다
+        elif name in NAMES:                                      # 둘로 보이거나, 겹치거나, 걸린 모양이 이상하다
+            notes.append(f"{named(name, '은는')} 제대로 걸렸는지 확인하지 못했어요. 봐 주세요.")
+            doubt |= set(ks) | set(tools.get(name, ()))          # 같은 공구가 두 곳이면 어느 쪽이 맞는지 모른다
+        full |= set(ks)
+    tools = {n: ks for n, ks in tools.items() if not set(ks) & doubt}
+    number = dict(enumerate(board.order, 1))
+    hooks = {i: UNKNOWN if n in doubt else FULL if n in full else EMPTY for n, i in number.items()}
+    # 겹쳐 본 후크 하나 때문에 공구를 뺐으면, 그 공구의 다른 후크도 이름 없이 '있음'으로 두지 않는다
+    lost = {k for ks in hung.values() if set(ks) & doubt for k in ks}
+    hooks.update({number[k]: UNKNOWN for k in lost})
+    return {"tools": {n: [number[k] for k in sorted(ks)] for n, ks in tools.items()}, "hooks": hooks}, list(dict.fromkeys(notes))
 
 
 def report(done, failed, unseen):

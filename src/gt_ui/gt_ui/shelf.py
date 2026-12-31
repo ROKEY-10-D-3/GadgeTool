@@ -8,7 +8,7 @@ import time
 from gt_task import hook_update, rack_words, stores
 from gt_task.places import NAMES, SCENE, Board, PlaceError, named, revision, understand
 from gt_task.rack_words import told
-from gt_voice.command import parse
+from gt_voice.command import WAKE, parse
 
 WAIT = 20.0                   # 물은 뒤 이 시간(초) 안의 대답만 받는다. gt_voice.advice와 같다
 PLAIN = {"응", "네", "넵", "예", "어", "그래", "그래요", "맞아", "맞아요", "좋아", "좋아요", "오케이", "부탁해", "해줘"}
@@ -205,6 +205,7 @@ class Shelf:
         """걸이에 관한 말이면 처리하고 True. names는 {별명: 공구 집합}을 주는 함수"""
         if self.places is None:
             return False
+        text = WAKE.sub("", text).strip() or text                # "하이 가제툴, 정리해 줘"
         asked, stops = self.next_turn()
         state = self.now
         whole = re.sub(r"[\W_]", "", text)
@@ -417,7 +418,10 @@ class Shelf:
             turn(how, text, "ask", note)
             return
         try:
-            if kind == "save":
+            if kind == "check":
+                if not self.stopped(how, text, stops):
+                    self.desk.say_command(how, text, "check", "")
+            elif kind == "save":
                 self.change(self.places.save, "사람")
                 answer = note or (rack_words.everything(self.now) if self.now["ok"] else self.now["note"])
                 answer = "지금 상태를 저장했어요. " + answer

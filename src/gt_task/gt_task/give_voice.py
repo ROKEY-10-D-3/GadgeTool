@@ -1,4 +1,4 @@
-"""마이크로 들은 말을 give_task에 보낸다. 듣기와 뜻풀이는 gt_voice의 listen이 하고, listen이 모르는 '정리해', '망치 걸어줘'만 여기서 보탠다.
+"""마이크로 들은 말을 give_task에 보낸다. 듣기와 뜻풀이는 gt_voice의 listen이 하고, listen이 모르는 '정리해', '망치 걸어줘', '걸이대 확인해 봐'만 여기서 보탠다.
 
 로봇에 연결하지 않는다. OPENAI_API_KEY와 NEO4J_PASSWORD가 필요하다. listen이나 화면과 함께 켜지 않는다(마이크를 같이 듣는다).
 """
@@ -45,11 +45,11 @@ class GiveVoice(ListenNode):
             return True
         except Stop:
             return None
-        if said.action not in ("tidy", "return"):
+        if said.action not in ("tidy", "return", "check"):
             return None
         self.last = time.monotonic() + WAIT, said.tool
         self._publisher.publish(said)
-        self.get_logger().info(f"명령 발행: action={said.action}, tool={said.tool or '전부'}")
+        self.get_logger().info(f"명령 발행: action={said.action}, tool={said.tool or ('걸이판' if said.action == 'check' else '전부')}")
         return True
 
 

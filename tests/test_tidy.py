@@ -229,6 +229,72 @@ def test_말한_후크에만_걺(job):
     assert say(["r2c5-6", "r2c8-9"], "hammer")[0] == say(["없음"])[0] == "거절" and len(job.photos) == photos      # 움직이기 전에 안다
 
 
+def looked(job, monkeypatch, known, things=(), unsure=(), homes=None):
+    """걸이판 사진에서 이렇게 보였을 때의 (상태, 말)"""
+    board = Board(SCENE)
+    job.db.state.return_value = {"hooks": [{"id": i, "no": n, "state": "비어 있음", "tools": [], "checked_at": 1} for n, i in enumerate(board.order, 1)],
+                                 "homes": homes or {}, "lying": []}
+
+    def photo(self, area, board, plan=""):
+        job.photos.append(area)
+        return "", known, [(t, ks, None) for t, ks in things], list(unsure)
+    monkeypatch.setattr(tidy.Tidying, "photo", photo)
+    return job.say("check")
+
+
+def test_걸이판을_보고_와서_지금_걸린_곳만_적음(job, monkeypatch):
+    kind, text = looked(job, monkeypatch, {"hammer": [3, 4], "wrench": [7]}, [("pliers", [8])], [1], {"hammer": ["r2c13-14", "r2c15-16"]})
+    assert kind == "완료" and job.photos == ["rack"] and not job.hung
+    seen = job.db.record.call_args.args[0]
+    order = Board(SCENE).order
+    assert seen["tools"] == {"hammer": order[2:4], "wrench": [order[6]], "pliers": [order[7]]}
+    assert [seen["hooks"][i] for i in order] == ["확인 못 함", "비어 있음", "있음", "있음", "비어 있음", "비어 있음", "있음", "있음"]
+    assert "망치는 3, 4번" in text and "정한 자리가 5, 6번인데 지금 3, 4번" in text and "이대로 저장해" in text
+    assert {c[0] for c in job.db.method_calls} == {"state", "record"}                  # 정한 자리는 건드리지 않는다
+
+
+def test_본_것을_못_적으면_말해_줌(job, monkeypatch):
+    job.db.record.side_effect = tidy.PlaceError("더 새로운 기록")
+    kind, text = looked(job, monkeypatch, {"hammer": [3, 4]}, homes={"hammer": ["r2c13-14", "r2c15-16"]})
+    assert kind == "완료" and "기록하지는 않았어요" in text and "이대로 저장해" not in text
+    job.task.record_db, job.db.record.side_effect = False, None
+    job.db.record.reset_mock()
+    assert "기록하지는 않았어요" in looked(job, monkeypatch, {"hammer": [3, 4]})[1] and not job.db.record.called
+
+
+def test_확실하지_않은_것은_확인_못_함(job):
+    board = Board(SCENE)
+    seen, notes = tidy.saw(board, {"wrench": [7]}, [("hammer", [3], None), ("wrench", [8], None), ("mystery", [1], None), ("pliers", [], None)], [2])
+    assert not seen["tools"] and len(notes) == 3                  # 렌치가 두 곳이면 어느 쪽인지 모른다
+    assert [seen["hooks"][i] for i in board.order] == ["있음", "확인 못 함", "확인 못 함", "비어 있음", "비어 있음", "비어 있음", "확인 못 함", "확인 못 함"]
+    seen, _ = tidy.saw(board, {"hammer": [3, 4]}, [("wrench", [4], None)], [])          # 겹쳐 보인 후크
+    assert not seen["tools"] and [seen["hooks"][i] for i in board.order[2:4]] == ["확인 못 함"] * 2
+
+
+def test_보러_가는_중에_멈추면_아무것도_적지_않음(job, monkeypatch):
+    def photo(self, *a):
+        job.task.cancel.set()
+        raise gt.Stop("정지 요청으로 중단했습니다.")
+    looked(job, monkeypatch, {})
+    job.db.record.reset_mock()
+    monkeypatch.setattr(tidy.Tidying, "photo", photo)
+    assert job.say("check")[0] == "취소" and not job.db.record.called
+    monkeypatch.setattr(tidy.Tidying, "photo", lambda self, *a: job.task.cancel.set() or ("", {}, [], []))      # 사진에서 찾는 동안 멈춤
+    assert job.say("check")[0] == "취소" and not job.db.record.called
+
+
+@pytest.mark.parametrize("text", ["걸이대 확인해?!", "작업대 정리해?", "공구판" * 30 + "끝"])
+def test_묻거나_긴_말로는_움직이지_않음(text, monkeypatch):
+    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}}))
+    with pytest.raises(gt.Stop):
+        gt.heard(text)
+
+
+@pytest.mark.parametrize("text, action", [("걸이대 확인해 봐", "check"), ("자, 작업판 스캔해 줘", "check"), ("거치대 보고 와", "check"), ("작업대 정리해", "tidy")])
+def test_걸이판을_보라는_말(text, action):
+    assert gt.heard(text).action == action
+
+
 @pytest.mark.parametrize("held", [False, True])
 def test_거는_중에_자리를_고쳐_말함(job, monkeypatch, held):
     """집기 전이면 멈추고 새 자리로, 집은 뒤면 하던 대로 한다."""

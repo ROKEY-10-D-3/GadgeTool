@@ -99,7 +99,7 @@ class FakeLink(Link):
         if action.startswith("deliver"):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
-            self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
+            self.task = {"cancel": "취소함", "stop": "멈춤", "check": "걸이판을 보는 시늉", "hold": "자를 누르는 중", "release": "자를 놓음",
                          "return": f"{TOOLS.get(tool, tool)} 거는 시늉"}[action]
         return 1
 
@@ -219,7 +219,7 @@ class RosLink(Link):
     def sent(self, action, tool, before):
         if action in ("stop", "cancel"):
             self.reply = object()
-        elif action in ("deliver", "deliver_left", "deliver_right", "return"):
+        elif action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
             self.pending.append((time.monotonic(), before, action, tool))
 
     def task_state(self):
@@ -269,7 +269,7 @@ class RosLink(Link):
             return True
         if not self.bridge():
             return False
-        if action in ("deliver", "deliver_left", "deliver_right", "return"):
+        if action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
             return time.monotonic() - self.tasks.get("tool_task", (-9.0,))[0] < 3
         return True if action in ("stop", "cancel") else None      # ruler_task는 상태를 보내지 않는다
 

@@ -84,6 +84,7 @@ class GiveTask(ToolTask):
     """명령을 받고 멈추는 일은 ToolTask의 것을 쓰고, 옮기는 일만 바꾼다."""
     tug, quiet = tool_give.PULL, False
     quick = 1.0
+    takes = "return", "check"
     doing, ended, later = ("", []), False, None      # 거는 공구와 자리, 다 마쳤는지, 멈춘 뒤에 할 명령
     record_db = False         # 팀이 함께 쓰는 DB라 켜기 전에는 읽기만 한다
 
@@ -166,14 +167,18 @@ class GiveTask(ToolTask):
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 places.state()                                   # DB에 못 적을 상태면 움직이기 전에 안다
-                if away:
+                if action == "check":
+                    self.state.tell("확인 중", "걸이판을 보러 갈 준비를 하고 있어요.")
+                    said = tidy.Tidying(self, cfg, scene, places).check()
+                    log.info(said)
+                elif away:
                     said = tidy.Tidying(self, cfg, scene, places).run(tool, at)
                     self.ended = True
                     log.info(f"건 것 {said[0]}, 못 건 것 {said[1]}, 확인 못 한 것 {said[2]}")
                 else:
                     self.give(places, cfg, tool, scene)
             if not self.stuck:
-                self.result("완료", tidy.report(*said) if away else f"{named(tool, '을를')} 건넸어요.")
+                self.result("완료", said if action == "check" else tidy.report(*said) if away else f"{named(tool, '을를')} 건넸어요.")
         except (PlaceError, Stop, grip.GripError) as why:
             log.warning(f"{name} {action} 중단: {why}")
             if self.cancel.is_set():
@@ -230,8 +235,12 @@ def heard(text, recent=""):
     *before, last = [p for p in (re.sub(r"[\W_]", "", part) for part in re.split(r"[.,!?]", text)) if p] or [""]
     # "쉿! 정리해"처럼 앞에 붙은 감탄사는 버린다. 아는 말만 버려야 "아니, 정리해"나 "망치, 정리해"가 전부 걸기로 바뀌지 않는다
     whole = "".join([p for p in before if not NOISE.fullmatch(p)] + [last])
+    asks = "?" if re.search(r"[?？][\W_]*$", text) else ""        # "정리해?"는 묻는 말이다
+    if rack_words.checking(whole + asks):
+        log.info(f"\"{text}\" → 걸이판 보고 오기")
+        return VoiceCommand(action="check", tool="")
     desk = whole.replace("바닥", "책상")                         # 공구가 놓인 데를 바닥이라고도 부른다
-    if rack_words._TIDY.fullmatch(desk) or rack_words._CLEAR.fullmatch(desk):
+    if not asks and len(desk) <= 40 and (rack_words._TIDY.fullmatch(desk) or rack_words._CLEAR.fullmatch(desk)):
         log.info(f"\"{text}\" → 책상의 공구 다 걸기")
         return VoiceCommand(action="tidy", tool="")
     try:

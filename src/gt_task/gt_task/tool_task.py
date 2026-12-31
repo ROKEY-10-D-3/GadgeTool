@@ -348,6 +348,8 @@ class ToolTask:
         self.state = TaskState(node)
         node.create_subscription(VoiceCommand, "voice_command", self.put, 10)
 
+    takes = ("return",)              # 전달(SPOTS) 말고 받는 명령
+
     def put(self, msg):
         action = msg.action
         if action in ("hold", "release"):
@@ -360,7 +362,7 @@ class ToolTask:
             else:
                 self.state.notice()
                 log.warning(f"다른 작업 중이라 {action} 명령을 받지 않았습니다.")
-        elif action != "return" and action not in SPOTS:
+        elif action not in self.takes and action not in SPOTS:
             return
         elif self.stuck:
             log.warning(f"명령을 받지 않습니다. {self.stuck}")

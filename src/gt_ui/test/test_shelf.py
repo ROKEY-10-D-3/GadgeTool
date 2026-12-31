@@ -598,3 +598,11 @@ def test_되묻는_말은_대답이_아님(monkeypatch):
                                next_turn=lambda: ((time.monotonic() + 9, "return", "hammer"), 0))
         s.Shelf.hear(desk, "글", text, lambda: {"망치": {"hammer"}})
         assert desk.hang.call_count == hung
+
+
+def test_걸이판을_보라는_말만_로봇에_보냄(desk):
+    hear(desk, "걸이대 상태 알려줘")
+    assert not desk.sent
+    hear(desk, "작업판 확인해 봐")
+    hear(desk, "하이 가제툴, 걸이대 확인해 봐")
+    assert [tuple(s[:2]) for s in desk.sent] == [("check", "")] * 2
