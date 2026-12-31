@@ -529,6 +529,14 @@ class ListenNode(Node):
             result, dialog = future.result()
         if work is not self._work or request is not generation(self):
             return
+        if result.again:
+            with _DIALOG:
+                self._work, self._dialog = None, None
+            if result.say:
+                self.get_logger().info(result.say)
+            if self._notify('text', result.again) is not True and request is generation(self):      # 걸이판 말을 처리하는 화면이 없다
+                self._notify('ask', f'"{result.again}"라고 말해 주세요.')
+            return
         # 화면이 가림을 조회하는 사이에도 취소할 수 있다.
         taken = result.action == 'deliver' and dialog and self._notify('deliver', result.tool) is True
         with _DIALOG:

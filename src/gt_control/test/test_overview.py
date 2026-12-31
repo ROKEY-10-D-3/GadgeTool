@@ -49,7 +49,7 @@ def test_후크와_아래까지_보여야_출발():
     steps = s.check("rack")
     C = s.camera(steps[0][1][-1])
     assert np.allclose(steps[0][1][-1], ov.RACK)
-    s.K[1, 2] -= 150                    # 뒤집힌 화면 위쪽에서 공구 아래가 잘린다
+    s.K[1, 2] -= 350                    # 화면을 크게 밀어 후크가 잘리게 한다. 여유가 넉넉한 자세라 조금으로는 안 잘린다
     with pytest.raises(Stop, match="후크"):
         s.run("rack")
     s.robot.set_mode.assert_not_called()

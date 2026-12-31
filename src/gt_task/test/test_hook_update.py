@@ -64,7 +64,7 @@ def test_same_scan(scene, monkeypatch):
     before = path.read_bytes()
     (path.parent / "scene.json").write_text("{}")
     cv2.imwrite(str(path.parent / "rack.png"), np.zeros((4, 4, 3), np.uint8))
-    monkeypatch.setattr(update, "find_hooks", lambda img, data, known: [dict(OLD, score=8.2)])
+    monkeypatch.setattr(update, "load", lambda scan, known: (None, {}, [dict(OLD, score=8.2)]))
     draw = Mock()
     monkeypatch.setattr(update, "picture", draw)
     replies(monkeypatch)
@@ -195,3 +195,17 @@ def test_치수가_따로_있는_파일도_저장(tmp_path):
     path = tmp_path / "hooks.json"
     path.write_text(json.dumps({"hooks": [OLD]}))
     assert update.save(path, [hook(6, 7)]) and json.loads(path.read_text()) == {"hooks": [hook(6, 7)]}
+
+
+def test_웹에서_저장한_목록을_따라_파일을_맞춤(tmp_path):
+    from types import SimpleNamespace
+    path = tmp_path / "hooks.json"
+    old = [{"row": 2, "cols": [8, 9], "type": "bent", "nudge": [1, 0]}, {"row": 2, "cols": [13, 14], "type": "bent"}]
+    path.write_text(json.dumps({"hooks": old}))
+    db = SimpleNamespace(chosen_hooks=lambda: None)
+    assert not update.follow(db, tmp_path) and json.loads(path.read_text())["hooks"] == old      # 저장한 적이 없으면 그대로
+    want = [{"row": 2, "cols": [8, 9], "type": "bent"}, {"row": 2, "cols": [12, 13], "type": "bent"}]
+    db.chosen_hooks = lambda: want
+    assert update.follow(db, tmp_path)
+    assert json.loads(path.read_text())["hooks"] == [old[0], want[1]]                            # 맞춘 값은 남는다
+    assert not update.follow(db, tmp_path)

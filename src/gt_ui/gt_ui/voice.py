@@ -1,14 +1,17 @@
 """말과 글을 명령으로 바꾸는 과정을 화면에 보여 준다. 듣기와 해석은 gt_voice의 ListenNode가 그대로 한다.
 
 마이크를 못 써도 글은 받는다. 그때는 같은 해석 함수(parse)를 여기서 부른다."""
+import os
 import queue
+import re
 import threading
 import time
 from collections import deque
 from contextvars import ContextVar
 
-from gt_voice.advice import Advisor, tool_names
-from gt_voice.command import parse, stop_action, with_labels
+from gt_voice.advice import YES, Advisor, tool_names
+from gt_voice.agent import Agent
+from gt_voice.command import WAKE, parse, stop_action, with_labels
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.tools import NAMES as TOOLS
 from rclpy.logging import get_logger
@@ -76,6 +79,8 @@ class Voice:
         self.node = None
         self.speaker = None                                  # 대답을 소리로 내는 say.Speaker. 서버를 켤 때 넣는다
         self.advisor = Advisor(ToolDB())                     # 음성 노드가 없을 때 "볼트 조이려면 뭐 써?"에 답한다
+        self.agent = None                                    # 음성 노드가 없을 때 정해 둔 말이 아닌 글의 뜻을 GPT-4o로 푼다
+        self.latest = object()                               # 마지막으로 받은 글. 풀이가 늦게 오면 버린다
 
     @property
     def alive(self):
@@ -178,6 +183,7 @@ class Voice:
     def forget(self):
         """조회 중이던 Advisor가 나중에 답해도 그 대화는 이어 가지 않는다."""
         self.invalidate()
+        self.latest, self.agent = object(), None
         self.advisor = Advisor(self.advisor.db)
         self.keys.inputs = queue.Queue()
         self.typed = []
@@ -230,7 +236,11 @@ class Voice:
             return
         if self.speaker:
             self.speaker.cut()                               # 새로 시켰으면 하던 대답은 그친다
-        advisor = self.advisor
+        mine = self.latest = object()
+        advisor, agent = self.advisor, self.agent
+        offer, plain = None, re.sub(r"[\W_]", "", text) in YES
+        if agent:
+            offer, agent.pending = agent.pending, None       # 바로 다음 대답만 듣는다. 다른 말이 끼어들면 잊는다
         if self.special("글", text, request) or advisor is not self.advisor:
             return
         if self.alive:
@@ -243,7 +253,10 @@ class Voice:
             advisor.wait = None
         else:
             advisor.check_front = self.desk.shelf.places is not None
-            result = advisor.hear(text) or result
+            advice = None if offer and plain else advisor.hear(text)
+            if not advice and self.think(text, request, mine, result.ask, offer if plain else None):
+                return
+            result = advice or result
             if result.action == "deliver" and self.deliver("글", text, stops, result.tool):
                 return
         if advisor is not self.advisor:
@@ -251,6 +264,42 @@ class Voice:
         if result.ask:
             self.desk.turn("글", text, "ask", result.ask)
         else:
+            token = self.request.set(request)
+            try:
+                self.desk.say_command("글", text, result.action, result.tool)
+            finally:
+                self.request.reset(token)
+
+    def think(self, text, request, mine, ask, offer):
+        """규칙으로 모르는 글을 GPT-4o에 맡겼으면 True. 기다리는 동안에도 "멈춰"를 받도록 따로 돈다."""
+        whole = re.sub(r"[\W_]", "", text)
+        if not offer and (whole in YES or "중 어느 것" in ask or re.search("지마|지말|지않", whole)):
+            return False
+        if self.agent is None:
+            if not os.environ.get("OPENAI_API_KEY"):
+                return False
+            from openai import OpenAI
+            self.agent = Agent(self.advisor.db, OpenAI(timeout=8.0, max_retries=0))
+        threading.Thread(target=self.answer, args=(self.agent, text, request, mine, offer), daemon=True).start()
+        return True
+
+    def answer(self, agent, text, request, mine, offer):
+        """GPT-4o의 풀이는 늘 먼저 묻는다. "응"이면 정해 둔 말과 같은 검사를 거쳐 보낸다."""
+        mind = Agent(agent.db, agent.client, agent.see, agent.model)      # 늦게 온 풀이가 새 제안을 덮지 않게 따로 푼다
+        mind.pending = offer
+        result = mind.hear(WAKE.sub("", text).strip() or text)
+        if result.say:
+            log.info(result.say)
+        if mine is not self.latest or request is not self.keys.generation:
+            return
+        again = result.again or (f"{TOOLS.get(result.tool, result.tool)} 걸어 줘" if result.action == "return" else "")
+        if again:
+            if not self.special("글", again, request):
+                self.desk.turn("글", text, "error", "걸이판 DB를 쓰지 못해 보내지 않았어요.")
+        elif result.ask:
+            agent.pending = mind.pending
+            self.desk.turn("글", text, "ask", result.ask)
+        elif result.action != "deliver" or not self.deliver("글", text, self.desk.shelf.stops, result.tool):
             token = self.request.set(request)
             try:
                 self.desk.say_command("글", text, result.action, result.tool)

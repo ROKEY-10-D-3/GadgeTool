@@ -1,4 +1,4 @@
-"""스캔과 다른 후크만 하나씩 확인한다. python3 -m gt_task.hook_update 스캔폴더 [--picture 후크.png]"""
+"""스캔이나 걸이판 사진 한 장(overview 폴더)과 다른 후크만 하나씩 확인한다. python3 -m gt_task.hook_update 폴더 [--picture 후크.png]"""
 import argparse
 from datetime import datetime
 import json
@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import cv2
 
-from gt_control.hook_find import compare, find_hooks, front, name, picture
+from gt_control.hook_find import compare, load, name, picture
 from gt_task.places import FULL, SCENE, PlaceError, hook_id, revision
 
 HOOKS = Path(SCENE) / "hooks.json"
@@ -133,6 +133,47 @@ def save(path, hooks, version=None):
     return backup
 
 
+def follow(places, folder=SCENE):
+    """사람이 웹에서 저장한 후크 목록이 이 컴퓨터의 파일과 다르면 파일을 맞춘다. 바꿨으면 True. 저장한 적이 없거나 DB가 달라졌으면 그대로 둔다."""
+    path = Path(folder) / "hooks.json"
+    want = places.chosen_hooks()
+    if want is None:
+        return False
+    known = {(h["row"], tuple(h["cols"])): h for h in json.loads(path.read_text())["hooks"]}
+    if {k: h["type"] for k, h in known.items()} == {(h["row"], tuple(h["cols"])): h["type"] for h in want}:
+        return False
+    # 사람이 맞춘 값(nudge)은 자리와 종류가 그대로인 후크에만 남긴다
+    rows = [known[k] if (k := (h["row"], tuple(h["cols"]))) in known and known[k]["type"] == h["type"] else h for h in want]
+    return save(path, rows) is not None
+
+
+def seen(board, state, look):
+    """사진에서 본 후크로 만든 (plan에 줄 목록, 뺀 id들, 새 id들). 같으면 None. 한 칸 옆에 새로 보이면 옮긴 것으로 본다."""
+    spot = lambda i: tuple(int(n) for n in re.findall(r"\d+", i))
+    gone, new = [i for i in look["gone"] if i in board.hooks], [i for i in look["new"] if i not in board.hooks]
+    if not gone and not new:
+        return None
+    if {h["id"] for h in state["hooks"]} != set(board.hooks):
+        raise PlaceError("DB와 파일의 후크가 달라요. 먼저 걸이판을 확인해 주세요.")
+    moved = {}
+    for i in new:
+        r, c, _ = spot(i)
+        old = next((g for g in gone if g not in moved and spot(g)[0] == r and abs(spot(g)[1] - c) == 1), None)
+        if old:
+            moved[old] = i
+    items = []
+    for i in board.order:
+        if i in gone and i not in moved:
+            continue
+        r, *cols = spot(moved.get(i, i))
+        items.append({"id": i, "row": r, "cols": cols, "kind": board.hooks[i]["kind"]})
+    for i in new:
+        if i not in moved.values():
+            r, *cols = spot(i)
+            items.append({"id": None, "row": r, "cols": cols, "kind": "bent"})
+    return sorted(items, key=lambda h: (h["row"], h["cols"][0])), gone, new
+
+
 def read(question):
     reply = input(question + " ").strip().lower()
     if reply in ("그만", "취소", "q"):
@@ -217,13 +258,8 @@ def main(argv=None):
     p.add_argument("--picture", help="원본과 찾은 자리를 나란히 그릴 파일")
     a = p.parse_args(argv)
     try:
-        folder = Path(front(a.scan))
-        scene = json.loads((folder / "scene.json").read_bytes())
-        img = cv2.imread(str(folder / "rack.png"))
-        if img is None:
-            raise ValueError("rack.png를 읽을 수 없습니다.")
         known = json.loads(HOOKS.read_bytes())["hooks"]
-        found = find_hooks(img, scene, known)
+        img, scene, found = load(a.scan, known)
         if a.picture:
             picture(img, scene, found, a.picture)
         return review(found, known) or 0

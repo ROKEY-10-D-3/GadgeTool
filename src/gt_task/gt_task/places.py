@@ -226,7 +226,7 @@ class Places:
                 ("""MATCH (k:Rack {name: 'main'}) WHERE coalesce(k.hook_edit, '') <> $token
                     UNWIND $clear AS id MATCH (h:Hook {id: id}) SET h.id = $token + id""", edit),
                 ("""UNWIND $moves AS m MATCH (h:Hook) WHERE h.id = $token + m.src SET h.id = m.dest""", edit),
-                ("MATCH (k:Rack {name: 'main'}) SET k.hook_edit = $token", edit)]
+                ("MATCH (k:Rack {name: 'main'}) SET k.hook_edit = $token, k.hooks_kept = $kept", dict(edit, kept=b.order))]
         free = (n for n in range(1, 1000) if n not in number.values())
         rows = [{"id": i, "no": number.get(i) or next(free), **{k: b.hooks[i][k] for k in ("row", "cols", "kind", "xyz")}} for i in b.order]
         holes = [{"id": f"r{h['row']}c{h['col']}", **h} for h in b.grid]
@@ -276,6 +276,24 @@ class Places:
             if i in by:
                 by[i]["tools"].append({"tool": tool, "seen_at": at, "by": who, "depth": depth})
         return out
+
+    def saw_hooks(self, at, gone, new, hidden=()):
+        """걸이판 사진에서 본 후크를 남긴다. 목록은 사람이 저장하라고 할 때만 바뀐다. new는 [(행, (왼쪽 열, 오른쪽 열))], hidden은 공구에 가려 못 본 것"""
+        self.graph.run(("MATCH (k:Rack {name: 'main'}) SET k.look_at = $at, k.look_gone = $gone, k.look_new = $new, k.look_hidden = $hidden",
+                        {"at": at, "gone": sorted(gone), "new": [hook_id(r, c) for r, c in new], "hidden": sorted(hidden)}))
+
+    def looked(self):
+        """마지막으로 본 후크 {"at", "gone", "new", "hidden"}. 없으면 None"""
+        [rows] = self.graph.run(("MATCH (k:Rack {name: 'main'}) RETURN k.look_at, k.look_gone, k.look_new, k.look_hidden", {}))
+        return dict(zip(("at", "gone", "new", "hidden"), rows[0])) if rows and rows[0][0] else None
+
+    def chosen_hooks(self):
+        """사람이 저장한 후크 목록(hooks.json의 모양). DB가 그 뒤에 다른 목록으로 바뀌었으면 None"""
+        [kept], hooks = self.graph.run(("MATCH (k:Rack {name: 'main'}) RETURN k.hooks_kept", {}),
+                                       ("MATCH (h:Hook) WHERE h.active RETURN h.id, h.row, h.cols, h.kind ORDER BY h.row, h.cols[0]", {}))
+        if not kept or not kept[0] or sorted(kept[0]) != sorted(h[0] for h in hooks):
+            return None
+        return [{"row": r, "cols": c, "type": k} for _, r, c, k in hooks]
 
     def save(self, by):
         """지금 아는 걸이판 상태를 따로 남긴다. 나중에 비교하거나 그때대로 정리할 때 쓴다."""

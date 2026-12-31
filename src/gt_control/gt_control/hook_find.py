@@ -5,6 +5,7 @@
   python3 -m gt_control.hook_find 스캔폴더 --picture 그림.png   찾은 자리를 그린 정면 그림
   python3 -m gt_control.hook_find 스캔폴더 --save               찾은 후크로 docs/scene/hooks.json의 "hooks"를 바꾼다
   python3 -m gt_control.hook_find 스캔폴더 --kind bent --save   종류를 모르는 후크는 휜 것으로 보고 바꾼다
+  python3 -m gt_control.hook_find overview폴더 --picture 그림.png   걸이판 사진 한 장(overview run, "걸이대 확인해 봐")으로 찾는다
 
 스캔폴더는 scene_scan run이 남긴 폴더다. 정면으로 편 사진이 없으면 clean_map으로 '스캔폴더_clean'에 먼저 만든다.
 
@@ -36,6 +37,11 @@ BOARD = 30.0                  # 판의 밝기를 볼 범위(mm). 후크 반달�
 SPOT = (-14.0, 14.0, -6.0, 20.0)   # 두 구멍 가운데에서 본 반달판 자리: 왼쪽, 오른쪽, 위, 아래(mm)
 MARK = 6.8                    # 보통 칸의 이 배수를 넘으면 후크. 2026-12-28 스캔: 후크 8.6~13, 아닌 곳 5.1 이하
 
+# 걸이판 사진 한 장(overview)을 편 것은 스캔보다 흐려 점수가 낮다. 사진 5장(12-29~31): 빈 후크 5.0~8.1, 뺀 자리 0.7~1.2, 그 밖 4.3 이하
+ONE = 4.8                     # 한 장에서 후크로 보는 배수
+GONE = 2.5                    # 등록한 자리가 이보다 낮으면 후크가 없는 것이다. 사이는 모르는 것으로 둔다
+PAD = 25                      # 공구 윤곽보다 사방으로 이만큼(픽셀) 더 가린다. 그늘도 후크처럼 보인다
+
 
 def name(row, cols):
     """사람에게 보여 줄 자리 이름"""
@@ -52,11 +58,15 @@ def board_pixels(scene):
     return px
 
 
-def scores(img, scene):
-    """옆으로 나란한 두 구멍마다 반달판 자리의 점수. {(행, 왼쪽 열): 배수}. 판 가장자리와 사진에 없는 자리는 뺀다"""
+def scores(img, scene, hide=None):
+    """옆으로 나란한 두 구멍마다 반달판 자리의 점수. {(행, 왼쪽 열): 배수}. 판 가장자리와 사진에 없는 자리, hide(공구가 가린 곳)는 뺀다"""
     px = board_pixels(scene)
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     seen = g > 0
+    if hide is not None:                                     # 가린 곳의 가장자리가 후크처럼 보이지 않게 둘레의 판 밝기로 채운다
+        seen &= ~hide
+        wide = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), BOARD / MM)
+        g = np.where(hide, wide(g * seen) / np.maximum(wide(seen), 1e-3), g).clip(0, 255).astype(np.uint8)
     holes = np.zeros(g.shape, np.uint8)
     for p in px.values():
         cv2.circle(holes, tuple(int(v) for v in p), int(HOLE / MM), 255, -1)
@@ -72,7 +82,7 @@ def scores(img, scene):
     left, right, top, bottom = (v / MM for v in SPOT)
     raw = {}
     for r in range(1, rows):                                 # 맨 위, 맨 아래 행은 판 가장자리와 나무턱이 섞인다
-        for c in range(1, cols - 1):
+        for c in range(1, cols):
             if (r, c) not in px or (r, c + 1) not in px:
                 continue
             m = (px[r, c] + px[r, c + 1]) / 2
@@ -85,11 +95,11 @@ def scores(img, scene):
     return {k: v / usual for k, v in raw.items()}
 
 
-def pick(score):
+def pick(score, mark=MARK):
     """점수에서 후크 자리 [(행, 왼쪽 열, 점수)]. 이웃한 두 자리가 구멍을 같이 쓰면 높은 쪽만"""
     found = []
     for (r, c), v in sorted(score.items(), key=lambda kv: -kv[1]):
-        if v < MARK:
+        if v < mark:
             break
         if any(rr == r and abs(cc - c) <= 1 for rr, cc, _ in found):
             continue
@@ -102,6 +112,76 @@ def find_hooks(img, scene, known=()):
     kinds = {(h["row"], tuple(h["cols"])): h["type"] for h in known}
     return [{"row": r, "cols": [c, c + 1], "type": kinds.get((r, (c, c + 1)), "unknown"), "score": round(v, 1)}
             for r, c, v in pick(scores(img, scene))]
+
+
+def flatten(folder, outlines=()):
+    """overview 폴더의 걸이판 사진 한 장을 정면으로 편다. (사진, 가린 곳, 그때의 scene). outlines는 사진에서 본 공구 윤곽(픽셀)"""
+    folder = Path(folder)
+    with open(folder / "views.json") as f:
+        data = json.load(f)
+    with open(SCENE / "scene.json" if SCENE.is_dir() else shared()) as f:
+        scene = json.load(f)
+    view, K = data["views"][-1], np.array(data["K"])         # 걸이판이 늘 마지막이다
+    C, img = np.array(view["camera"]), cv2.imread(str(folder / f"{view['name']}.png"))
+    if img is None:
+        raise ValueError(f"걸이판 사진을 읽을 수 없습니다: {folder}")
+    corner, right, up, w, h = rack_frame(scene["rack"])
+    size = int(w / MM), int(h / MM)
+    ends = np.float32([(0, 0), (size[0], 0), size, (0, size[1])])
+    P = ((corner + (ends[:, :1] * right - ends[:, 1:] * up) * MM) - C[:3, 3]) @ C[:3, :3] @ K.T
+    M = cv2.getPerspectiveTransform((P[:, :2] / P[:, 2:]).astype(np.float32), ends)
+    mask = np.zeros(img.shape[:2], np.uint8)
+    for line in outlines:
+        cv2.fillPoly(mask, [np.int32(line)], 1)
+    if mask.any():
+        mask = cv2.dilate(mask, np.ones((2 * PAD + 1, 2 * PAD + 1), np.uint8))
+    return cv2.warpPerspective(img, M, size, flags=cv2.INTER_AREA), cv2.warpPerspective(mask, M, size, flags=cv2.INTER_NEAREST) > 0, scene
+
+
+def shared():
+    from ament_index_python.packages import get_package_share_path
+    return get_package_share_path("gt_control") / "scene/scene.json"
+
+
+def glance(folder, known, outlines=()):
+    """걸이판 사진 한 장으로 등록한 후크(known)를 확인한다. (없는 자리들, 등록하지 않은 후크 자리들). 자리는 (행, (왼쪽 열, 오른쪽 열)).
+    공구에 가려 안 보이는 자리는 없다고 하지 않는다."""
+    img, hide, scene = flatten(folder, outlines)
+    score = scores(img, scene, hide)
+    spots = [(h["row"], h["cols"][0]) for h in known]
+    found = [(r, c) for r, c, _ in pick(score, ONE)]
+    beside = lambda k: any(r == k[0] and abs(c - k[1]) == 1 for r, c in found)      # 한 칸 옮기면 전 자리에도 그늘이 조금 걸친다(실제 2.7~3.0)
+    gone = [k for k in spots if k in score and score[k] < (ONE if beside(k) else GONE)]
+    there = [k for k in spots if k not in gone]
+    new = [(r, c) for r, c in found if not any(r == a and abs(c - b) <= 1 and (a, b) not in found for a, b in there) and (r, c) not in there]
+    return [(r, (c, c + 1)) for r, c in gone], [(r, (c, c + 1)) for r, c in new]
+
+
+def find_one(folder, known=()):
+    """(정면 사진, scene, 후크들). 공구가 걸리지 않은 걸이판을 찍은 한 장에서 찾는다."""
+    img, _, scene = flatten(folder)
+    kinds = {(h["row"], tuple(h["cols"])): h["type"] for h in known}
+    return img, scene, [{"row": r, "cols": [c, c + 1], "type": kinds.get((r, (c, c + 1)), "unknown"), "score": round(v, 1)}
+                        for r, c, v in pick(scores(img, scene), ONE)]
+
+
+def is_one(folder):
+    """스캔이 아니라 overview가 남긴 폴더인지. 스캔은 자세가 여럿이고 scene.json이 있다"""
+    folder = Path(folder)
+    return folder.name.startswith("overview") and (folder / "views.json").exists()
+
+
+def load(folder, known=()):
+    """스캔 폴더나 overview 폴더에서 (정면 사진, scene, 후크들)"""
+    if is_one(folder):
+        return find_one(folder, known)
+    folder = front(folder)
+    with open(os.path.join(folder, "scene.json")) as f:
+        scene = json.load(f)
+    img = cv2.imread(os.path.join(folder, "rack.png"))
+    if img is None:
+        raise ValueError("rack.png를 읽을 수 없습니다.")
+    return img, scene, find_hooks(img, scene, known)
 
 
 def compare(found, known):
@@ -167,16 +247,12 @@ def main(argv=None):
     p.add_argument("--kind", choices=("bent", "straight"), help="종류를 모르는 후크를 이 종류로 본다. 후크를 한 종류만 쓸 때")
     p.add_argument("--picture", default="", help="왼쪽에 원본 정면, 오른쪽에 찾은 자리와 번호를 그린 그림을 저장할 파일")
     a = p.parse_args(argv)
-    folder = front(a.scan)
-    with open(os.path.join(folder, "scene.json")) as f:
-        scene = json.load(f)
-    img = cv2.imread(os.path.join(folder, "rack.png"))
     with open(a.hooks) as f:
         data = json.load(f)
-    hooks = find_hooks(img, scene, data["hooks"])
+    img, scene, hooks = load(a.scan, data["hooks"])
     if a.kind:
         hooks = [{**h, "type": a.kind} if h["type"] == "unknown" else h for h in hooks]
-    print(f"후크 {len(hooks)}개를 찾았습니다. 행과 열은 0부터 셉니다 (점수는 판의 보통 칸의 몇 배인지, {MARK}배 넘으면 후크).")
+    print(f"후크 {len(hooks)}개를 찾았습니다. 행과 열은 0부터 셉니다 (점수는 판의 보통 칸의 몇 배인지, {ONE if is_one(a.scan) else MARK}배 넘으면 후크).")
     for h in hooks:
         kind = {"bent": "휜 것", "straight": "곧은 것"}.get(h["type"], "종류 확인 필요")
         print(f"  {name(h['row'], h['cols'])}  {kind}  (점수 {h['score']})")

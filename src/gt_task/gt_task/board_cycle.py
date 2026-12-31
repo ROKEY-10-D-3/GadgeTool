@@ -41,7 +41,7 @@ class Board:
         self.hooks = {}
         for h, shape in sorted(rows, key=lambda pair: (pair[0]["row"], pair[0]["cols"])):
             a, b = h["cols"]
-            self.hooks[f"r{h['row']}c{a}-{b}"] = dict(shape=shape)
+            self.hooks[f"r{h['row']}c{a}-{b}"] = dict(shape=shape, row=h["row"], cols=h["cols"])
         self.order = list(self.hooks)
         self.verify()
 

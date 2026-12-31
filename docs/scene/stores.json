@@ -1,6 +1,6 @@
 {
  "hammer": {"how": "hook", "spots": [["r2c8-9", "r2c10-11"]]},
- "wrench": {"how": "hook", "spots": [["r11c5-6"], ["r11c13-14"], ["r2c13-14"], ["r2c15-16"]]},
+ "wrench": {"how": "hook", "spots": [["r2c12-13"], ["r11c5-6"], ["r11c9-10"], ["r11c13-14"], ["r2c13-14"], ["r2c15-16"]]},
  "monkey_wrench": {"how": "hook", "spots": [["r11c13-14"], ["r2c15-16"]]},
  "monkey_wrench_blue": {"how": "hook", "spots": [["r2c15-16"], ["r11c13-14"]]},
  "long_nose": {"how": "hook"},

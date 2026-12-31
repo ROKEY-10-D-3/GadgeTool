@@ -25,18 +25,18 @@ from gt_control.tool_pick import look_pose
 from gt_control.tool_shoot import HOME, Web
 
 log = get_logger("overview")
-# 후크 8개와 아래 200mm가 다 보이는 관절각. 2026-12-29에 후보 1만 9천 개에서 골랐다.
-# 관절 한계까지 32.9도, 주변까지 145mm. 전에는 5번 관절이 135.18도라 로봇이 거절했다
-RACK = np.array([42.66, 3.53, 83.9, -76.24, 102.14, -76.27])
+# 2행과 11행의 3~19열과 그 아래 200mm가 다 보이는 관절각. 후크를 그 안에서 옮겨도 바꾸지 않아도 된다. 2026-12-31에 후보에서 다시 골랐다.
+# 화면 가장자리까지 100픽셀, 관절 한계까지 32.3도, 걸이판까지 300mm. 전의 자세는 2행 18-19열이 화면에 다 안 들어왔다
+RACK = np.array([46.1, 7.1, 94.9, -66.2, 102.7, -66.9])
 AREAS = ("desk", "rack", "all", "home")      # home은 찍지 않고 홈포즈로만 간다
 
 
 def check_hooks(C, K, shape):
-    """후크 자리부터 판을 따라 아래 200mm까지 화면 가장자리에서 25픽셀 안쪽에 있어야 한다."""
+    """후크 자리부터 판을 따라 아래 200mm까지 화면 가장자리에서 25픽셀 안쪽에 있어야 한다. 후크 수는 정해져 있지 않다."""
     scene = SCENE if SCENE.is_dir() else get_package_share_path("gt_control") / "scene"
     rack, _ = hang.load(scene)
-    if len(rack.hooks) != 8:
-        raise Stop("걸이판 맵에 후크 8개가 필요합니다.")
+    if not rack.hooks:
+        raise Stop("걸이판 맵에 후크가 없습니다.")
     h, w = shape[:2]
     for name, p, _ in rack.hooks:
         points = (np.array([p, p - rack.u * 200]) - C[:3, 3]) @ C[:3, :3]

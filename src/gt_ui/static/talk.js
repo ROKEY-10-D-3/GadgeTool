@@ -1,4 +1,5 @@
 import { $, camera, connect, ear_text, notice } from "./common.js";
+import "./examples.js";
 import { board } from "./board.js";
 import { overlay } from "./seen.js";
 import { three } from "./view.js";

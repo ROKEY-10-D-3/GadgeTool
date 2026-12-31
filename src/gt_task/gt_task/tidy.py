@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import board_take, grip, hang, hang_run, overview, posture, settings
+from gt_control import board_take, grip, hang, hang_run, hook_find, overview, posture, settings
 from gt_control.auto_calib import forward, joints_for
 from gt_control.board_give import spot_tools
 from gt_control.board_return import TIGHT
@@ -393,17 +393,21 @@ def box(outline, shape=(720, 1280)):
     return (*a.tolist(), *(b - a).tolist())
 
 
+def places_of(spots):
+    return ", ".join(hook_find.name(*s) for s in spots)
+
+
 def tuned_hook(board, tool):
     """사람이 1mm씩 맞춰 둔 후크의 번호. 없으면 None"""
     name = board.sizes[tool].get("nudge_hook")
     return next((k for k, i in enumerate(board.order, 1) if board.hooks[i]["shape"][0] == name), None)
 
 
-def no_room(board, tool, quiet):
+def no_room(board, tool, quiet, nos=None):
     if not quiet or board.sizes[tool].get("shape") not in TIGHT:
         return "걸 빈 후크가 없어요"
     n = tuned_hook(board, tool)
-    return f"{n}번 후크가 비어 있어야 해요" if n else "걸 자리를 아직 한 번도 맞추지 않았어요"
+    return f"{(nos or {}).get(n, n)}번 후크가 비어 있어야 해요" if n else "걸 자리를 아직 한 번도 맞추지 않았어요"
 
 
 def options(tool, board, scene, free, homes, quiet=False):
@@ -504,6 +508,20 @@ class Tidying:
         log.info(f"걸이판: {dict(known)}, 치수 없는 것 {[t[:2] for t in things]}, 모르는 후크 {unsure}")
         return Path(folder), dict(known), things, unsure
 
+    def hooks_seen(self, folder, board):
+        """사진에서 확인한 (빠진 후크의 번호들, 등록하지 않은 후크 자리들). 번호는 파일의 순서다."""
+        view = json.loads((folder / "views.json").read_text())["views"][-1]
+        try:
+            with self.laps("인식"):
+                rows = detect(cv2.imread(str(folder / f"{view['name']}.png")), self.open_eyes())
+        except NoEyes as e:
+            raise self.blind(e) from e
+        gone, new = hook_find.glance(folder, list(board.hooks.values()), [d["outline"] for d in rows])
+        gone = [k for k, i in enumerate(board.order, 1) if (board.hooks[i]["row"], tuple(board.hooks[i]["cols"])) in gone]
+        if gone or new:
+            log.warning(f"후크가 파일과 다릅니다. 없는 것 {gone}, 등록하지 않은 것 {new}")
+        return gone, new
+
     def go_home(self):
         """걸 것이 없으면 책상 위에 서 있는 팔을 홈포즈로 돌려놓는다."""
         with closing(self.opened(Look)) as look:
@@ -579,27 +597,34 @@ class Tidying:
             raise Stop("DB의 후크가 지금 파일과 달라요. python3 -m gt_task.places sync를 먼저 해 주세요.")
         at = time.time()                                         # 찍는 동안 사람이 고친 기록을 덮지 않게 움직이기 전의 시각을 쓴다
         try:
-            _, hung, things, unsure = self.photo("rack", board, "걸이판을 찍고 돌아옵니다. 공구는 건드리지 않습니다.")
+            folder, hung, things, unsure = self.photo("rack", board, "걸이판을 찍고 돌아옵니다. 공구는 건드리지 않습니다.")
+            gone, new = self.hooks_seen(folder, board)
         finally:
             self.close_eyes()
         if self.task.cancel.is_set():                            # 사진에서 찾는 동안 온 멈춤
             raise Stop("정지 요청으로 중단했습니다.")
-        seen, notes = saw(board, hung, things, unsure)
-        kept = False
+        gone = [k for k in gone if k not in {n for ks in hung.values() for n in ks}]      # 공구가 걸려 있으면 후크도 있다
+        seen, notes = saw(board, hung, things, sorted({*unsure, *gone}))
+        lost, kept = {board.order[k - 1] for k in gone}, False
         if self.task.record_db:
             try:
                 self.places.record({"at": at, **seen})
                 kept = True
+                self.places.saw_hooks(at, lost, new, [board.order[k - 1] for k in unsure] + [n for n, ks, *_ in things if not ks])
             except PlaceError as why:
                 log.warning(f"본 것을 DB에 적지 못했습니다: {why}")
         now = {**state, "hooks": [{**h, "state": seen["hooks"][h["id"]], "checked_at": at,
-                                   "tools": [{"tool": t, "seen_at": at} for t, ids in seen["tools"].items() if h["id"] in ids]} for h in state["hooks"]]}
+                                   "tools": [{"tool": t, "seen_at": at} for t, ids in seen["tools"].items() if h["id"] in ids]} for h in state["hooks"] if h["id"] not in lost]}
         moved = rack_words.misplaced(now)
         if moved and kept:
             moved += " 이대로 쓰려면 화면에서 \"이대로 저장해\"라고 말해 주세요."
+        if lost:
+            notes.insert(0, f"{rack_words.told(h['no'] for h in state['hooks'] if h['id'] in lost)} 후크는 없어요. 거기에는 걸지 않을게요.")
+        if new:
+            notes.insert(0, f"등록하지 않은 후크가 {places_of(new)}에 보여요. 등록하기 전에는 정리하지 않을게요. 맞으면 화면에서 \"이대로 저장해\"라고 말해 주세요.")
         return " ".join(filter(None, ["걸이판을 보고 왔어요.", rack_words.everything(now), *notes, moved, "" if kept else "본 것을 기록하지는 않았어요."]))
 
-    def asked(self, board, only, at):
+    def asked(self, board, only, at, nos):
         """말로 정해 준 후크들의 번호. 걸 수 없으면 움직이기 전에 멈춘다."""
         if not set(at) <= set(board.hooks):
             raise Stop("말한 후크가 로봇 PC의 후크 파일에 없어요.")
@@ -607,15 +632,21 @@ class Tidying:
         hang_run.choose(only, numbers, self.scene)
         if self.task.quiet and board.sizes[only].get("shape") in TIGHT and numbers != [tuned_hook(board, only)]:
             n = tuned_hook(board, only)
-            raise Stop(f"{named(only, '은는')} " + (f"아직 {n}번에만 걸 수 있어요." if n else "걸 자리를 아직 한 번도 맞추지 않았어요."))
+            raise Stop(f"{named(only, '은는')} " + (f"아직 {nos[n]}번에만 걸 수 있어요." if n else "걸 자리를 아직 한 번도 맞추지 않았어요."))
         return numbers
 
     def tidy(self, only, at=()):
         task, board = self.task, Board(self.scene)
-        asked = self.asked(board, only, at) if at else []
-        homes = self.places.state()["homes"]
+        state = self.places.state()
+        homes, no = state["homes"], {h["id"]: h["no"] for h in state.get("hooks", ())}
+        nos = {k: no.get(i, k) for k, i in enumerate(board.order, 1)}      # 후크를 뺀 뒤에는 파일의 순서와 사람이 부르는 번호가 다르다
+        asked = self.asked(board, only, at, nos) if at else []
         folder, hung, things, unsure = self.photo("all", board)
         self.folder = folder
+        gone, new = self.hooks_seen(folder, board)
+        if new:                                                  # 로봇이 모르는 후크라 피하지 못한다
+            self.go_home()
+            raise Stop(f"등록하지 않은 후크가 {places_of(new)}에 보여서 걸지 않았어요. 후크 목록을 먼저 고쳐 주세요.")
         try:
             with self.laps("인식"):
                 desk, many = desk_tools(folder, board.sizes, eyes=self.eyes)
@@ -633,13 +664,18 @@ class Tidying:
         ready = [n for n in desk if n not in upright and board.sizes.get(n, {"way": "fork"})["way"] != "fork"]
         failed.update({n: "아직 걸지 못하는 공구예요" if stores.how(board, n) == "hook" else f"{stores.HOW[stores.how(board, n)][1]} 공구라 직접 해 주세요" for n in desk if n not in ready and n not in upright})
         used = {k for ks in hung.values() for k in ks} | {k for _, ks, _ in things for k in ks} | set(unsure)
+        gone = set(gone) - {k for ks in hung.values() for k in ks}
+        used |= gone
         ways, full = assign(ready, board, self.scene, set(range(1, len(board.order) + 1)) - used, homes, task.quiet)
-        failed.update({n: no_room(board, n, task.quiet) for n in full})
+        failed.update({n: no_room(board, n, task.quiet, nos) for n in full})
         if asked:
+            if set(asked) & gone:
+                self.go_home()
+                raise Stop(f"{rack_words.told(nos[k] for k in asked if k in gone)} 후크가 없어서 못 걸어요.")
             if set(asked) & used:
                 there = next((n for n, ks in hung.items() if set(ks) & set(asked)), "")
                 self.go_home()
-                raise Stop(f"{rack_words.told(asked)}에 {named(there, '이가') if there else '다른 물건이'} 있어서 못 걸어요.")
+                raise Stop(f"{rack_words.told(nos[k] for k in asked)}에 {named(there, '이가') if there else '다른 물건이'} 있어서 못 걸어요.")
             ways, failed = {only: [asked]}, {}
         shapes, done = [g for *_, g in things], {}
         order, again = list(ways), set()
@@ -653,7 +689,7 @@ class Tidying:
             if not places:
                 failed[name] = "걸 빈 후크가 없어요"
                 continue
-            task.state.tell("확인 중", stores.words(name, places[0]))
+            task.state.tell("확인 중", stores.words(name, [nos[k] for k in places[0]]))
             try:
                 coming = next(((n, desk[n]) for n in order[turn:] if n not in failed), None)
                 with self.laps.of(NAMES.get(name, name)):

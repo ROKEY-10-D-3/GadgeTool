@@ -253,6 +253,56 @@ def test_걸이판을_보고_와서_지금_걸린_곳만_적음(job, monkeypatch
     assert {c[0] for c in job.db.method_calls} == {"state", "record"}                  # 정한 자리는 건드리지 않는다
 
 
+def test_빠진_후크와_새_후크를_말함(job, monkeypatch, hooks_there):
+    hooks_there.now = [1, 2, 7], [(5, (3, 4))]
+    _, text = looked(job, monkeypatch, {"wrench": [7]})             # 렌치가 걸린 7번은 후크가 있는 것이다
+    assert "1, 2번 후크는 없어요" in text and "5행 3-4열" in text and "3, 4, 5, 6, 8번은 비어 있어요" in text
+    seen, order = job.db.record.call_args.args[0]["hooks"], Board(SCENE).order
+    assert [seen[i] for i in order[:3]] == ["확인 못 함", "확인 못 함", "비어 있음"]
+
+
+@pytest.mark.parametrize("kind", [Board, tidy.Board])
+def test_두_걸이판_객체로_모두_후크를_확인함(kind, tmp_path, monkeypatch, looking):
+    """"걸이대 확인"은 places의, "정리해"는 board_cycle의 Board를 쓴다. 사진 읽기까지 진짜로 돌린다."""
+    board, seen = kind(SCENE), []
+    (tmp_path / "views.json").write_text(json.dumps({"views": [{"name": "01"}]}))
+    cv2.imwrite(str(tmp_path / "01.png"), np.zeros((720, 1280, 3), np.uint8))
+    monkeypatch.setattr(tidy, "detect", lambda image, eyes: [{"outline": [[1, 1], [2, 1], [2, 2]]}] if image.shape == (720, 1280, 3) else 1 / 0)
+    monkeypatch.setattr(tidy.Tidying, "open_eyes", lambda self: None)
+
+    def flatten(folder, outlines):
+        seen.append(len(outlines))
+        return None, None, None
+    monkeypatch.setattr(tidy.hook_find, "flatten", flatten)
+    score = {(h["row"], h["cols"][0]): 7.0 for h in list(board.hooks.values())[2:]} | {(h["row"], h["cols"][0]): 1.0 for h in list(board.hooks.values())[:2]} | {(6, 9): 7.0}
+    monkeypatch.setattr(tidy.hook_find, "scores", lambda *a: score)
+    assert looking(tidy.Tidying(None, None, SCENE, None), tmp_path, board) == ([1, 2], [(6, (9, 10))]) and seen == [1]
+
+
+def test_빠진_후크에는_걸지_않고_모르는_후크가_있으면_멈춤(monkeypatch, hooks_there):
+    order, hung, home = Board(SCENE).order, [], []
+    monkeypatch.setattr(tidy.Tidying, "photo", lambda self, area, board: ("", {"hammer": [3, 4]}, [], []) if area == "rack" else ("", {}, [], []))
+    monkeypatch.setattr(tidy.Tidying, "go_home", lambda self: home.append(1))
+    monkeypatch.setattr(tidy.Tidying, "hang_one", lambda self, name, spot, places, *a: hung.append(places) or places[0])
+    monkeypatch.setattr(tidy, "desk_tools", lambda folder, sizes, eyes=None: ({"hammer": square(300, 300)}, []))
+    said = []
+    task = SimpleNamespace(state=SimpleNamespace(tell=lambda kind, words: said.append(words)), quiet=True, stuck=False, check_start=lambda: None,
+                           cancel=SimpleNamespace(is_set=lambda: False), note=lambda f, what: None, moved=lambda *a: None)
+    # 번호는 사람이 부르는 DB의 것이다. 앞의 후크를 뺀 뒤에도 3번은 3번이라 파일의 순서(1, 2번째)와 다르다
+    places = SimpleNamespace(state=lambda: dict(homes={}, hooks=[{"id": i, "no": n} for n, i in enumerate(order, 11)]))
+    run = lambda at=(): tidy.Tidying(task, None, SCENE, places).run("hammer", at)
+    hooks_there.now = [1, 2], []
+    run()
+    assert hung and all(not {1, 2} & set(w) for w in hung[0])
+    assert any(f"{hung[0][0][0] + 10}, {hung[0][0][1] + 10}번" in w for w in said)
+    with pytest.raises(gt.Stop, match="11, 12번 후크가 없어서"):
+        run(order[:2])
+    hooks_there.now = [], [(5, (3, 4))]
+    with pytest.raises(gt.Stop, match="등록하지 않은 후크가 5행 3-4열"):
+        run()
+    assert len(hung) == 1 and len(home) == 2
+
+
 def test_본_것을_못_적으면_말해_줌(job, monkeypatch):
     job.db.record.side_effect = tidy.PlaceError("더 새로운 기록")
     kind, text = looked(job, monkeypatch, {"hammer": [3, 4]}, homes={"hammer": ["r2c13-14", "r2c15-16"]})
@@ -447,6 +497,22 @@ class Arm(tidy.Tidy, SimReturn):
             self.pressed = 6.0 if self.touch and (top - tidy.forward(q)[-1][:3, 3]) @ self.rack.u >= self.touch - 0.1 else 0.0
             left()
         del self.track[n:]
+
+
+LOOKING = tidy.Tidying.hooks_seen
+
+
+@pytest.fixture
+def looking():
+    return LOOKING
+
+
+@pytest.fixture(autouse=True)
+def hooks_there(monkeypatch):
+    """후크는 모두 제자리에 있다. 빠지거나 새로 꽂힌 때는 seen을 바꾼다. 사진에서 찾는 것은 test_hook_find에서 본다."""
+    seen = SimpleNamespace(now=([], []))
+    monkeypatch.setattr(tidy.Tidying, "hooks_seen", lambda self, folder, board: seen.now)
+    return seen
 
 
 @pytest.fixture(autouse=True)

@@ -171,3 +171,6 @@ h1 { font-size: 27px; font-weight: 800; letter-spacing: -.03em; line-height: 1.2
   .three .see { position: absolute; margin: 0; z-index: 1; }
   .three .look div { margin-left: 14px; }
 }
+
+/* 할 수 있는 말(examples.js)을 여는 단추 */
+.see-examples { position: absolute; left: 14px; bottom: 14px; z-index: 2; min-height: 46px; padding: 0 18px; border-radius: 23px; background: var(--plate); color: var(--ink); border: 2px solid var(--ink); font-weight: 700; }

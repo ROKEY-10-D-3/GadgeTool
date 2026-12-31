@@ -1,4 +1,5 @@
 // 개발 화면. 무엇이 꺼져 있는지, 로봇이 무엇을 하는지, 걸이판 기록이 어떤지만 보여 준다.
+import "./examples.js";
 import { $, camera, connect, ear_text, notice } from "./common.js";
 import { PITCH, at, figure } from "./board.js";
 import { force, microphone } from "./graph.js";
@@ -128,6 +129,7 @@ $("write").onsubmit = (event) => {
   event.preventDefault();
   const text = $("text").value.trim();
   if (text && write(text)) $("text").value = "";
+  $("write").classList.remove("ready");
 };
 for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
 $("speak").onclick = () => send({ type: "talk" });

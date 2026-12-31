@@ -47,6 +47,7 @@ class Touched(Stop):
     """밀어 넣던 손끝이 걸이판에 닿음"""
 OFF_HOOK = 6.0                # 구멍 높이에서 자루 가운데가 후크에서 벗어나 보여도 되는 거리. 자루 양옆이 똑같이 생기지 않았다
 BELOW_GRIP = 12.0             # 구멍 공구는 잡을 곳에서 이만큼 아래까지만 잰다. 더 보면 벌어진 머리에 선이 끌려간다
+STEADY, SURE_WIDTH = 1.0, 1.5 # 폭이 사진마다 달라도 등록한 자리를 믿는 조건: 가운데 선의 차이, 가장 넓게 잰 폭과 등록한 폭의 차이
 BUMPY = 3.0                   # 손가락 홈이 파인 손잡이에서 봐주는 굴곡
 SHINY = 5.0                   # 쇠 목이 번져 사진마다 달라 보여도 되는 옆 거리. 손가락은 한쪽에 6mm씩 여유가 있다
 OFF_RUBBER = 4.0              # 파란 몽키를 후크에서 뺄 때는 책상에서보다 이만큼 머리 쪽을 잡는다. 115mm에서는 손가락이 고무 턱에 걸쳐 빼다가 두 번 놓쳤다(12-30 실기)
@@ -79,6 +80,11 @@ def lump(P, axes, origin):
     return G @ axes + origin, LUMP
 
 
+def sides_at(founds, down):
+    """후크에서 down만큼 아래에서 자루 가운데 선이 오른쪽으로 벗어난 거리들"""
+    return [f.slope * down + f.offset for f in founds]
+
+
 def on_hook(shots, rack, hook, tool):
     """구멍으로 건 공구. 구멍은 그늘과 후크에 가려 잘 안 보이지만, 끼워져 있으니 윗면이 후크에 얹힌 자리로 본다.
     사진에서는 자루의 자리, 기울기, 폭, 잡을 곳만 잰다. 값은 hung_look.through_hole과 같은 뜻이다."""
@@ -108,6 +114,11 @@ def on_hook(shots, rack, hook, tool):
                 break
         if ring:                                             # 번들거리는 쇠 목은 깊이에서 7mm쯤 넓게 번진다. 자리는 자루 선으로, 폭은 실제로 쥐어 본 값으로 정한다
             places = tuple((tool["grip"] + more, float(np.median([f.slope * (tool["grip"] + more + down) + f.offset for f in founds])), tool["width"]) for more in (OFF_RUBBER, OFF_RUBBER + 2))
+        if not places and np.ptp(sides) <= STEADY:           # 회색 렌치의 홈을 가장자리로 보면 폭만 사진마다 다르다. 가운데 선이 잘 맞으면 등록한 자리를 등록한 폭으로 잡는다
+            wide = [np.nanmedian((f.right - f.left)[np.abs(f.down - down - tool["grip"]) <= hung_look.PADS]) for f in founds]
+            seen["widths"] = np.round(wide, 1).tolist()
+            if abs(max(wide) - tool["width"]) <= SURE_WIDTH and min(wide) >= tool["width"] / 2:      # 한 장은 바깥 가장자리를 바르게 봤고, 나머지는 안쪽 홈이다
+                places = ((tool["grip"], float(np.median(sides_at(founds, tool["grip"] + down))), tool["width"]),)
         if not places:
             raise ValueError("손끝이 고르게 닿을 곳이 없음")
     except ValueError as e:

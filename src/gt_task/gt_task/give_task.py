@@ -29,7 +29,7 @@ from gt_control.robot import Stop
 from gt_control.scene_scan import QUICK
 from gt_control.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
-from gt_task import rack_words, stand, stores, tidy
+from gt_task import hook_update, rack_words, stand, stores, tidy
 from gt_task.no_enter import NoEnter
 from gt_task.places import EMPTY, NAMES, SCENE, Board, PlaceError, Places, named, understand
 from gt_task.runs import RunLog
@@ -170,6 +170,9 @@ class GiveTask(ToolTask):
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 places.state()                                   # DB에 못 적을 상태면 움직이기 전에 안다
+                if hook_update.follow(places, scene):            # 웹에서 저장한 후크 자리로 피할 곳과 걸 곳을 계산한다
+                    log.info("웹에서 저장한 후크 목록으로 hooks.json을 맞췄습니다.")
+                    places = Places()
                 if action == "check":
                     self.state.tell("확인 중", "걸이판을 보러 갈 준비를 하고 있어요.")
                     said = tidy.Tidying(self, cfg, scene, places).check()
@@ -276,7 +279,7 @@ def heard(text, recent="", tell=lambda words: None):
         return VoiceCommand(action="tidy", tool="")
     try:
         aliases = ToolDB().tool_aliases()
-        away = understand(text, aliases, set(range(1, 9)), recent)
+        away = understand(text, aliases, numbers(), recent)
         if away and away[0] == "return":
             return hang_there(text, *away[1:], tell)
         if away and away[0] == "home":
@@ -290,6 +293,14 @@ def heard(text, recent="", tell=lambda words: None):
         raise Stop(said.ask or "못 알아들었습니다.")
     log.info(f"\"{text}\" → {said.action}, {NAMES.get(said.tool, said.tool)}")
     return VoiceCommand(action=said.action, tool=said.tool or "")
+
+
+def numbers():
+    """지금 있는 후크의 번호들. DB가 안 되면 파일의 순서로 센다"""
+    try:
+        return {h["no"] for h in Places().state()["hooks"]}
+    except PlaceError:
+        return set(range(1, len(Board(SCENE).order) + 1))
 
 
 def hang_there(text, tool, nos, tell=lambda words: None):

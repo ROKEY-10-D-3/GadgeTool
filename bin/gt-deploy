@@ -9,6 +9,7 @@ want="${1:-main}"
 cd "$REPO"
 exec 9<>"$LOCK"
 flock -n 9 || { echo "로봇 사용 중이라 배포하지 않습니다: $(cat "$LOCK")"; exit 1; }
+git checkout --quiet -- docs/scene/hooks.json        # 웹에서 저장한 후크 목록은 DB에 있고 다음 명령 때 다시 맞춘다
 if [[ -n "$(git status --porcelain)" ]]; then
     echo "커밋 안 된 파일이 있어 배포하지 않습니다. 커밋하거나 따로 옮긴 뒤 다시 하세요."
     git status --short

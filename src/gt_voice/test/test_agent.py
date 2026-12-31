@@ -415,3 +415,37 @@ def test_하나뿐인_공구는_어느_것인지_묻지_않음():
 def test_됐다고_한_공구는_다시_권하지_않음():
     agent = Agent(db(), client(proposal()))
     assert agent.hear('망치는 됐고 다른 공구 줘').ask == '어떤 공구를 드릴까요?' and agent.pending is None
+
+
+@pytest.mark.parametrize('answer, ask, again', [
+    (call('hang_at', tool='hammer', numbers='3, 4'), '망치 3번, 4번에 걸어 드릴까요?', '망치 3번, 4번에 걸어 줘'),
+    (call('tidy_desk'), '책상의 공구를 모두 정리할까요?', '책상 공구 전부 정리해 줘'),
+    (call('check_rack'), '걸이판을 직접 보고 올까요?', '걸이대 확인해 줘')])
+def test_번호와_정리는_짧은_문장으로_바꿔_묻는다(answer, ask, again):
+    agent = Agent(db(), client(answer))
+    result = agent.hear('저기 있는 것 좀 어떻게 해 봐')
+    assert result.ask == ask and not result.action and not result.again
+    result = agent.hear('응')
+    assert result.again == again and not result.action and not result.ask
+    assert not agent.hear('응').again                       # 한 번만
+
+
+@pytest.mark.parametrize('tool, numbers', [('bad', '3'), ('hammer', '세 번째'), ('hammer', '3, 4, 5'), ('hammer', '3; 정리')])
+def test_이상한_번호나_공구는_제안하지_않음(tool, numbers):
+    agent = Agent(db(), client(call('hang_at', tool=tool, numbers=numbers)))
+    assert agent.hear('걸어 봐').ask and agent.pending is None
+
+
+def test_바꾼_문장을_규칙이_알아듣는다():
+    from gt_task import rack_words
+    from gt_task.places import understand
+    aliases, known = {'망치': {'hammer'}, '파란 몽키': {'monkey_wrench_blue'}}, set(range(1, 9))
+    fake = db()
+    fake.list_known.return_value['tools'] = ['hammer', 'monkey_wrench_blue']
+    agent = Agent(fake, Mock())
+    assert rack_words.understand(agent.sentence('tidy_desk', {})[0], aliases, known) == ('tidy', 'home')
+    assert rack_words.understand(agent.sentence('check_rack', {})[0], aliases, known) == ('check', [])
+    for tool, numbers, nos in (('hammer', '3, 4', [3, 4]), ('hammer', '3번', [3]), ('monkey_wrench_blue', '5', [5])):
+        text = agent.sentence('hang_at', dict(tool=tool, numbers=numbers))[0]
+        assert rack_words.understand(text, aliases, known) is None
+        assert understand(text, aliases, known) == ('return', tool, nos)

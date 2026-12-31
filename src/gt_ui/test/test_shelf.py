@@ -1,4 +1,5 @@
 """걸이판 화면의 말과 버튼. DB 대신 기억만 하는 것을 넣는다. 규칙과 진짜 DB는 gt_task의 test_places.py가 본다."""
+import json
 import threading
 import time
 from pathlib import Path
@@ -41,6 +42,12 @@ class Memory(Places):
             if n == no:
                 self.no[i] = self.no[hook]
         self.no[hook] = no
+
+    def looked(self):
+        return getattr(self, "look", None)
+
+    def chosen_hooks(self):
+        return None
 
     def save(self, by):
         self.kept = {"at": 0, "hooks": {h["id"]: {"state": h["state"], "tools": [t["tool"] for t in h["tools"]]} for h in self.state()["hooks"]}}
@@ -646,3 +653,57 @@ def test_받을_노드가_없으면_찾아본다고만_하지_않음(desk):
     desk.shelf.places.take_plan = Mock(side_effect=NoRecord("위치를 모릅니다."))
     desk.mode, desk.link.listeners = "real", lambda: 0
     assert "꺼져 있으면 로봇은 움직이지 않아요" in hear(desk, "망치 줘")[1][1]
+
+
+@pytest.mark.parametrize("text", ["책상 정리해 줘", "공구 전부 정리해줘", "책상 공구 전부 정리해 줘"])
+def test_책상_정리는_로봇에_맡긴다(desk, text):
+    kind, words = hear(desk, text)[1][:2]
+    assert kind == "command" and "하나씩 정리할게요" in words and desk.sent == [("return", "")]
+    assert hear(desk, "응") == (False, None) and len(desk.sent) == 1
+
+
+def rack_copy(desk, monkeypatch, tmp_path, look):
+    """실제 파일 대신 복사본을 고치게 한다."""
+    import shutil
+    for f in Path(SCENE).glob("*.json"):
+        shutil.copy(f, tmp_path / f.name)
+    db = desk.shelf.places
+    db.board = Board(tmp_path)
+    desk.space = SimpleNamespace(load_hooks=lambda: None)
+    def sync(edit=None):
+        if edit:
+            db.no = dict(edit["numbers"])
+        return db.state()
+    monkeypatch.setattr(db, "sync", sync)
+    db.look = dict(dict(at=time.time(), gone=[], new=[], hidden=[]), **look)
+    return lambda: [(h["row"], h["cols"][0], h["type"]) for h in json.loads((tmp_path / "hooks.json").read_text())["hooks"]]
+
+
+def test_본_후크를_물어보고_저장함(desk, monkeypatch, tmp_path):
+    rows = rack_copy(desk, monkeypatch, tmp_path, {})
+    before, db = rows(), desk.shelf.places
+    r, c, kind = before[0]
+    db.look["gone"], db.look["new"] = [f"r{r}c{c}-{c + 1}"], [f"r{r}c{c + 1}-{c + 2}", "r15c2-3"]
+    how, words = hear(desk, "이대로 저장해")[1]
+    assert how == "ask" and "이대로 바꿀까요?" in words and rows() == before          # 답하기 전에는 그대로다
+    how, words = hear(desk, "응")[1]
+    assert how == "command" and "저장했어요" in words
+    assert sorted(rows()) == sorted([(r, c + 1, kind), *before[1:], (15, 2, "bent")])
+    assert [h["no"] for h in sorted(desk.shelf.now["hooks"], key=lambda h: (h["row"], h["cols"][0]))] == [*range(1, len(before) + 2)]
+
+
+@pytest.mark.parametrize("look, says", [({"hidden": ["wrench"], "new": ["r15c2-3"]}, "가려"), ({"at": 0, "new": ["r15c2-3"]}, "지금 상태를 저장"), ({}, "지금 상태를 저장")])
+def test_모르거나_오래됐거나_같으면_후크를_바꾸지_않음(desk, monkeypatch, tmp_path, look, says):
+    rows = rack_copy(desk, monkeypatch, tmp_path, look)
+    before = rows()
+    assert says in hear(desk, "이대로 저장해")[1][1]
+    hear(desk, "응")
+    assert rows() == before
+
+
+def test_후크를_바꿀지_물었을_때_아니라고_하면_그대로(desk, monkeypatch, tmp_path):
+    rows = rack_copy(desk, monkeypatch, tmp_path, {"new": ["r15c2-3"]})
+    before = rows()
+    assert hear(desk, "이대로 저장해")[1][0] == "ask"
+    hear(desk, "아니")
+    assert rows() == before
