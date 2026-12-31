@@ -33,6 +33,11 @@ def correction(m, width, two=False, side=12):
     return m.side, m.up
 
 
+def turning(stops):
+    """차례로 들를 때 도는 각도(도). 이동마다 가장 많이 도는 관절이 시간을 정한다."""
+    return float(sum(np.abs(np.subtract(b, a)).max() for a, b in zip(stops, stops[1:])))
+
+
 class Look(Take):
     pull = False
 
@@ -66,7 +71,7 @@ class Look(Take):
         for roll in (0, 180, 90, -90):
             for wrist in (1, -1):
                 try:
-                    qs = [np.array(HOME, float)]
+                    qs = []
                     for angle in ((0, -8, 8) if self.tool["way"] == "hole" else (0, -8)):     # 후크에 가린 구멍은 세 방향에서 봐야 다 보인다
                         C = np.eye(4)
                         C[:3, :3] = np.stack([r.r, -r.u, -r.n], 1) @ posture.rot("y", angle) @ posture.rot("z", roll)
@@ -75,21 +80,32 @@ class Look(Take):
                         self.window(self.camera(q))
                         self.clear_path([q], [width], self.hung, wrist=wrist)
                         qs.append(q)
-                    paths = [between(a, b) for a, b in zip(qs, qs[1:] + qs[:1])]
-                    for path in paths:
-                        self.clear_path(path, [width], self.hung, wrist=0 if path[0, 4] * path[-1, 4] < 0 else wrist)
                 except Stop as e:
                     why = e
                     continue
-                turn = sum(np.abs(path[-1] - path[0]).max() for path in paths)
-                if best is None or turn < best[0]:
-                    best = turn, qs, paths
+                for turn, order in self.orders(qs):
+                    if best is not None and turn >= best[0]:
+                        break
+                    stops = [np.array(HOME, float), *order]
+                    paths = [between(a, b) for a, b in zip(stops, stops[1:] + stops[:1])]
+                    try:
+                        for path in paths:
+                            self.clear_path(path, [width], self.hung, wrist=0 if path[0, 4] * path[-1, 4] < 0 else wrist)
+                    except Stop as e:
+                        why = e
+                        continue
+                    best = turn, stops, paths
+                    break
         if best is None:
             raise Stop(f"340mm 앞에서 정면과 비스듬히 볼 길이 없습니다. {why}")
         turn, qs, paths = best
         for i, q in enumerate(qs[1:], 1):
             log.info(f"볼 자리 {i}: 카메라 {self.camera(q)[:3, 3].round(1).tolist()}mm, 관절 {q.round(1).tolist()}도")
         return paths
+
+    def orders(self, qs):
+        """볼 자리들을 찍을 순서와 그 길에서 도는 각도의 합. 덜 도는 것부터"""
+        return [(turning([HOME, *qs, HOME]), qs)]
 
     def preview(self):
         self.views(self.wide)

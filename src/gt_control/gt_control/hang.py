@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import numpy as np
 from rclpy.logging import get_logger
+from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
 from gt_control.auto_calib import forward
@@ -312,7 +313,7 @@ def gap(q, rack, sticks, others=()):
     """손과 팔이 걸이판(끝없는 면으로 봄)과 후크, 걸려 있는 공구들에서 떨어진 거리"""
     c, r = body(q, PARTS)
     board = ((c - rack.hooks[0][1]) @ rack.n - r).min()
-    return float(min(board, *[(np.linalg.norm(c[:, None] - Q[None], axis=2) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
+    return float(min(board, *[(cdist(c, Q) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
 
 
 def fingers(q, wide):
@@ -327,7 +328,7 @@ def finger_gap(q, wide, rack, sticks, others=()):
     """두 손가락이 (걸이판, 후크와 걸려 있는 공구들)에서 떨어진 거리"""
     P = fingers(q, wide)
     board = float(((P - rack.hooks[0][1]) @ rack.n).min() - FINGER)
-    near = [np.inf] + [float(np.linalg.norm(P[:, None] - Q[None], axis=2).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
+    near = [np.inf] + [float(cdist(P, Q).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
     return board, min(near)
 
 
