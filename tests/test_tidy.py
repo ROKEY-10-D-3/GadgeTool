@@ -130,7 +130,7 @@ def test_말만으로_할_때_몽키는_맞춰_둔_후크에만_걺():
 
 def test_마이크로_들은_정리해만_따로_보냄():
     from gt_task import give_voice as gv
-    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock())
+    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock(), speaker=Mock())
     assert gv.GiveVoice.event(p, "text", "하이 가제툴, 정리해 줘") is True
     assert p._publisher.publish.call_args.args[0].action == "tidy"
     assert gv.GiveVoice.event(p, "waiting") is None and p._publisher.publish.call_count == 1
@@ -367,16 +367,18 @@ def test_꺼낸_뒤에_온_멈춤도_새_작업을_멈춤(job, monkeypatch):
 
 def test_마이크로_아니라고_하면_취소(monkeypatch):
     from gt_task import give_voice as gv
-    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock())
+    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock(), speaker=Mock())
     recent = []
 
-    def heard(text, last=""):
+    def heard(text, last="", tell=None):
         recent.append(last)
+        if text == "망치 걸어줘":
+            tell("망치는 걸어둘게요.")
         return tt.VoiceCommand(action="return" if "걸어" in text else "stop", tool="hammer")
     monkeypatch.setattr(gv, "heard", heard)
     sent = lambda: p._publisher.publish.call_args.args[0].action
     say = lambda text: gv.GiveVoice.event(p, "text", text)
-    assert say("망치 걸어줘") and sent() == "return"
+    assert say("망치 걸어줘") and sent() == "return" and p.speaker.say.call_args.args == ("망치는 걸어둘게요.",)
     assert say("아니") and sent() == "cancel"
     say("5번에 걸어")
     assert recent[-1] == ""                                      # 취소한 공구는 잊는다

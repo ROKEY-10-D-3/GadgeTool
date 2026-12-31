@@ -100,6 +100,16 @@ API 키와 비밀번호는 `.env`에 둔다. 모델 파일은 저장소에 올�
 
 두 가지가 모두 있는 PC에서 헬로 로키를 쓰려면 모델을 위 경로에 두고 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
 
+## 스피커 대답
+
+`bin/talk-robot`, `bin/give-voice`, `bin/gt-ui`는 대답을 스피커로도 말한다. 소리는 이 프로그램을 켠 노트북에서 난다. 마이크와 같은 `OPENAI_API_KEY`를 쓰고, 말할 글을 OpenAI로 보내 소리로 바꾼다. 한 번 만든 소리는 `GT_DATA_DIR/voice`에 남아 다음부터 인터넷 없이 바로 나온다. OpenAI를 쓸 수 없으면 노트북의 espeak-ng(`libespeak-ng1`)로 말하고, 스피커도 없으면 글로만 답한다. OpenAI 프로젝트에서 `gpt-4o-mini-tts`를 허용해야 자연스러운 목소리가 난다.
+
+```bash
+bin/give-voice --say "망치는 3, 4번에 걸칠게요."    # 한 문장 들어 보기. 로봇에 연결하지 않는다
+bin/give-voice --say --prepare                      # 자주 쓰는 대답을 미리 만들기
+GT_SPEAK=0 bin/talk-robot                           # 소리 끄기
+```
+
 ## Neo4j 접속
 
 DB는 PC마다 따로 두지 않는다. **로봇 PC(192.168.1.32)의 컨테이너 `gadgetool-neo4j` 하나를 모두가 쓴다.** 공구 자리와 후크 번호를 고치면 모두에게 바뀐다. 유선랜에서만 비밀번호로 접속한다.

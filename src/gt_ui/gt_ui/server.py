@@ -40,6 +40,7 @@ from gt_ui.robots import RECOVER, FakeGripper, FakeRobot, RealGripper, RosRobot
 from gt_ui.shelf import Shelf
 from gt_ui.space3d import Space3D, latest_parts, read_parts
 from gt_ui.voice import TOOLS, Voice, understood
+from gt_voice.say import Speaker, reply
 
 ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
 EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "gone", "empty", "number")
@@ -120,6 +121,8 @@ class Desk:
         self.number += 1
         self.turns.append({"id": self.number, "time": time.strftime("%H:%M"), "how": how, "heard": heard, "kind": kind,
                            "answer": answer, "action": action, "tool": tool, "hooks": list(hooks)})
+        if self.voice.speaker and how != "다른 화면" and kind != "miss":
+            self.voice.speaker.say(answer.replace(understood(action, tool), reply(action, tool)) if action and kind == "command" else answer)
 
     def accepted(self, how, heard, action, tool):
         """음성 노드가 명령을 이미 보냈다. 이해한 뜻과 받을 노드가 있는지를 보여 준다."""
@@ -169,6 +172,8 @@ class Desk:
 
     def task_news(self, kind, words, before, seconds):
         """공구 작업의 단계를 기록에 남긴다. 중단과 거절은 10초 뒤 화면에서 사라지기 때문이다."""
+        if self.voice.speaker:
+            self.voice.speaker.task(kind, words)
         if kind == "대기":
             return
         took = f" (앞 단계 '{before}' {seconds:.0f}초)" if before and before != "대기" else ""
@@ -296,6 +301,8 @@ class Desk:
     def stop(self, who):
         """로봇을 바로 멈추고, 작업 노드에도 멈추라고 알린다."""
         self.voice.invalidate()
+        if self.voice.speaker:
+            self.voice.speaker.cut()
         count = None
 
         def publish():
@@ -730,6 +737,7 @@ def main():
     thread.start()
     points = Points(os.path.join(settings.DATA_DIR, f"ui_points{'' if args.robot == 'real' else '_' + args.robot}.json"))
     desk = Desk(robot, link, args.robot, points, surface(), Places())
+    desk.voice.speaker = Speaker()
     desk.run()
     desk.say("info", {"fake": "연습용으로 켰습니다. 로봇에 연결하지 않습니다.", "virtual": "가상 모드로 켰습니다.",
                       "remote": "유선랜으로 로봇 노트북과 이어서 켰습니다.", "real": "실제 로봇으로 켰습니다."}[args.robot])

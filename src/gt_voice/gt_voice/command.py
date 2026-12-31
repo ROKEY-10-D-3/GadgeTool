@@ -158,6 +158,12 @@ def halts(text):
     return bool(HALT_ALONE.fullmatch(whole)) and not STOPPED.search(text)
 
 
+def halts_mixed(text):
+    """로봇의 대답과 겹쳐 녹음된 말에 멈추라는 문장이 섞여 있는지. 묻는 말이나 "멈추라고 한 적 없어"는 뺀다."""
+    parts = [(p, re.sub(r'[\W_]', '', p)) for p in re.split(r'(?<=[.!?？])', text)]
+    return any(STOP_IN.search(whole) and not (STOPPED.search(p) or ASKING.search(whole) or NOT_STOP.search(whole)) for p, whole in parts)
+
+
 def stop_action(text):
     """시동어를 뺀 말이 멈춤이나 취소면 'stop', 'cancel'. 다른 말보다 먼저 본다."""
     whole = re.sub(r'[\W_]', '', WAKE.sub('', text))

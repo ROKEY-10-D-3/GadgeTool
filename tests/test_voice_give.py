@@ -8,7 +8,6 @@ from unittest.mock import Mock
 import pytest
 
 from gt_task import give_task as gt
-from gt_task import no_enter as ne
 from gt_task import tool_task as tt
 from gt_voice.command import parse
 
@@ -143,12 +142,11 @@ def test_켜_두고_이어서_칠_수_있음(monkeypatch):
     assert gt.typed(task) and lines                                      # 일하는 동안의 q는 작업이 읽는다
 
 
-def test_Enter_없이_말만으로_건네고_놓은_뒤에는_움직이지_않음(world, monkeypatch):
+def test_Enter_없이_말만으로_건네고_놓은_뒤에는_움직이지_않음(world):
     world.task.quiet = True
-    monkeypatch.setattr(ne, "NOTICE", 0.2)
     assert world.say("망치 줘") == ("완료", "망치를 건넸어요.")
     assert world.arm.asked == [] and world.arm.commands[-1] == "공구를 들고 홈포즈로"
-    assert sum("초 뒤에 움직" in t for _, t in world.states) == 1
+    assert sum("지금 움직여요" in t for _, t in world.states) == 1
 
 
 @pytest.fixture
@@ -159,8 +157,7 @@ def quiet():
     return p
 
 
-def test_Enter를_대신_답하는_것과_멈추는_것(quiet, monkeypatch):
-    monkeypatch.setattr(ne, "NOTICE", 0.0)
+def test_Enter를_대신_답하는_것과_멈추는_것(quiet):
     assert quiet.ask("  걸이판을 찍습니다. Enter = 시작, q = 취소: ", "") == ""
     assert quiet.ask("  찍습니다. 시작하려면 Enter (끝내기 q): ", "") == ""
     assert quiet.ask("  Enter = 다시 기다리기, q = 쥔 채 끝내기: ", "") == ""

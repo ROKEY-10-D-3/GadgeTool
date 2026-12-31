@@ -24,7 +24,7 @@ from gt_voice import talk
 from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import WAKE, Result, halts, parse, stop_action
+from gt_voice.command import WAKE, Result, halts, halts_mixed, parse, stop_action
 from gt_voice.ruler_voice import ANSWER, EARS_ENV, beep, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
@@ -82,6 +82,8 @@ class Button:
 
 
 class ListenNode(Node):
+    speaker = None  # 대답을 소리로 내는 say.Speaker. 쓰는 쪽이 넣는다
+
     def __init__(self, button=None, on_event=None):
         """화면을 붙일 때 button(시작 버튼)과 on_event(종류, 값)를 넘긴다.
         on_event('text', 글)이 True를 돌려주면 화면이 이미 처리한 말이라, 여기서 다시 해석하거나 발행하지 않는다."""
@@ -106,7 +108,7 @@ class ListenNode(Node):
         self._doing = ('', '', 0.0)  # 공구 작업의 (단계, 안내, 받은 시각)
         self.create_subscription(String, 'task_state', self.watch, 10)
         self._halted = None
-        self._stop_ear = StopEar(self.overhear)
+        self._stop_ear = StopEar(self.overhear, busy=4)  # 내 대답이 두 자리를 차지해도 사람의 "멈춰"가 들어갈 자리를 남긴다
         self._camera = Camera()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, '/camera/color/image_raw', lambda msg: self.save(msg, False), qos)
@@ -148,8 +150,13 @@ class ListenNode(Node):
         except Exception as error:
             self.get_logger().warning(f'움직이는 동안의 말을 글로 바꾸지 못함: {error}')
             return
-        if not halts(WAKE.sub('', text)) or ListenNode.doing(self)[0] not in ('이동 중', '확인 중', '확인 대기'):
+        # 내 대답과 겹쳐 녹음되면 "멈춰"만 따로 들리지 않는다. 대답에는 멈추라는 말을 넣지 않으므로 섞여 있기만 해도 멈춘다
+        speaker = getattr(self, 'speaker', None)
+        mixed = speaker is not None and speaker.echo() and halts_mixed(text)
+        if not (halts(WAKE.sub('', text)) or mixed) or ListenNode.doing(self)[0] not in ('이동 중', '확인 중', '확인 대기'):
             return
+        if speaker is not None:
+            speaker.cut()
         ListenNode.forget(self)                                # 묻던 것과 보내려던 명령부터 버린다
         self.get_logger().info(f'시동어 없이 멈춤: "{text}"')
         if hasattr(self._button, 'stop'):
@@ -282,10 +289,11 @@ class ListenNode(Node):
                     ear.reset()
                 self._notify('level', (0.0, noise.threshold))
                 continue
-            noise.add(frame)
+            if not getattr(getattr(self, 'speaker', None), 'talking', False):   # 내 목소리를 주변 소음으로 재면 그다음 "멈춰"를 놓친다
+                noise.add(frame)
             self._notify('level', (rms(frame), noise.threshold))
             if ear:
-                if ListenNode.doing(self)[0] in ('이동 중', '확인 중') and getattr(self._button, 'wake', True):
+                if ListenNode.doing(self)[0] in ('이동 중', '확인 중', '확인 대기') and getattr(self._button, 'wake', True):
                     ear.feed(frame, noise.threshold)
                 else:
                     ear.reset()

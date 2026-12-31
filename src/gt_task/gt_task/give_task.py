@@ -230,8 +230,8 @@ class GiveTask(ToolTask):
 NOISE = re.compile("쉿|쉬|자|어+|음+|응|네|야|저기|그럼|이제|삐+")      # 마이크가 말 앞에 붙여 적는 소리
 
 
-def heard(text, recent=""):
-    """글 한 줄을 명령으로 바꾼다. 되물어야 하면 Stop. recent는 방금 걸라고 한 공구"""
+def heard(text, recent="", tell=lambda words: None):
+    """글 한 줄을 명령으로 바꾼다. 되물어야 하면 Stop. recent는 방금 걸라고 한 공구, tell은 어디에 걸지 알리는 말을 받는다"""
     *before, last = [p for p in (re.sub(r"[\W_]", "", part) for part in re.split(r"[.,!?]", text)) if p] or [""]
     # "쉿! 정리해"처럼 앞에 붙은 감탄사는 버린다. 아는 말만 버려야 "아니, 정리해"나 "망치, 정리해"가 전부 걸기로 바뀌지 않는다
     whole = "".join([p for p in before if not NOISE.fullmatch(p)] + [last])
@@ -247,7 +247,7 @@ def heard(text, recent=""):
         aliases = ToolDB().tool_aliases()
         away = understand(text, aliases, set(range(1, 9)), recent)
         if away and away[0] == "return":
-            return hang_there(text, *away[1:])
+            return hang_there(text, *away[1:], tell)
         if away and away[0] == "home":
             raise Refused("자리를 정하는 말은 사용자 화면에서 해 주세요.")
         if away and away[0] == "ask":
@@ -261,13 +261,15 @@ def heard(text, recent=""):
     return VoiceCommand(action=said.action, tool=said.tool or "")
 
 
-def hang_there(text, tool, nos):
+def hang_there(text, tool, nos, tell=lambda words: None):
     """번호를 말했으면 걸 후크까지 정해 보낸다. 비었는지는 기록이 아니라 로봇이 찍은 사진으로 본다."""
     if not nos:
         why = stores.refusal(Board(SCENE), tool)
         if why:
             raise Refused(why)
-        log.info(f"\"{text}\" → " + stores.words(tool, [], stores.said(text)))
+        words = stores.words(tool, [], stores.said(text))
+        log.info(f"\"{text}\" → {words}")
+        tell(words)
         return VoiceCommand(action="return", tool=tool)
     try:
         places = Places()
@@ -276,7 +278,9 @@ def hang_there(text, tool, nos):
         if why:
             raise Refused(why)
         ids = stores.widen(state, board, tool, nos)
-        log.info(f"\"{text}\" → " + stores.words(tool, stores.numbers(state, ids), stores.said(text)))
+        words = stores.words(tool, stores.numbers(state, ids), stores.said(text))
+        log.info(f"\"{text}\" → {words}")
+        tell(words)
         return VoiceCommand(action="return", tool=tool, hooks=ids)
     except PlaceError as why:
         raise Refused(str(why)) from why
@@ -312,7 +316,7 @@ def main():
     step_option(parser)
     parser.add_argument("--say", metavar="말", help='이 말 하나만 하고 끝낸다. 예: "망치 줘"')
     parser.add_argument("--tug", type=tool_give.parse_pull, default=tool_give.PULL, help="놓을 때까지 당기는 힘(N)")
-    parser.add_argument("--ask", action="store_true", help="움직이기 전에 Enter로 확인받는다. 없으면 말하고 3초 뒤에 움직인다")
+    parser.add_argument("--ask", action="store_true", help="움직이기 전에 Enter로 확인받는다. 없으면 알리고 바로 움직인다")
     parser.add_argument("--quick", type=quick, default=QUICK, metavar="배", help="빈 곳을 크게 돌 때의 속도(1~2.5배, 처음 값 2.5). 집기와 걸기는 그대로다")
     parser.add_argument("--record", action="store_true", help="찾은 자리와 옮긴 결과를 Neo4j에 적는다. 없으면 읽기만 한다")
     args = parser.parse_args(remove_ros_args()[1:])

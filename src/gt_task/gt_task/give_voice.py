@@ -12,6 +12,7 @@ from gt_interfaces.msg import VoiceCommand
 from gt_task.give_task import Refused, heard
 from gt_task.mic_bar import MicBar
 from gt_voice.listen_node import WAKE, ListenNode
+from gt_voice.say import Speaker, reply
 
 
 WAIT = 20.0                   # 걸라고 한 뒤 이만큼(초)은 "아니"와 "아니, 5번에 걸어"를 그 공구 이야기로 듣는다
@@ -22,12 +23,24 @@ class GiveVoice(ListenNode):
     last = (0.0, "")          # (언제까지, 방금 걸라고 한 공구)
 
     def __init__(self):
-        self.bar = MicBar()
+        self.bar, self.speaker = MicBar(), Speaker()
         super().__init__(on_event=self.event)
+
+    def watch(self, message):
+        super().watch(message)
+        kind, text, _ = self._doing
+        if message.data.startswith("[tool_task] "):
+            self.speaker.task(kind, text)
 
     def event(self, kind, value=None):
         """걸라는 말이면 바로 보내고 True. 나머지는 listen이 원래대로 처리한다."""
         self.bar.event(kind, value)
+        say = self.speaker.say
+        self.speaker.hear(kind)
+        if kind in ("ask", "error"):
+            say(value)
+        elif kind == "command":
+            say(reply(*value))
         if kind != "text" or not value:
             return None
         text = WAKE.sub("", value).strip()
@@ -39,9 +52,11 @@ class GiveVoice(ListenNode):
             self.get_logger().info("명령 발행: action=cancel")
             return True
         try:
-            said = heard(text, recent if fresh else "")
+            words = []
+            said = heard(text, recent if fresh else "", words.append)
         except Refused as why:
             self.get_logger().warning(str(why))
+            say(str(why))
             return True
         except Stop:
             return None
@@ -49,6 +64,7 @@ class GiveVoice(ListenNode):
             return None
         self.last = time.monotonic() + WAIT, said.tool
         self._publisher.publish(said)
+        say(words[0] if words else reply(said.action))
         self.get_logger().info(f"명령 발행: action={said.action}, tool={said.tool or ('걸이판' if said.action == 'check' else '전부')}")
         return True
 
