@@ -69,7 +69,7 @@ def convert(folder):
         found = json.load(f)
     info = f"점 {n:,}개, 책상 높이 {found['bench']['height']}mm" + (f", 걸이판 기울기 {found['rack']['lean']}도" if "rack" in found else "")
     data = base64.b64encode(row["p"].tobytes() + row["c"].tobytes()).decode()
-    page = PAGE.replace("INFO", info).replace("COUNT", str(n)).replace("LINES", json.dumps(lines(found))).replace("DATA", data)
+    page = PAGE.replace("INFO", info).replace("COUNT", str(n)).replace("L=LINES", "L=" + json.dumps(lines(found))).replace("DATA", data)
     with open(f"{folder}/cloud.html", "w") as f:
         f.write(page)
     return f"{folder}/cloud.html"
