@@ -25,15 +25,15 @@ from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
 from gt_voice.command import WAKE, Result, halts, halts_mixed, parse, stop_action
-from gt_voice.ruler_voice import ANSWER, EARS_ENV, beep, mend
+from gt_voice.ruler_voice import ANSWER, EARS_ENV, chime, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
-from gt_voice.wake import LocalEar, ModelWake, SpeechWake
+from gt_voice.wake import BothWake, LocalEar, ModelWake, SpeechWake
 
 # 화면의 취소와 poll이 대화를 동시에 바꾸지 않게 한다. 조회 중에는 잡지 않는다.
 _DIALOG = threading.RLock()
 
-# 수업에서 받은 "헬로 로키" 모델. "하이 가제툴"을 듣는 인식기(GT_EARS_ENV)가 없을 때 쓴다.
+# 수업에서 받은 "헬로 로키" 모델. "가제툴"을 듣는 인식기(GT_EARS_ENV)가 있으면 함께 쓴다.
 DEFAULT_WAKE_MODEL = '~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite'
 
 
@@ -89,7 +89,7 @@ class ListenNode(Node):
         on_event('text', 글)이 True를 돌려주면 화면이 이미 처리한 말이라, 여기서 다시 해석하거나 발행하지 않는다."""
         super().__init__('listen')
         self._notify = on_event or (lambda kind, value=None: None)
-        # auto: "하이 가제툴" 인식기가 있으면 쓰고, 없으면 model. speech, model, button으로 고정할 수 있다
+        # auto: "가제툴" 인식기와 "헬로 로키" 모델 가운데 있는 것을 모두 쓴다. speech, model, button으로 고정할 수 있다
         engine = self.declare_parameter('wake_engine', 'auto').value
         paths = self.declare_parameter('wake_models', [DEFAULT_WAKE_MODEL]).value
         threshold = self.declare_parameter('wake_threshold', 0.3).value
@@ -169,26 +169,36 @@ class ListenNode(Node):
             raise ValueError(f'wake_engine 값이 잘못됨: {engine}')
         if engine == 'button':
             return None
+        speech = None
         if engine == 'speech' or engine == 'auto' and os.path.exists(os.path.join(EARS_ENV, 'bin/python')):
             try:
                 ear = LocalEar()
-                self.get_logger().info(f'시동어: "하이 가제툴" ({ear.device})')
-                return SpeechWake(ear)
+                self.get_logger().info(f'시동어: "가제툴", "하이 가제툴" ({ear.device})')
+                speech = SpeechWake(ear)
             except (OSError, RuntimeError) as error:
                 if engine == 'speech':
                     raise
-                self.get_logger().warning(f'"하이 가제툴" 인식기를 켜지 못함: {error}')
+                self.get_logger().warning(f'"가제툴" 인식기를 켜지 못함: {error}')
+        if engine == 'speech':
+            return speech
 
         paths = [os.path.expanduser(path) for path in paths if path]
         for path in [path for path in paths if not os.path.exists(path)]:
             self.get_logger().warning(f'시동어 모델이 없어 제외함: {path}')
             paths.remove(path)
         if not paths:
-            return None
+            return speech
         known = paths == [os.path.expanduser(DEFAULT_WAKE_MODEL)]
         phrase = '헬로 로키' if known else os.path.splitext(os.path.basename(paths[0]))[0]
+        try:
+            model = ModelWake(paths, threshold, phrase)
+        except Exception as error:
+            if speech is None:
+                raise
+            self.get_logger().warning(f'"{phrase}" 모델을 켜지 못함: {error}')
+            return speech
         self.get_logger().info(f'시동어: "{phrase}"')
-        return ModelWake(paths, threshold, phrase)
+        return BothWake(speech, model, self.get_logger().warning) if speech else model
 
     def save(self, msg, compressed):
         self._camera.save(msg, compressed, self.get_clock().now().nanoseconds / 1e9)
@@ -307,10 +317,10 @@ class ListenNode(Node):
                 self._notify('score', (self._wake.score, self._wake.threshold))
             if heard:
                 self.get_logger().info(f'시동어로 시동: {heard.name}')
-                beep(880)
+                chime()
                 if heard.audio is not None:  # "하이 가제툴, 망치 줘"처럼 이어서 말했다
                     return heard.audio
-                ignore_sec = 0.3  # 시동어 끝소리와 삐 소리를 명령의 시작으로 보지 않는다
+                ignore_sec = 0.4  # 시동어 끝소리와 띠링 소리를 명령의 시작으로 보지 않는다
                 break
 
         self.get_logger().info('말씀하세요')

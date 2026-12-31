@@ -23,8 +23,10 @@ def out(tmp_path, monkeypatch):
             if stop():
                 played.append("그침")
                 return
-    speaker = s.Speaker(lambda t: made.append(t) or t.encode("utf-16-le"), play, str(tmp_path))
-    return SimpleNamespace(speaker=speaker, made=made, played=played, hold=hold)
+    voice = Mock(make=lambda t: made.append(t) or np.frombuffer(t.encode("utf-16-le"), np.int16))
+    voice.name = "시험"
+    speaker = s.Speaker([voice], play, str(tmp_path))
+    return SimpleNamespace(speaker=speaker, made=made, played=played, hold=hold, folder=tmp_path)
 
 
 def until(check):
@@ -102,11 +104,16 @@ def test_움직이기_시작하면_밀린_대답은_버리고_결과는_말함(o
 
 
 def test_소리를_못_내도_다음_말을_함(out):
-    out.speaker.make = Mock(side_effect=OSError("인터넷 없음"))
-    out.speaker.spare = Mock(make=Mock(side_effect=[OSError("espeak-ng 없음"), "둘째 대답".encode("utf-16-le")]))
+    best = Mock(make=Mock(side_effect=OSError("인터넷 없음")))
+    last = Mock(make=Mock(side_effect=[OSError("espeak-ng 없음"), np.frombuffer("둘째 대답".encode("utf-16-le"), np.int16)]))
+    best.name, last.name = "좋은 목소리", ""
+    out.speaker.voices = [best, last]
     out.speaker.say("첫 대답이에요.")
+    assert until(lambda: last.make.call_count == 1)
+    time.sleep(0.05)
+    out.speaker.rest.pop(last)
     out.speaker.say("둘째 대답이에요.")
-    assert until(lambda: out.played == ["둘째 대답"]) and out.speaker.make.call_count == 1
+    assert until(lambda: out.played == ["둘째 대답"]) and best.make.call_count == 1 and not list(out.folder.iterdir())
 
 
 def test_말하는_중에_불러도_결과는_나중에_말함(out):
@@ -125,9 +132,9 @@ def test_켤_때_이미_잠겨_있으면_말함(out):
 def test_끄면_말하지_않음(monkeypatch, tmp_path):
     monkeypatch.setenv("GT_SPEAK", "0")
     make = Mock()
-    s.Speaker(make, Mock(), str(tmp_path)).say("망치를 건넸어요.")
+    s.Speaker([make], Mock(), str(tmp_path)).say("망치를 건넸어요.")
     time.sleep(0.05)
-    assert not make.called
+    assert not make.make.called
 
 
 @pytest.mark.parametrize("text, echo, stops", [
@@ -162,3 +169,47 @@ def test_멈추면_움직인다는_안내도_버림(out):
     out.speaker.listening = False
     time.sleep(0.15)
     assert out.played == []
+
+
+def test_OpenAI_목소리는_따로_키를_넣었을_때만(monkeypatch, tmp_path):
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", Mock())
+    openai.OpenAI.return_value.audio.speech.create.return_value.content = b"\1\0" * 2400
+    monkeypatch.delenv("GT_SPEAK_KEY", raising=False)
+    assert [type(v) for v in s.Speaker(folder=str(tmp_path)).voices] == [s.Supertonic, s.Espeak]
+    monkeypatch.setenv("GT_SPEAK_KEY", "my-key")
+    voices = s.Speaker(folder=str(tmp_path)).voices
+    assert [type(v) for v in voices] == [s.OpenAIVoice, s.Supertonic, s.Espeak]
+    assert len(voices[0].make("네.")) == 4410 and openai.OpenAI.call_args.kwargs["api_key"] == "my-key"
+
+
+FAKE = """#!/usr/bin/env python3
+import struct, sys
+for line in sys.stdin.buffer:
+    text = line.decode().strip()
+    if text == "꺼짐":
+        sys.exit(1)
+    if text != "늦음":
+        data = b"" if text == "실패" else text.encode("utf-16-le")
+        sys.stdout.buffer.write(struct.pack("<I", len(data)) + data)
+        sys.stdout.buffer.flush()
+"""
+
+
+def test_따로_도는_목소리가_꺼지거나_늦어도_다시_켬(monkeypatch, tmp_path):
+    (tmp_path / "bin").mkdir()
+    python = tmp_path / "bin/python"
+    python.write_text(FAKE)
+    python.chmod(0o755)
+    monkeypatch.setenv("GT_TTS_ENV", str(tmp_path))
+    voice = s.Supertonic(wait=1.0)
+
+    def said(text):
+        return bytes(voice.make(text)).decode("utf-16-le")
+    assert said("망치를\n건넸어요.") == "망치를 건넸어요."
+    for text, error in (("실패", RuntimeError), ("꺼짐", EOFError), ("늦음", TimeoutError)):
+        with pytest.raises(error):
+            voice.make(text)
+        assert said("다음 말") == "다음 말"
+    voice.work.stdin.close()
+    voice.work.wait(3)

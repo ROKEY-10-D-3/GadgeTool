@@ -6,6 +6,7 @@ import time
 
 from gt_voice.advice import CUT, CUTTING, LABELS, Seen, WAIT, YES, material_in, pick, ruler_in
 from gt_voice.command import Result
+from gt_voice.talk import tools_in
 
 LIMIT = 15.0
 RETRY = '뜻을 확인하지 못했어요. 필요한 공구와 할 일을 다시 말해 주세요.'
@@ -19,6 +20,7 @@ present와 absent는 작업 영역의 사진이나 사용자 말로만 판단한
 전달은 deliver, 제자리에 걸기는 return. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
 '선 그을 동안 잡고 있어', '안 움직이게 해 줘'는 자 고정, '다 그었어'는 놓기다. 칼로 자를 때 자 고정은 거절한다.
 걸이판이나 후크에 무엇이 있는지 물으면 rack_state로 확인하고 ask_user로 답한다. 기록에 없으면 모른다고 한다.
+검은 몽키와 파란 몽키 말고는 공구가 종류마다 하나뿐이다. 이름을 말했으면 어떤 것인지 묻지 말고 propose로 끝낸다.
 부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
 
 
@@ -41,6 +43,8 @@ TOOLS = [
 ]
 KEYS = {t['function']['name']: set(t['function']['parameters']['required']) for t in TOOLS}
 CUT_WORDS = re.compile('자르|자를때|자를준비|잘라|자른|자름|재단|오리|오려|절단|컷팅|커팅|가위질')
+WHICH = re.compile('어떤|어느|무슨')
+NOT = re.compile('말고|지마|지말|않|안줘')
 STOP = re.compile('멈춰|멈추|취소|정지|스톱')
 
 
@@ -58,6 +62,11 @@ class Agent:
             choices, missing = pick(self.db.needs(CUT).get(material, []), there)
             if action != 'deliver' or missing or choices != [tool]:
                 raise ValueError
+
+    def only(self, text):
+        """말에 나온 공구가 하나로 정해지면 그 이름"""
+        found = tools_in(text, self.db.tool_aliases())[1]
+        return next(iter(found[0])) if len(found) == 1 and len(found[0]) == 1 else ''
 
     def hear(self, text, deadline=None):
         calls = []
@@ -111,6 +120,10 @@ class Agent:
             calls.append(name)
             trace = ', '.join(calls)
             if name == 'ask_user':
+                if WHICH.search(args['question']) and not cutting and not NOT.search(whole) and (tool := self.only(text)):      # 하나뿐인 공구를 어느 것이냐고 물었다
+                    say = f'{trace} — {tool} 하나뿐이라 그것을 제안'
+                    self.pending = time.monotonic() + WAIT, 'deliver', tool, None, {}, say
+                    return Result(ask=f'{LABELS.get(tool, tool)} 가져다 드릴까요?', say=say)
                 return Result(ask=args['question'], say=f"{trace} — {args['question']}")
             if name == 'propose':
                 action, tool, reason = args['action'], args['tool'], args['reason']

@@ -3,7 +3,8 @@
   python3 -m gt_voice.say 망치는 3, 4번에 걸칠게요.     한 문장을 들어 본다
   python3 -m gt_voice.say --prepare                     자주 쓰는 대답을 미리 만들어 둔다(소리는 내지 않는다)
 
-글은 OpenAI로 보내 소리로 바꾸고 GT_DATA_DIR/voice에 남겨, 같은 말은 인터넷 없이 바로 나온다. OpenAI를 쓸 수 없으면 노트북의 espeak-ng로 말한다.
+노트북 안의 Supertonic(say_ko.py)이 GT_SPEAK_VOICE(기본 F1) 목소리로 만들고, 안 되면 espeak-ng로 말한다. 인터넷이 필요 없다.
+GT_SPEAK_KEY에 OpenAI 키를 넣으면 OpenAI 목소리를 먼저 쓴다. 만든 소리는 GT_DATA_DIR/voice에 남겨 같은 말은 바로 나온다.
 GT_SPEAK=0이면 말하지 않는다.
 """
 import ctypes
@@ -11,6 +12,9 @@ import hashlib
 import os
 import queue
 import re
+import select
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -25,11 +29,12 @@ from gt_voice.tools import NAMES
 log = get_logger("say")
 MODEL, VOICE = "gpt-4o-mini-tts", "coral"
 TONE = "한국어로 또렷하고 친절하게, 조금 빠르게 말한다. 작업을 돕는 로봇의 짧은 대답이다."
-RATE = 24000                  # OpenAI가 pcm으로 주는 소리: 24kHz, 16비트, 한 채널
+RATE = 44100                  # 내보내는 소리: 44.1kHz, 16비트, 한 채널
 BLOCK = RATE // 20            # 0.05초씩 내보내 그만하라면 바로 그친다
 LATE = 8.0                    # 이보다 오래 밀린 대답은 이미 지난 이야기라 버린다(초)
 ECHO = 10.0                   # 말이 끝나고 이만큼(초)은 마이크에 내 목소리가 섞였을 수 있다. 녹음과 글로 바꾸는 시간을 더한 값
-REST = 60.0                   # OpenAI가 안 되면 이만큼(초)은 다시 묻지 않는다
+REST = 60.0                   # 목소리 하나가 안 되면 이만큼(초)은 다음 목소리를 쓴다
+WAIT = 30.0                   # Supertonic을 켜고 한 문장을 만들 때까지 기다리는 시간(초). 모델을 받을 때는 --prepare로 기다린다
 DONE = ("완료", "취소", "거절", "중단", "잠김")
 Line = namedtuple("Line", "text at turn kind")
 # kind: "결과"는 밀려도 버리지 않는다. "안내"는 움직이는 중에도 말하지만 멈추면 버린다. 나머지는 ""
@@ -61,10 +66,70 @@ def news(kind, text):
     return ""
 
 
-class Espeak:
-    """노트북 안의 espeak-ng. 기계 같은 소리지만 인터넷이 필요 없다."""
+def fit(audio, rate):
+    """소리를 내보내는 빠르기로 맞춘다."""
+    at = np.arange(int(len(audio) * RATE / rate)) * rate / RATE
+    return np.interp(at, np.arange(len(audio)), audio).astype(np.int16)
 
-    def __init__(self):
+
+class OpenAIVoice:
+    """OpenAI의 목소리. 말할 글이 인터넷으로 나간다."""
+    name, client = "|".join((MODEL, VOICE, TONE)), None
+
+    def make(self, text):
+        if self.client is None:
+            from openai import OpenAI
+            self.client = OpenAI(api_key=os.environ["GT_SPEAK_KEY"], timeout=6.0, max_retries=0)
+        data = self.client.audio.speech.create(model=MODEL, voice=VOICE, instructions=TONE, input=text, response_format="pcm").content
+        return fit(np.frombuffer(data[:len(data) // 2 * 2], np.int16), 24000)      # 24kHz 16비트로 준다
+
+
+class Supertonic:
+    """노트북 안의 한국어 목소리. 따로 만든 파이썬 환경(GT_TTS_ENV)에서 돈다."""
+
+    def __init__(self, wait=WAIT):
+        self.voice, self.wait, self.work = os.getenv("GT_SPEAK_VOICE") or "F1", wait, None
+        self.name = f"supertonic-3|{self.voice}"
+
+    def start(self):
+        python = os.path.join(os.path.expanduser(os.getenv("GT_TTS_ENV", "~/gadgetool_data/tts_env")), "bin/python")
+        here = os.path.dirname(os.path.abspath(__file__))
+        self.work = subprocess.Popen(["nice", "-n", "5", python, "-B", os.path.join(here, "say_ko.py"), self.voice],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+
+    def make(self, text):
+        if self.work is None or self.work.poll() is not None:
+            self.start()
+        try:
+            self.work.stdin.write(" ".join(text.split()).encode() + b"\n")
+            until = time.monotonic() + self.wait
+            size = struct.unpack("<I", self.read(4, until))[0]
+            if not size:
+                raise RuntimeError("Supertonic이 소리를 만들지 못했습니다")
+            return np.frombuffer(self.read(size, until), np.int16)
+        except (OSError, TimeoutError, EOFError):            # 늦게 온 소리가 다음 말에 섞이지 않게 새로 켠다
+            self.work.kill()
+            self.work.wait()
+            self.work = None
+            raise
+
+    def read(self, size, until):
+        data = b""
+        while len(data) < size:
+            if not select.select([self.work.stdout], [], [], max(0.0, until - time.monotonic()))[0]:
+                raise TimeoutError("Supertonic이 답하지 않습니다")
+            more = os.read(self.work.stdout.fileno(), size - len(data))
+            if not more:
+                raise EOFError("Supertonic이 꺼졌습니다. GT_TTS_ENV를 확인하세요(docs/setup.md)")
+            data += more
+        return data
+
+
+class Espeak:
+    """노트북 안의 espeak-ng. 기계 같은 소리지만 따로 준비할 것이 없다."""
+    name, lib = "", None      # 이름이 없으면 저장하지 않는다. 제대로 된 목소리가 돌아오면 그것으로 말한다
+
+    def start(self):
         self.lib = ctypes.CDLL("libespeak-ng.so.1")
         self.rate = self.lib.espeak_Initialize(2, 0, None, 0)                    # 2: 스피커로 내지 않고 소리 값만 받는다
         if self.rate <= 0 or self.lib.espeak_SetVoiceByName(b"ko"):
@@ -79,24 +144,25 @@ class Espeak:
         return 0
 
     def make(self, text):
+        if self.lib is None:
+            self.start()
         self.parts.clear()
         data = text.encode() + b"\0"
         if self.lib.espeak_Synth(data, ctypes.c_size_t(len(data)), 0, 1, 0, 1, None, None) or not self.parts:      # 1: UTF-8
             raise RuntimeError("espeak-ng가 소리를 만들지 못했습니다")
-        audio = np.concatenate(self.parts)
-        at = np.arange(int(len(audio) * RATE / self.rate)) * self.rate / RATE
-        return np.interp(at, np.arange(len(audio)), audio).astype(np.int16)
+        return fit(np.concatenate(self.parts), self.rate)
 
 
 class Speaker:
     """말을 차례로 소리 낸다. 부르는 쪽은 기다리지 않는다. 소리를 못 내도 글로는 보이므로 오류를 던지지 않는다."""
 
-    def __init__(self, make=None, play=None, folder=None, spare=None):
-        self.make, self.play = make or self.ask, play or self.sound
+    def __init__(self, voices=None, play=None, folder=None):
+        self.voices = voices or [*([OpenAIVoice()] if os.getenv("GT_SPEAK_KEY") else []), Supertonic(), Espeak()]      # 앞의 것부터 쓴다
+        self.rest = {}                                       # 안 된 목소리를 다시 써 볼 시각
+        self.play = play or self.sound
         self.folder = folder or os.path.join(os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data")), "voice")
-        self.spare, self.rest = spare, float("-inf")         # OpenAI 대신 쓰는 소리, 이 시각까지는 OpenAI에 묻지 않는다
         self.on = os.getenv("GT_SPEAK", "1") != "0"
-        self.lines, self.client = queue.Queue(), None
+        self.lines = queue.Queue()
         self.turn, self.listening, self.talking, self.ended = 0, False, False, float("-inf")
         self.moved = float("-inf")                           # 로봇이 움직이기 시작한 시각
         self.warned = False                                  # 이번 작업에서 움직인다고 알렸는지
@@ -170,34 +236,33 @@ class Speaker:
                     self.ended, self.talking = time.monotonic(), False
 
     def load(self, text):
-        path = os.path.join(self.folder, hashlib.sha1("|".join((MODEL, VOICE, TONE, text)).encode()).hexdigest()[:20] + ".pcm")
-        if os.path.exists(path):
-            with open(path, "rb") as f:
-                return np.frombuffer(f.read(), np.int16)
-        if time.monotonic() < self.rest:
-            return self.local(text)
+        why = None
+        for voice in self.voices:
+            path = os.path.join(self.folder, hashlib.sha1(f"{voice.name}|{RATE}|{text}".encode()).hexdigest()[:20] + ".pcm")
+            if voice.name and os.path.exists(path):
+                with open(path, "rb") as f:
+                    return np.frombuffer(f.read(), np.int16)
+            if time.monotonic() < self.rest.get(voice, 0.0):
+                continue
+            try:
+                audio = voice.make(text)
+            except Exception as error:
+                why, self.rest[voice] = error, time.monotonic() + REST
+                log.warning(f"{type(voice).__name__} 목소리를 쓰지 못했습니다: {error}")
+                continue
+            if voice.name:
+                self.save(path, audio)
+            return audio
+        raise RuntimeError(why or "쓸 수 있는 목소리가 없습니다")
+
+    def save(self, path, audio):
         try:
-            data = self.make(text)
-        except Exception as why:
-            self.rest = time.monotonic() + REST
-            log.warning(f"OpenAI로 소리를 만들지 못해 노트북의 목소리로 말합니다: {why}")
-            return self.local(text)
-        data = data[:len(data) // 2 * 2]
-        os.makedirs(self.folder, exist_ok=True)
-        with open(f"{path}.{os.getpid()}", "wb") as f:       # 쓰다가 꺼져도 잘린 소리가 남지 않게 다 쓴 뒤 이름을 바꾼다
-            f.write(data)
-        os.replace(f"{path}.{os.getpid()}", path)
-        return np.frombuffer(data, np.int16)
-
-    def local(self, text):
-        self.spare = self.spare or Espeak()
-        return self.spare.make(text)
-
-    def ask(self, text):
-        if self.client is None:
-            from openai import OpenAI
-            self.client = OpenAI(timeout=6.0, max_retries=0)  # OPENAI_API_KEY 환경 변수를 쓴다
-        return self.client.audio.speech.create(model=MODEL, voice=VOICE, instructions=TONE, input=text, response_format="pcm").content
+            os.makedirs(self.folder, exist_ok=True)
+            with open(f"{path}.{os.getpid()}", "wb") as f:   # 쓰다가 꺼져도 잘린 소리가 남지 않게 다 쓴 뒤 이름을 바꾼다
+                f.write(bytes(audio))
+            os.replace(f"{path}.{os.getpid()}", path)
+        except OSError as error:
+            log.warning(f"만든 소리를 저장하지 못했습니다: {error}")
 
     def sound(self, audio, stop):
         import sounddevice as sd
@@ -214,7 +279,7 @@ def common():
     tools = "hammer", "wrench", "monkey_wrench", "monkey_wrench_blue"
     return [reply(a) for a in ("tidy", "check", "hold", "release")] + [reply("deliver", t) for t in tools] + [
         MOVING, "손을 떼고 잠시 기다린 뒤, 공구를 잡고 옆으로 살짝 당겨 주세요.", "요청을 취소했어요.",
-        "망치는 3, 4번에 걸칠게요.", *(f"{NAMES[t]}를 건넸어요." for t in tools)]
+        "검은 몽키, 파란 몽키 중 어느 것을 드릴까요?", "망치는 3, 4번에 걸칠게요.", *(f"{NAMES[t]}를 건넸어요." for t in tools)]
 
 
 def main():
@@ -223,12 +288,15 @@ def main():
         print(__doc__)
         return 2
     speaker = Speaker()
+    for voice in speaker.voices:
+        if isinstance(voice, Supertonic):
+            voice.wait = 600.0                               # 처음에는 모델을 받는다
     try:
         if words == ["--prepare"]:
             for text in common():
                 speaker.load(text)
-                if time.monotonic() < speaker.rest:
-                    log.error("미리 만들지 못했습니다. OpenAI 프로젝트에서 음성 모델을 쓸 수 있는지 확인하세요.")
+                if speaker.rest:
+                    log.error("미리 만들지 못했습니다. 위의 까닭과 docs/setup.md를 보세요.")
                     return 1
                 log.info(text)
         else:

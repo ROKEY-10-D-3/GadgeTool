@@ -92,21 +92,35 @@ API 키와 비밀번호는 `.env`에 둔다. 모델 파일은 저장소에 올�
 
 ## 시동어
 
-`listen`과 화면의 기본 설정(`wake_engine=auto`)은 다음 순서로 고른다.
+`listen`, `give-voice`, 화면의 기본 설정(`wake_engine=auto`)은 있는 것을 모두 듣는다. 시동어를 들으면 띠링 소리가 난다.
 
-1. `GT_EARS_ENV`(기본 `~/corecode/RulerHold/ears_env`)에 `bin/python`이 있고 인식기가 켜지면 **하이 가제툴**을 쓴다.
-2. 위 인식기가 없거나 켜지지 않으면 `~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite`로 **헬로 로키**를 듣는다.
-3. 모델도 없으면 화면의 **말하기** 버튼이나 터미널의 Enter를 쓴다.
+- **가제툴**, **하이 가제툴:** `GT_EARS_ENV`에 인식기가 있을 때. "가제툴, 망치 좀 줘"처럼 한 번에 말해도 된다. "하이" 없이 부를 때는 말의 맨 앞이어야 한다. 노트북 안에서 듣고, 부른 말만 OpenAI로 보낸다.
+- **헬로 로키:** `~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite`가 있을 때.
+- 둘 다 없으면 화면의 **말하기** 버튼이나 터미널의 Enter를 쓴다.
 
-두 가지가 모두 있는 PC에서 헬로 로키를 쓰려면 모델을 위 경로에 두고 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
+`GT_EARS_ENV`의 기본은 `~/corecode/RulerHold/ears_env`이고, 없으면 `~/gadgetool_data/ears_env`다. 그래픽카드가 없는 노트북은 아래처럼 준비한다(약 500MB). 말이 끝나고 1~2초 뒤에 반응한다.
+
+```bash
+python3 -m venv ~/gadgetool_data/ears_env && ~/gadgetool_data/ears_env/bin/pip install faster-whisper==1.2.1
+~/gadgetool_data/ears_env/bin/python -c "import os; from faster_whisper import download_model; download_model('base', output_dir=os.path.expanduser('~/gadgetool_data/ears_env/models/base'))"
+```
+
+헬로 로키만 쓰려면 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
 
 ## 스피커 대답
 
-`bin/talk-robot`, `bin/give-voice`, `bin/gt-ui`는 대답을 스피커로도 말한다. 소리는 이 프로그램을 켠 노트북에서 난다. 마이크와 같은 `OPENAI_API_KEY`를 쓰고, 말할 글을 OpenAI로 보내 소리로 바꾼다. 한 번 만든 소리는 `GT_DATA_DIR/voice`에 남아 다음부터 인터넷 없이 바로 나온다. OpenAI를 쓸 수 없으면 노트북의 espeak-ng(`libespeak-ng1`)로 말하고, 스피커도 없으면 글로만 답한다. OpenAI 프로젝트에서 `gpt-4o-mini-tts`를 허용해야 자연스러운 목소리가 난다.
+`bin/talk-robot`, `bin/give-voice`, `bin/gt-ui`는 대답을 스피커로도 말한다. 소리는 이 프로그램을 켠 노트북에서 난다. 노트북 안에서 도는 한국어 목소리 [Supertonic 3](https://github.com/supertone-inc/supertonic)를 쓰므로 키도 인터넷도 필요 없다. 한 번만 준비한다(약 600MB. 모델은 OpenRAIL-M 라이선스).
+
+```bash
+python3 -m venv ~/gadgetool_data/tts_env && ~/gadgetool_data/tts_env/bin/pip install supertonic==1.3.1
+bin/give-voice --say --prepare      # 모델을 받고 자주 쓰는 대답을 미리 만든다
+```
+
+처음 하는 말은 만드는 데 2초쯤 걸리고, 한 번 만든 소리는 `GT_DATA_DIR/voice`에 남아 바로 나온다. 준비하지 않은 노트북은 `libespeak-ng1`의 기계 같은 목소리로 말하고, 그것도 스피커도 없으면 글로만 답한다. 목소리는 `GT_SPEAK_VOICE`(`F1`~`F5`, `M1`~`M5`, 기본 `F1`), 설치한 곳은 `GT_TTS_ENV`로 바꾼다. `.env`의 `GT_SPEAK_KEY`에 음성 모델(`gpt-4o-mini-tts`)을 쓸 수 있는 OpenAI 키를 넣으면 OpenAI 목소리를 먼저 쓴다. 이때는 대답할 글이 OpenAI로 나간다.
 
 ```bash
 bin/give-voice --say "망치는 3, 4번에 걸칠게요."    # 한 문장 들어 보기. 로봇에 연결하지 않는다
-bin/give-voice --say --prepare                      # 자주 쓰는 대답을 미리 만들기
+GT_SPEAK_VOICE=M1 bin/give-voice --say "네, 망치를 가져올게요."    # 다른 목소리
 GT_SPEAK=0 bin/talk-robot                           # 소리 끄기
 ```
 
