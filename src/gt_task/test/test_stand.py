@@ -171,7 +171,7 @@ def test_꽂이_공구는_꽂이로_보냄(monkeypatch, action, tool, went):
     monkeypatch.setattr(give_task.grip, "robot_lock", lambda: threading.Lock())
     monkeypatch.setattr(give_task, "Places", lambda: SimpleNamespace(state=dict))
     monkeypatch.setattr(give_task.settings, "load", dict)
-    monkeypatch.setattr(give_task.tidy, "Tidying", lambda *_: SimpleNamespace(run=lambda t: calls.append("tidy") or ({}, {}, []), stood=["file"]))
+    monkeypatch.setattr(give_task.tidy, "Tidying", lambda *_: SimpleNamespace(run=lambda t, at: calls.append("tidy") or ({}, {}, []), stood=["file"]))
     task = give_task.GiveTask.__new__(give_task.GiveTask)
     task.cancel, task.stuck, task.check_start = threading.Event(), "", lambda: None
     task.pull, task.give = lambda *_: calls.append("pull"), lambda *_: calls.append("give")

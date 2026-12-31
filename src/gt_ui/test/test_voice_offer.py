@@ -287,6 +287,8 @@ def test_걸기_발행_직전_멈춤(screen):
     shelf = screen.shelf
     screen.mode = "real"
     shelf.places.ready.return_value = [4]
+    shelf.places.board.sizes = {"wrench": {"way": "hole"}}
+    shelf.places.state.return_value = {"hooks": [], "homes": {"wrench": ["r2c10-11"]}}
     stopped = shelf.stopped
 
     def pause(*args):
@@ -332,3 +334,19 @@ def test_질문_잠금과_작업_정지_예외에도_직접_정지(screen):
             assert halted.wait(1) and sent.wait(1)
         with pytest.raises(Refused, match="작업 노드"):
             stop.result(2)
+
+
+def test_대답을_소리로도_말함():
+    from collections import deque
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from gt_ui.server import Desk
+    desk = SimpleNamespace(number=0, turns=deque(), voice=SimpleNamespace(speaker=Mock()))
+    say = desk.voice.speaker.say
+    Desk.turn(desk, "말", "망치 줘", "command", "망치 가져다 달라는 말로 이해했어요.", "deliver", "hammer")
+    assert say.call_args.args == ("네, 망치를 가져올게요.",)
+    Desk.turn(desk, "말", "몽키 줘", "ask", "검은 몽키, 파란 몽키 중 어느 것을 드릴까요?")
+    assert say.call_args.args == ("검은 몽키, 파란 몽키 중 어느 것을 드릴까요?",) and say.call_count == 2
+    Desk.turn(desk, "다른 화면", "", "command", "망치 가져다 달라는 말로 이해했어요.", "deliver", "hammer")
+    Desk.turn(desk, "말", "", "miss", "말소리를 듣지 못했어요.")
+    assert say.call_count == 2

@@ -23,7 +23,7 @@ def understood(action, tool):
     return {"deliver": f"{name} 가져다 달라는 말로 이해했어요.", "deliver_left": f"{name} 왼쪽에 가져다 달라는 말로 이해했어요.",
             "deliver_right": f"{name} 오른쪽에 가져다 달라는 말로 이해했어요.", "hold": "자를 눌러 고정해 달라는 말로 이해했어요.",
             "release": "누르던 자를 놓아 달라는 말로 이해했어요.", "cancel": "하던 일을 취소하라는 말로 이해했어요.",
-            "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
+            "check": "걸이판을 직접 보고 오라는 말로 이해했어요.", "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
 
 
 class WakeGate:
@@ -74,6 +74,7 @@ class Voice:
         self.sound = time.monotonic()                        # 마지막으로 소리가 들어온 시각
         self.need, self.said, self.how, self.typed = None, "", "말", []
         self.node = None
+        self.speaker = None                                  # 대답을 소리로 내는 say.Speaker. 서버를 켤 때 넣는다
         self.advisor = Advisor(ToolDB())                     # 음성 노드가 없을 때 "볼트 조이려면 뭐 써?"에 답한다
 
     @property
@@ -92,6 +93,7 @@ class Voice:
             if make is None:
                 from gt_voice.listen_node import ListenNode as make
             node = make(button=self.keys, on_event=self.event)
+            node.speaker = self.speaker
             node.check_front = self.desk.shelf.places is not None
             if getattr(node, "_wake", None) is not None:
                 node._wake = WakeGate(node._wake, self.keys)
@@ -122,6 +124,8 @@ class Voice:
 
     def event(self, kind, value=None):
         """ListenNode가 알려 주는 일. 뜻은 gt_voice/voice_ui.py와 같다. 여기서 처리한 말이면 True를 돌려줘 다시 해석하지 않게 한다."""
+        if self.speaker:
+            self.speaker.hear(kind)
         if kind in ("waiting", "listening", "transcribing"):
             if kind == "waiting":
                 self.phrase, self.level_at = value, time.monotonic()
@@ -224,6 +228,8 @@ class Voice:
         text = str(text or "").strip()[:200]
         if not text:
             return
+        if self.speaker:
+            self.speaker.cut()                               # 새로 시켰으면 하던 대답은 그친다
         advisor = self.advisor
         if self.special("글", text, request) or advisor is not self.advisor:
             return

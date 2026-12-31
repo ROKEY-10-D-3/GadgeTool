@@ -4,10 +4,10 @@
 
   ros2 run gt_voice ruler_voice     말 알아듣기만 시험한다. 로봇과 카메라에 연결하지 않는다.
 
-"하이 가제툴"이라고 부르고 삐 소리가 나면 말한다. 예: "자 좀 잡아줘", "이거 고정해줘" / "놔줘", "다 그었어"
-"하이 가제툴, 자 좀 잡아줘"처럼 한 번에 말해도 된다. 말 대신 글로 쳐도 된다(기다리는 중에만).
+"가제툴"이나 "하이 가제툴"이라고 부르고 삐 소리가 나면 말한다. 예: "자 좀 잡아줘", "이거 고정해줘" / "놔줘", "다 그었어"
+"가제툴, 자 좀 잡아줘"처럼 한 번에 말해도 된다. 말 대신 글로 쳐도 된다(기다리는 중에만).
 
-"하이 가제툴"은 노트북 안에서 알아듣는다(wake_ear.py). "자 좀 잡아줘", "놔줘"처럼 뻔한 말도 그렇다.
+"가제툴"은 노트북 안에서 알아듣는다(wake_ear.py). "자 좀 잡아줘", "놔줘"처럼 뻔한 말도 그렇다.
 그 밖의 말은 부른 말과 그 뒤에 한 말만 OpenAI로 보내 글로 바꾸고 뜻을 판단한다.
 알아들은 글과 판단은 기록 폴더의 log.txt에 남는다.
 """
@@ -34,8 +34,10 @@ from gt_voice.command import WAKE
 log = get_logger("ruler_voice")
 
 VOICE = os.path.expanduser(os.getenv("GT_VOICE_DIR", "~/corecode/VoiceProcessing"))      # 수업의 audio_device.py가 있는 곳
-EARS_ENV = os.path.expanduser(os.getenv("GT_EARS_ENV", "~/corecode/RulerHold/ears_env"))  # faster-whisper를 깐 가상환경
 DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
+EARS_ENV = os.path.expanduser(os.getenv("GT_EARS_ENV", "~/corecode/RulerHold/ears_env"))  # faster-whisper를 깐 가상환경
+if "GT_EARS_ENV" not in os.environ and not os.path.exists(EARS_ENV):
+    EARS_ENV = os.path.join(DATA_DIR, "ears_env")
 RATE, FRAME = 16000, 1280     # 한 조각 0.08초
 HERE = os.path.dirname(os.path.abspath(__file__))
 LATE = 6.0                    # 이보다 오래 밀린 소리는 버린다(초)
@@ -120,6 +122,18 @@ def beep(*tones):
         import sounddevice as sd
         t = np.arange(int(0.12 * 44100)) / 44100
         sd.play(np.concatenate([0.3 * np.sin(2 * np.pi * f * t) for f in tones]).astype(np.float32), 44100)
+    except Exception:                                  # 스피커가 없어도 글로 보인다
+        pass
+
+
+def chime():
+    """시동어를 들었다는 띠링 소리"""
+    try:
+        import sounddevice as sd
+        t = np.arange(int(0.35 * 44100)) / 44100
+        late = np.maximum(t - 0.09, 0)
+        sound = np.sin(2 * np.pi * 1319 * t) * np.exp(-14 * t) + (t > 0.09) * np.sin(2 * np.pi * 1760 * late) * np.exp(-12 * late)
+        sd.play((0.25 * sound).astype(np.float32), 44100)
     except Exception:                                  # 스피커가 없어도 글로 보인다
         pass
 
@@ -312,7 +326,7 @@ def typed():
     return None
 
 
-READY = '기다리는 중입니다. "하이 가제툴"이라고 부르고 삐 소리 뒤에 말하세요. (글로 쳐도 됩니다. 끝내기 = q): '
+READY = '기다리는 중입니다. "가제툴"이라고 부르고 삐 소리 뒤에 말하세요. (글로 쳐도 됩니다. 끝내기 = q): '
 ANSWER = {"release": "지금은 누르고 있는 자가 없습니다.",
           "cut": "칼로 자르는 것은 아직 도와드릴 수 없습니다. 자가 밀리면 다칠 수 있습니다.",
           "none": "자를 고정하라는 말로 알아듣지 못해 움직이지 않습니다."}
@@ -353,7 +367,7 @@ def test():
     log.info("말 알아듣기 시험입니다. 로봇은 움직이지 않습니다.")
     while wait_hold(ears, lambda: time.sleep(0.05)):
         ears.open("holding")
-        log.info('[시험] 누르고 있다고 치겠습니다. "하이 가제툴, 놔줘"처럼 말하거나 Enter: ')
+        log.info('[시험] 누르고 있다고 치겠습니다. "가제툴, 놔줘"처럼 말하거나 Enter: ')
         while True:
             time.sleep(0.05)
             if typed() is not None:

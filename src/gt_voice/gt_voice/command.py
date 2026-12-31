@@ -6,10 +6,11 @@ from typing import NamedTuple
 from gt_voice.tools import NAMES
 
 # 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
-ALIASES = {
-    'monkey_wrench': (NAMES['monkey_wrench'], '몽키', '몽키렌치', '몽키스패너'),
-    'monkey_wrench_blue': (NAMES['monkey_wrench_blue'], '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
+_MORE = {
+    'monkey_wrench': ('몽키', '몽키렌치', '몽키스패너'),
+    'monkey_wrench_blue': ('파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
 }
+ALIASES = {tool: (NAMES[tool], *more) for tool, more in _MORE.items() if tool in NAMES}      # 지운 공구는 뺀다
 # "파란 몽키스패너"를 파란 몽키와 스패너로 나눠 읽지 않게, 색과 이름을 붙인 것도 한 이름으로 본다
 COLORS = {'monkey_wrench': ('검은', '검은색', '검정', '검정색', '까만'), 'monkey_wrench_blue': ('파란', '파란색', '파랑', '파랑색')}
 MONKEYS = tuple(m + kind for m in ('몽키', '멍키', '몽끼') for kind in ('', '렌치', '스패너'))
@@ -32,7 +33,7 @@ _WHERE = '(?:(?:책상|작업대)(?:위)?에|(?:내|제|나)?앞에|가운데(?:
 _ASK = '(?:줘|줘요|주세요|줄래|줄래요|주라|주실래요|줄수있어|줄수있어요|줄수있나|줄수있나요|줄수있을까요?|주실수있나요|주실수있어요|주실수있을까요|주시겠어요|주이소)'
 REQUEST = re.compile(
     '(?:저|그|거기|저기|걸려있는|걸린|거기있는|저기있는)?(?:을|를|이|가|은|는|도|좀|하나만|하나|한개만|한개|빨리|지금|이제|나|나한테|내게|저한테)*'
-    f'(?:(?:{_WHERE})?(?:좀)?(?:가져다|갖다|갖고와|가지고와|가져와|꺼내|빼|내려|집어|건네|전달해)?{_ASK}|{_WHERE}(?:좀)?(?:놔|놓아|갖다놔)(?:줘|주세요|줄래)'
+    f'(?:(?:{_WHERE})?(?:좀)?(?:가져다|갖다|갖고와|가지고와|가져와|꺼내|빼|내려|집어|주워|주워다|건네|전달해)?{_ASK}|{_WHERE}(?:좀)?(?:놔|놓아|갖다놔)(?:줘|주세요|줄래)'
     '|(?:갖고|가지고)와(?:요|라|줄래)?|부탁해요?|부탁합니다|부탁드려요|필요해요?|필요합니다)')
 _POLITE = re.compile('줄래|줄수|주실|주시겠')       # 물음표가 붙어도 부탁인 말. "망치 필요해?"는 묻는 말이다
 
@@ -73,6 +74,17 @@ def distinct_names(tools, aliases):
     return ', '.join(distinct_name(tool, aliases) for tool in sorted(tools))
 
 
+SHADES = {'monkey_wrench': re.compile('검은|검정|까만|까망|블랙'), 'monkey_wrench_blue': re.compile('파란|파랑|파랭|퍼런|블루')}
+_PICK = re.compile(r'(?:색|색깔)?(?:거|것|걸|놈|몽키|멍키)?(?:로|으로|을|를|요|이요)*(?:좀)*(?:줘|줘요|주세요|줄래|가져와|가져다줘|갖다줘)?')
+
+
+def by_color(text, tools):
+    """"어느 것을 드릴까요?"에 "파란 거"라고 색으로만 고른 것. tools 가운데 하나로 정해지지 않으면 빈 문자열"""
+    whole = re.sub(r'[\W_]', '', text)
+    picked = [t for t in tools if t in SHADES and (m := SHADES[t].match(whole)) and _PICK.fullmatch(whole[m.end():])]
+    return picked[0] if len(picked) == 1 else ''
+
+
 def parse(text, aliases):
     """aliases는 {별명: 공구 이름 집합}. 공구 전달(deliver), 자 고정(hold), 놓기(release)를 해석한다."""
     whole = re.sub(r'[\W_]', '', text)
@@ -97,8 +109,8 @@ def parse(text, aliases):
             return Result(ask='어느 쪽에 드릴까요? "망치 왼쪽에 줘"처럼 말해 주세요.')
         rest = re.sub(pattern, take, rest)
 
-    # 음성 인식이 "줘"를 "조, 죠, 져"로 자주 잘못 적는다
-    words = [re.sub(r'[조죠져](요?)$', r'줘\1', word) for word in rest.split()]
+    # 음성 인식이 "줘"를 "조, 죠, 져, 주워"로 자주 잘못 적는다
+    words = [re.sub(r'(?:[조죠져]|주워|^주어)(요?)$', r'줘\1', word) for word in rest.split()]
     sides = {side for word in words for side, name in SIDES.items() if name.fullmatch(word)}
     words = [w for w in words if not any(name.fullmatch(w) for name in SIDES.values())]
     if sides:
@@ -128,8 +140,11 @@ def parse(text, aliases):
     return Result(action='_'.join(['deliver', *sides]), tool=tools.pop())
 
 
-# 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 있으면 받지 않는다(로봇이 움직이므로)
-WAKE = re.compile(r"(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트][\s,.!?야아]*|(?:헬로우?|헤이|hello)[\s,.!]*(?:로키|로끼|rokey)[\s,.!?야아]*", re.I)
+# 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 부르면 말의 맨 앞일 때만 받는다. "우리 가제툴 발표하자"에 로봇이 움직이면 안 된다
+_CALLED = r"(?:[\s,.!?]|[야아](?=[\s,.!?]|$))*"              # "가제툴아, 망치". "가제툴, 아니"의 "아"는 남긴다
+NAME = re.compile(r"[가까카과][제재젯잿젝][\s,.]*[툴톨틀투둘트]")
+WAKE = re.compile(r"(?:(?:하이|하위|헤이|hi|hey)[\s,.!]*|^\W*(?:(?:아이|아|어|음|야|자|저기)[\s,.!]*)?)" + NAME.pattern + _CALLED
+                  + r"|(?:헬로우?|헤이|hello)[\s,.!]*(?:로키|로끼|rokey)" + _CALLED, re.I)
 HALT = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
 CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")
 
@@ -156,6 +171,12 @@ def halts(text):
     """시동어 없이 들어도 멈출 말. 옆 사람과 하는 말에 섞이는 "잠깐, 안 돼"는 넣지 않는다."""
     whole = re.sub(r'[\W_]', '', text)
     return bool(HALT_ALONE.fullmatch(whole)) and not STOPPED.search(text)
+
+
+def halts_mixed(text):
+    """로봇의 대답과 겹쳐 녹음된 말에 멈추라는 문장이 섞여 있는지. 묻는 말이나 "멈추라고 한 적 없어"는 뺀다."""
+    parts = [(p, re.sub(r'[\W_]', '', p)) for p in re.split(r'(?<=[.!?？])', text)]
+    return any(STOP_IN.search(whole) and not (STOPPED.search(p) or ASKING.search(whole) or NOT_STOP.search(whole)) for p, whole in parts)
 
 
 def stop_action(text):

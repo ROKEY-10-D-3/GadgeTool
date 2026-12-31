@@ -1,13 +1,10 @@
-"""말만으로 움직일 때 Enter를 대신 답한다. 시작은 잠깐 알리고 움직이고, 사람이 봐야 하는 일은 멈춘다."""
-import time
-
+"""말만으로 움직일 때 Enter를 대신 답한다. 시작은 알리고 바로 움직이고, 사람이 봐야 하는 일은 멈춘다."""
 from rclpy.logging import get_logger
 
 from gt_control.robot import Stop
 from gt_task.tool_task import Guard
 
 log = get_logger("give_task")
-NOTICE = 3.0                  # 움직이기 전에 알리는 시간(초). 그동안 "멈춰"나 q로 그만둘 수 있다
 GO = ("Enter = 시작", "시작하려면 Enter", "Enter = 홈포즈로(", "수직으로 올라갑니다")      # 말한 사람이 시킨 움직임
 STAY = "공구를 빼고"           # 건넨 뒤. 사람이 바로 앞에 있으므로 움직이지 않고, 다음 명령 때 되돌린다
 
@@ -37,9 +34,6 @@ class NoEnter(Guard):
 
     def notice(self):
         self.told = True
-        log.info(f"{NOTICE:.0f}초 뒤에 움직입니다. 팔에서 떨어지세요. 그만두려면 \"멈춰\" 또는 q")
-        self.tell("확인 대기", f"{NOTICE:.0f}초 뒤에 움직여요. 팔에서 떨어져 주세요.")
-        end = time.monotonic() + NOTICE
-        while time.monotonic() < end:
-            self.check_stop()
-            time.sleep(0.05)
+        log.info("지금 움직입니다. 팔에서 떨어지세요. 그만두려면 \"멈춰\" 또는 q")
+        self.tell("확인 대기", "지금 움직여요. 팔에서 떨어져 주세요.")
+        self.check_stop()

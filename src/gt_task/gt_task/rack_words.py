@@ -2,27 +2,31 @@
 import re
 import time
 
-from gt_task.places import _NUMBERS, _PLEASE, EMPTY, FULL, KOREAN, NAMES, UNKNOWN, PlaceError, named, split
+from gt_task.places import _NUMBERS, _PLEASE, BENCH, EMPTY, FULL, KOREAN, NAMES, UNKNOWN, RACK, PlaceError, named, split
 from gt_voice.command import distinct_names
 
 OLD = 600.0                   # 확인한 지 이만큼(초) 지났으면 지금은 다를 수 있다고 덧붙인다
-_RACK = "걸이판|거치대|후크|고리|걸이|타공판|보드|판"
+_RACK = f"{RACK}|{BENCH}|후크|훅|고리|보드|판"
 _SMALL = f"지금|현재|이제|한번|다시|좀|저기|거기|{_RACK}|에는|에|를|을|은|는|이|가|의|도|들"
 _SEE = "(?:봐봐|봐|보여|확인해봐|확인해|확인|알려|말해|살펴봐)(?:줘|줘봐|줄래|주세요)?요?"
 _HANGING = "(?:걸려|걸린|달려)?(?:있는지|있나|있는거|거|있는공구|공구)|걸렸는지|비었는지|비어있는지"
 _LOOK = re.compile(f"(?:{_SMALL}|뭐|무엇|무슨|어떤|공구|상태|상황|{_HANGING})*(?:{_SEE}|(?:뭐야|뭐있어|(?:걸려|비어|달려)있어|걸렸어|비었어|어때)요?)")
+# 로봇이 직접 보러 가는 말. "뭐 걸려 있어", "상태 알려줘"처럼 묻는 말은 기록으로 답하고 움직이지 않는다
+_CHECK = re.compile(f"(?:지금|이제|한번|다시|좀|직접|가서|카메라로|전체|{RACK}|{BENCH}|후크|훅|를|을|은|는|에|도)*"
+                    "(?:(?:확인|점검|스캔|체크)(?:좀)?(?:해|하고와)|가서(?:좀)?(?:봐|보고와)|보고와)(?:봐)?(?:줘|줄래|주세요|주실래요)?요?")
 _KEEP = re.compile(f"(?:{_SMALL}|상태|상황|모습|이대로|대로|배치|기준|으로|로)*(?:저장|기억|기록){_PLEASE}")
 _SAVED = "저장(?:한|해둔|해놓은|된)?(?:거|것|상태|때)?|아까|그때"
 _DIFF = re.compile(f"(?:{_SMALL}|{_SAVED}|하고|이랑|랑|과|와|상태|뭐)*(?:비교{_PLEASE}|(?:달라진|바뀐|다른)(?:거|것|데|점)(?:이|가)?(?:있어요?|뭐야|{_SEE})?"
                    f"|(?:달라졌|바뀌었|바꼈)(?:어요?|나요?|는지{_SEE}))")
 _DONE = "(?:(?:작업|일)[이은]?다?)?끝났(?:어요?|으니까?)"
-_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
-_WHERE = re.compile("(?:은|는|이|가|지금|좀)*(?:어딨(?:어|지|니|나|냐|노)요?|어디(?:로)?(?:갔어|갔지|갔나|뒀지)요?|(?:지금)?있(?:어요?|나요?|니)$)|(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
+_TIDY = re.compile(f"(?!.*가위)(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
+_WHERE = re.compile("(?:은|는|이|가|지금|좀)*(?:어딨(?:어|지|니|나|냐|노|다고|다구|더라)요?|어디(?:에)?있(?:다고|다구|더라)요?|어디(?:로)?(?:갔어|갔지|갔나|뒀지)요?|(?:지금)?있(?:어요?|나요?|니)$)|(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
 
 
 _ALL = "(?:책상(?:위)?|공구(?:들)?|전부|모두|다|싹)"
 _CLEAR = re.compile(f"(?:이제|좀|을|를|은|는|에|있는|거|것)*{_ALL}(?:{_ALL}|이제|좀|을|를|은|는|에|있는|거|것)*(?:(?:치워|걸어|정리해|정리좀해|정리){_PLEASE}|(?:제자리|원래자리)에?(?:놔|갖다놔|걸어){_PLEASE})")
-_TOOLS = re.compile("(?:지금|여기|걸이판에|거치대에)*(?:(?:무슨|어떤)공구(?:가|들이)?있(?:어|니|나)요?|공구(?:는|가)?(?:뭐|뭐뭐|뭐가)있(?:어|니|나)요?|뭐뭐있(?:어|니|나)요?|공구목록(?:좀)?(?:(?:보여|알려)(?:줘|주세요))?"
+_TOOLS = re.compile(f"(?:지금|여기|(?:{RACK}|{BENCH})에)*"
+                    "(?:(?:무슨|어떤)공구(?:가|들이)?있(?:어|니|나)요?|공구(?:는|가)?(?:뭐|뭐뭐|뭐가)있(?:어|니|나)요?|뭐뭐있(?:어|니|나)요?|공구목록(?:좀)?(?:(?:보여|알려)(?:줘|주세요))?"
                     "|(?:빈|비어있는)(?:후크|자리|고리|데|곳)(?:는|가|이)?(?:어디야|어디있어|있어|있나|몇번이야|알려줘)?요?|걸려있는(?:거|것|공구)(?:들)?(?:다|전부|모두)?(?:말해|알려|읽어|보여)(?:줘|봐|줄래)?)")
 _MISSING = re.compile("(?:뭐가?|혹시|지금)*(?:빠진|없어진|안걸린|안돌아온)(?:거|것|공구)(?:는|가)?(?:없어|없지|있어|있나|뭐야|있는지봐줘|알려줘)?요?|뭐가?(?:바뀌었|달라졌|없어졌|빠졌)(?:어|지)요?")
 
@@ -79,6 +83,14 @@ def numbers(text, known):
     return list(dict.fromkeys(n for d in digits for n in split(d, known)))
 
 
+def checking(text):
+    """걸이판을 보고 오라는 말인지. 로봇이 움직이므로 걸이판을 부르는 말이 있어야 하고, 묻는 말은 뺀다."""
+    whole = re.sub(r"[\W_]", "", text)
+    if len(whole) > 40 or not _CHECK.fullmatch(whole) or not re.search(f"{RACK}|{BENCH}|후크|훅", whole):
+        return False
+    return not re.search(r"[?？]\W*$", text) or bool(re.search("줄래|주실", whole))
+
+
 def understand(text, aliases, known):
     """(말의 종류, 내용). 알려 준 사실은 fact로 확인한 뒤 쓴다. 모르는 말은 None."""
     whole = re.sub(r"[\W_]", "", text)
@@ -101,6 +113,8 @@ def understand(text, aliases, known):
         if missing:
             return "ask", f"{missing[0]}번 후크는 없어요. 있는 번호는 {', '.join(map(str, sorted(known)))}번이에요."
         return "look", nos
+    if checking(text):
+        return "check", []
     rack, saved = re.search(_RACK, whole), re.search("저장|아까|그때", whole)
     if _KEEP.fullmatch(whole) and (rack or re.search("상태|이대로|배치|기준", whole)):
         return "save", []
@@ -171,7 +185,9 @@ def clock(at):
 def checked(at):
     if not at:
         return ""
-    return f" {clock(at)}에 확인했어요." + (" 지금은 다를 수 있어요." if time.time() - at > OLD else "")
+    past = max(0, time.time() - at)
+    ago = next((f"{int(past // unit)}{name} 전" for unit, name in ((86400, "일"), (3600, "시간"), (60, "분")) if past >= unit), "방금")
+    return f" {ago}에 본 기록이라 지금은 다를 수 있어요." if past > OLD else f" {ago}{'에' if ago != '방금' else ''} 확인했어요."
 
 
 def hanging(state):
@@ -212,8 +228,10 @@ def look(state, nos):
 
 def everything(state):
     no = {h["id"]: h["no"] for h in state["hooks"]}
-    out = [f"{named(t, '은는')} {told(no[i] for i in ids)}" for t, ids in hanging(state).items()]
+    sure = {h["id"] for h in state["hooks"] if h.get("state") != UNKNOWN}
+    out = [f"{named(t, '은는')} {told(no[i] for i in ids)}" for t, ids in hanging(state).items() if sure >= set(ids)]
     text = [", ".join(out) + "에 걸려 있어요."] if out else []
+    text += [f"{named(t, '은는')} 전에 {told(no[i] for i in ids)}에 있었는데 지금은 확인하지 못했어요." for t, ids in hanging(state).items() if not sure >= set(ids)]
     for want, words in ((EMPTY, "비어 있어요."), (FULL, "모르는 물건이 있어요."), (UNKNOWN, "아직 상태를 몰라요.")):
         nos = [h["no"] for h in state["hooks"] if h["state"] == want and not h["tools"]]
         if nos:
@@ -222,9 +240,18 @@ def everything(state):
     return " ".join(text) + (checked(min(times)) if times else "")
 
 
+def misplaced(state):
+    """정한 자리와 다른 곳에 걸린 공구들을 알리는 말. 자리는 바꾸지 않는다."""
+    no = {h["id"]: h["no"] for h in state["hooks"]}
+    return " ".join(f"{named(t, '은는')} 정한 자리가 {told(no[i] for i in state['homes'][t] if i in no)}인데 지금 {told(no[i] for i in ids)}에 있어요."
+                    for t, ids in hanging(state).items() if set(state["homes"].get(t, ids)) != set(ids) and set(state["homes"][t]) & set(no))
+
+
 def where(state, tool):
     no, name = {h["id"]: h for h in state["hooks"]}, named(tool, "은는")
     ids = hanging(state).get(tool)
+    if ids and any(no[i].get("state") == UNKNOWN for i in ids):
+        return f"{name} 전에 {told(no[i]['no'] for i in ids)}에 있었는데 지금은 확인하지 못했어요." + checked(seen(no[ids[0]]))
     if ids:
         return f"{name} {told(no[i]['no'] for i in ids)}에 걸려 있어요." + checked(seen(no[ids[0]]))
     lies = next((r for r in state["lying"] if r["tool"] == tool), None)
@@ -330,7 +357,7 @@ def tidy_words(state, steps):
     if not steps and strange(state):
         return f"{told(strange(state))}에 모르는 물건이 있어요. 직접 확인해 주세요.", ""
     if not steps:
-        return ("모두 제자리에 있어요." if state["homes"] else "정해 둔 자리가 아직 없어요. \"망치는 2, 3번에 걸어 놔\"처럼 먼저 정해 주세요."), ""
+        return ("모두 제자리에 있어요." if state["homes"] else "정해 둔 자리가 아직 없어요. \"앞으로 망치는 3번에 걸어 놔\"처럼 먼저 정해 주세요."), ""
     no = {h["id"]: h["no"] for h in state["hooks"]}
     hard = " ".join(f"{named(s['tool'], '은는')} 직접 정리해 주세요. {s['why']}." for s in steps if s["why"])
     easy = [s for s in steps if not s["why"]]

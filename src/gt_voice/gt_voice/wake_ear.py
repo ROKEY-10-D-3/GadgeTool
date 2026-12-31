@@ -28,7 +28,8 @@ def load():
         m.transcribe(np.zeros(16000, np.float32), language="ko")
         return m, "gpu"
     except Exception:
-        return WhisperModel(MODEL, device="cpu", compute_type="int8", cpu_threads=2), "cpu"
+        base = os.path.join(ENV, "models/base")               # CPU에서는 작은 모델이 세 배 빠르다. 시동어를 가리는 데는 충분하다
+        return WhisperModel(base if os.path.exists(base) else MODEL, device="cpu", compute_type="int8", cpu_threads=4), "cpu"
 
 
 model, where = load()

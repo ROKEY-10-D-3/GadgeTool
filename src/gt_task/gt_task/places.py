@@ -33,6 +33,10 @@ class PlaceError(Exception):
     """사용자에게 그대로 보여 줄 이유"""
 
 
+class NoRecord(PlaceError):
+    """달라는 공구나 그 앞을 가린 공구가 어디 있는지 기록이 없다. 걸이판을 찍어 찾는 give_task라면 가져올 수 있다."""
+
+
 def named(tool, after):
     """공구 이름에 받침에 맞는 조사를 붙인다. after: '은는', '이가', '을를'"""
     name = NAMES.get(tool, tool)
@@ -45,10 +49,15 @@ _NUM = "(?:[0-9]+|[일이삼사오육칠팔구])"
 _NUMBERS = re.compile(f"{_NUM}(?:번(?:후크)?(?:하고|이랑|랑|과|와)?|하고|이랑|랑|과|와|{_NUM})*(?<=번)|{_NUM}(?:번|하고|이랑|랑|과|와|{_NUM})*번")
 _PLEASE = "(?:놔|놓아|놔둬|둬|두어|줘|줄래|주세요|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요|해|해줘|해줘요|해주세요|해놔|해둬|해두세요)?"
 _PUT = "(?:놔|놓아|놔둬|둬|두어|놔줘|놓아줘|둬줘|놔주세요|두세요|놓으세요|놔요|둬요)"
-_HANG = re.compile("(?:을|를|은|는|이|가|도|좀|이제|다시|사이|후크|자리|제자리|원래|로|에|에다|에다가)*"
-                   f"(?:(?:걸어|걸쳐|보관|정리){_PLEASE}|(?:갖다|가져다){_PUT}|(?:제자리|원래자리)(?:에|에다|에다가|로)(?:좀)?(?:{_PUT}|놓아주세요|넣어{_PLEASE}))")     # "갖다줘"는 달라는 말이다
+# 걸이판을 부르는 말. "작업대 위에 놔줘"의 작업대는 책상이라, 걸거나 확인하라는 말에서만 걸이판으로 본다
+RACK = "공구걸이대|공구걸이판|공구걸이|걸이대|걸이판|거치대|거치판|타공판|타공보드|페그보드|공구대|공구판|공구보드|작업판|걸이"
+BENCH = "작업대"
+_ON_RACK = re.compile(f"(?:{RACK}|{BENCH}(?=(?:에다가|에다|에)?(?:좀)?(?:[걸꽂꼽끼]|$)))(?:에다가|에다|에|의)?(?!있)")
+_VERB = "걸어|걸쳐|꽂아|꼽아|끼워"      # 말한 방식이 달라도 뜻은 제자리에 두라는 것 하나다(stores.py)
+_HANG = re.compile("(?:을|를|은|는|이|가|도|좀|이제|다시|사이|후크|연필꽂이|꽂이|자리|제자리|원래|로|에|에다|에다가)*"
+                   f"(?:(?:{_VERB}|보관|정리){_PLEASE}|(?:갖다|가져다){_PUT}|(?:제자리|원래자리)(?:에|에다|에다가|로)(?:좀)?(?:{_PUT}|놓아주세요|넣어{_PLEASE}))")     # "갖다줘"는 달라는 말이다
 _HOME = re.compile("(?:자리)?(?:을|를|은|는|이|가|도|좀|이제|앞으로)*(?:자리)?(?:은|는|를)?(?:후크)?(?:사이)?(?:후크)?(?:에|에다|에다가|로|으로)?"
-                   f"(?:(?:걸어|걸쳐|보관|정){_PLEASE}|(?:갖다|가져다){_PUT}|둬|놔|이야|야|이다|입니다|이에요|예요)?")
+                   f"(?:(?:{_VERB}|보관|정리|정){_PLEASE}|(?:갖다|가져다){_PUT}|둬|놔|이야|야|이다|입니다|이에요|예요)?")
 
 
 def split(digits, known):
@@ -56,10 +65,14 @@ def split(digits, known):
     return [int(digits)] if int(digits) in known or len(digits) == 1 else [int(d) for d in digits]
 
 
-def understand(text, aliases, known):
-    """걸이에 관한 말이면 (home, 공구, 번호들), (return, 공구, []), (ask, 되물을 말, []). 아니면 None.
+def understand(text, aliases, known, last=""):
+    """걸이에 관한 말이면 (home, 공구, 번호들), (return, 공구, 번호들), (ask, 되물을 말, []). 아니면 None.
+    "3번에 걸어줘"는 지금 거는 return, "앞으로"나 "자리는"이 붙거나 거는 말이 없으면 자리를 정하는 home이다.
+    last는 방금 걸라고 한 공구다. "아니, 5번에 걸어"처럼 이름 없이 고칠 때 쓴다.
     aliases는 {별명: 공구 이름 집합}, known은 있는 후크 번호들. 모르는 말이 섞이면 None이라 gt_voice가 되묻는다."""
     whole = re.sub(r"[\W_]", "", text)
+    if _NUMBERS.search(whole):
+        whole = re.sub("^아니(?:야|요)?", "", whole)
     pattern = "|".join(map(re.escape, sorted((re.sub(r"\s", "", a) for a in aliases), key=len, reverse=True)))
     plain = {re.sub(r"\s", "", a): t for a, t in aliases.items()}
     found = re.findall(pattern, whole) if pattern else []
@@ -67,10 +80,14 @@ def understand(text, aliases, known):
     tools = set().union(*(plain[f] for f in found))
     number = _NUMBERS.search(rest)
     if number:
-        rest = rest[:number.start()] + rest[number.end():]
+        rest = _ON_RACK.sub("", rest[:number.start()], count=1) + rest[number.end():]
+        tools = tools or ({last} if last else set())
         if not _HOME.fullmatch(rest) or not tools:
             return None
-    elif not _HANG.fullmatch(rest) or re.search(r"(?:놔|놓아|넣어|정리|걸어)\s*[?？]\W*$", text):      # 걸까 묻는 말
+        keep = re.search("앞으로|자리[은는를]|정(?!리)", rest) or not re.search(f"{_VERB}|보관|정리|갖다|가져다|둬|놔", rest)
+    else:
+        rest = _ON_RACK.sub("", rest, count=1)
+    if not number and not _HANG.fullmatch(rest) or number and keep and re.search(r"[?？]\W*$", text) or re.search(rf"(?:놔|놓아|넣어|정리|{_VERB})\s*[?？]\W*$", text):      # 걸까 묻는 말
         return None
     if len(tools) > 1:
         if any(len(plain[f]) > 1 for f in found):
@@ -82,7 +99,7 @@ def understand(text, aliases, known):
         missing = [n for n in nos if n not in known]
         if missing:
             return "ask", f"{missing[0]}번 후크는 없어요. 있는 번호는 {', '.join(map(str, sorted(known)))}번이에요.", []
-        return "home", tools.pop(), nos
+        return "home" if keep else "return", tools.pop(), nos
     if not tools:
         return "ask", "어떤 공구를 걸까요?", []
     return "return", tools.pop(), []
@@ -319,12 +336,12 @@ class Places:
                        ("UNWIND $rows AS row MATCH (t:Tool {name: row.tool}) UNWIND row.ids AS id MATCH (h:Hook {id: id}) MERGE (t)-[r:HOME]->(h) SET r.set_at = $at",
                         {"rows": rows, "at": time.time()}))
 
-    def ready(self, tool):
-        """걸어 달라는 말에 쓸 후크 번호들. 자리가 없거나 다른 공구가 걸려 있으면 PlaceError"""
+    def ready(self, tool, at=()):
+        """걸어 달라는 말에 쓸 후크 번호들. at은 이번에만 걸 후크들이다. 자리가 없거나 다른 공구가 걸려 있으면 PlaceError"""
         now = self.state()
-        ids, name = now["homes"].get(tool, []), NAMES.get(tool, tool)
+        ids, name = list(at) or now["homes"].get(tool, []), NAMES.get(tool, tool)
         if not ids:
-            raise PlaceError(f"{name} 자리가 아직 없어요. \"{name} 2번에 걸어 놔\"처럼 먼저 정해 주세요.")
+            raise PlaceError(f"{name} 자리가 아직 없어요. \"앞으로 {name} 2번에 걸어 놔\"처럼 먼저 정해 주세요.")
         if not set(ids) <= set(self.board.hooks):
             raise PlaceError("DB의 후크가 지금 파일과 달라요. python3 -m gt_task.places sync를 먼저 해 주세요.")
         ok, _, _, why = self.board.fit(tool, ids)
@@ -373,7 +390,7 @@ class Places:
             hung = [(h["id"], t["seen_at"]) for h in now["hooks"] for t in h["tools"] if t["tool"] == name]
             times = [at for _, at in hung] or [r["seen_at"] for r in now["lying"] if r["tool"] == name and r["place"] in ("책상", "table")]
             if not times:
-                raise PlaceError(f"{NAMES.get(name, name)} 위치를 모릅니다. 걸려 있으면 화면의 걸이판에서 알려 주세요.")
+                raise NoRecord(f"{NAMES.get(name, name)} 위치를 모릅니다. 걸려 있으면 화면의 걸이판에서 알려 주세요.")
             step = {"tool": name, "from": [i for i, _ in hung], "to": "table"}
             if any(at is None or time.time() - at >= 600 for at in times):
                 step["recheck"] = True
@@ -392,6 +409,8 @@ class Places:
         ids = list(dict.fromkeys(ids))
         if tool not in NAMES or len(ids) > 2 or any(i not in self.board.hooks for i in ids):
             raise PlaceError("공구나 후크가 잘못되었습니다. 후크는 두 개까지입니다.")
+        if len(ids) > 1 and (sizes := [v["way"] for k, v in self.board.sizes.items() if k in (tool, tool + "_small")]) and "head" not in sizes:
+            raise PlaceError(f"{named(tool, '은는')} 후크 하나에 거는 공구예요. 후크를 하나만 골라 주세요.")      # 이렇게 적히면 다른 공구까지 못 가져온다
         at = time.time() if at is None else at
         outer, backs = [], set()
         for h in self.state()["hooks"]:
