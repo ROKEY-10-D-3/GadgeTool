@@ -2,7 +2,7 @@
 import threading
 import time
 
-from gt_control.robot import STATE_NAMES
+from gt_control.common.robot import STATE_NAMES
 
 from gt_ui.moves import Refused, joint_goal, joint_path, line_goal, speeds
 

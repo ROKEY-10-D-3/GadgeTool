@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import grip_spot as gs
+from gt_control.measure import grip_spot as gs
 from gt_vision.grasp import FACE
 
 

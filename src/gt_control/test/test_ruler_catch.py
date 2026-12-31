@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 from gt_vision.ruler_air import BLANK, Air, AirError
 
-from gt_control.auto_calib import forward
-from gt_control import auto_calib as ac
-from gt_control import ruler_catch as rc
-from gt_control import settings
-from gt_control.posture import problem
-from gt_control.robot import Stop, pose_to_mat
+from gt_control.common.auto_calib import forward
+from gt_control.common import auto_calib as ac
+from gt_control.ruler import ruler_catch as rc
+from gt_control.common import settings
+from gt_control.common.posture import problem
+from gt_control.common.robot import Stop, pose_to_mat
 
 HOME = np.array([0, 0, 90, 0, 90, 0.0])
 CFG = settings.load()

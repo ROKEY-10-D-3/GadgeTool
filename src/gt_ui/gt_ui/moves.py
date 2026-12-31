@@ -7,9 +7,9 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from gt_control.auto_calib import forward
-from gt_control.posture import floor_gap
-from gt_control.robot import pose_to_mat
+from gt_control.common.auto_calib import forward
+from gt_control.common.posture import floor_gap
+from gt_control.common.robot import pose_to_mat
 
 # ---------------------------------------------------------------- 저장한 로봇 위치
 # 관리자가 저장한 로봇 위치. 기록 폴더의 ui_points.json에 남는다.

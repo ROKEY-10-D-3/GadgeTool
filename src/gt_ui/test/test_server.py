@@ -318,7 +318,7 @@ def test_every_level_is_logged(site):
 def test_space(tmp_path, monkeypatch):
     """웹소켓에 관절각과 점을 넣는다. 지도와 카메라가 따로 끊겨도 저장한 맵과 면은 한 번만 보낸다."""
     import numpy as np
-    from gt_control.cloud_view import save_ply
+    from gt_control.common.cloud_view import save_ply
     from gt_ui.links import Link
     from gt_ui.space3d import Space3D
 

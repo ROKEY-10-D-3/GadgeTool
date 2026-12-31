@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from gt_control import hang
+from gt_control.rack import hang
 from gt_task.places import EMPTY, FULL, SCENE, PlaceError, named
 from gt_task.rack_words import told
 from gt_voice.tools import known

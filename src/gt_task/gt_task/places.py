@@ -20,7 +20,7 @@ import urllib.request
 
 from rclpy.logging import get_logger
 
-from gt_control import hang
+from gt_control.rack import hang
 from gt_voice.command import distinct_names
 from gt_voice.tool_repo import snapshot
 from gt_voice.tools import NAMES

@@ -5,7 +5,7 @@ import pytest
 from builtin_interfaces.msg import Time
 from rclpy.qos import ReliabilityPolicy
 
-from gt_control import tool_shoot as shoot
+from gt_control.common import tool_shoot as shoot
 
 
 def test_화면을_닫으면_멈추고_다시_열면_풀림(monkeypatch):
@@ -37,7 +37,7 @@ def test_화면을_닫으면_멈추고_다시_열면_풀림(monkeypatch):
 
 
 def test_보는_사람이_없으면_팔과_그리퍼를_움직이지_않음():
-    from gt_control.tool_pick import Pick
+    from gt_control.pick.tool_pick import Pick
     p = object.__new__(Pick)
     p.web, p.rg, p.robot, p.force = Mock(), Mock(), Mock(), 20
     p.web.lost.return_value = True
@@ -98,7 +98,7 @@ def test_웹캠_이름이_없거나_겹치면_시작하지_않음(monkeypatch, a
 
 
 def test_웹캠이_안_되어도_로봇_촬영은_이어_감(monkeypatch, tmp_path):
-    from gt_control import webcam_shoot
+    from gt_control.measure import webcam_shoot
 
     def broken(names, out):
         raise shoot.Stop("웹캠 없음")

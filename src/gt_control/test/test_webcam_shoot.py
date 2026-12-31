@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import webcam_shoot as w
+from gt_control.measure import webcam_shoot as w
 
 NAMES = ["받침", "볼트"]
 

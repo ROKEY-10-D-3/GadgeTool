@@ -11,10 +11,11 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from gt_control import holder_plan, settings
-from gt_control.clean_map import DOT
-from gt_control.hook_find import HOLE
-from gt_control.space import ARM_BALLS, TOOL_BALLS, body
+from gt_control.common import settings
+from gt_control.holder import holder_plan
+from gt_control.common.clean_map import DOT
+from gt_control.rack.hook_find import HOLE
+from gt_control.common.space import ARM_BALLS, TOOL_BALLS, body
 from gt_task.places import NAMES, STAND
 from gt_ui import hooks, seen, shell
 from rclpy.logging import get_logger
@@ -121,7 +122,7 @@ def load_parts(file, when, limit):
 
 
 def read_ply(file):
-    """gt_control.cloud_view.save_ply가 쓴 파일을 읽는다."""
+    """gt_control.common.cloud_view.save_ply가 쓴 파일을 읽는다."""
     head, data = file.read_bytes().split(b"end_header\n", 1)
     count = int(head.split(b"element vertex ")[1].split()[0])
     points = np.frombuffer(data, [("p", "<f4", 3), ("c", "u1", 3)], count)

@@ -9,10 +9,10 @@ from test_scene_scan import BENCH, TABLE
 from test_tool_pick import SPOT, hammer
 from test_tool_tilt import G, TiltSim, felt, quick  # noqa: F401
 
-from gt_control import tool_balance as tb
-from gt_control import tool_known
-from gt_control import tool_pick as tp
-from gt_control.tool_tilt import Point
+from gt_control.measure import tool_balance as tb
+from gt_control.measure import tool_known
+from gt_control.pick import tool_pick as tp
+from gt_control.measure.tool_tilt import Point
 
 LONG = (-95.0, 95.0)          # 가상 공구의 양 끝(mm). SPOT이 가운데다
 
@@ -234,7 +234,7 @@ def test_판단_웹캠을_믿을_수_없으면_토크만_씀(webcam, note):
 
 
 def test_판단_기준값이_webcam_tilt와_같음():
-    from gt_control import webcam_tilt
+    from gt_control.measure import webcam_tilt
     assert (tb.LEVEL, tb.AGREE) == (webcam_tilt.TILTED, webcam_tilt.AGREE)
 
 

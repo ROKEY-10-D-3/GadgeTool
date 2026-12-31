@@ -1,7 +1,7 @@
 """말만으로 움직일 때 Enter를 대신 답한다. 시작은 알리고 바로 움직이고, 사람이 봐야 하는 일은 멈춘다."""
 from rclpy.logging import get_logger
 
-from gt_control.robot import Stop
+from gt_control.common.robot import Stop
 from gt_task.tool_task import Guard
 
 log = get_logger("give_task")

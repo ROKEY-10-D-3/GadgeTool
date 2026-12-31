@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gt_control import grip
+from gt_control.common import grip
 
 
 class FakeClient:

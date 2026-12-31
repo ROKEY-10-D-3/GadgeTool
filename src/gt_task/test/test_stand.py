@@ -15,9 +15,10 @@ from test_holder_put import SimPut  # noqa: E402
 from test_holder_take import SLOTS, SimTake  # noqa: E402
 from test_scene_scan import TABLE, render  # noqa: E402
 
-from gt_control import holder_plan, holder_take, tool_give  # noqa: E402
-from gt_control.robot import Stop  # noqa: E402
-from gt_control.tool_shoot import HOME  # noqa: E402
+from gt_control.holder import holder_plan, holder_take  # noqa: E402
+from gt_control.pick import tool_give  # noqa: E402
+from gt_control.common.robot import Stop  # noqa: E402
+from gt_control.common.tool_shoot import HOME  # noqa: E402
 from gt_task import give_task, stand, tidy  # noqa: E402
 
 

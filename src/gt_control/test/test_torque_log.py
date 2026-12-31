@@ -5,8 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from gt_control import torque_log
-from gt_control.torque_log import COLUMNS, LogError, parse, problems, save, summarize
+from gt_control.common import torque_log
+from gt_control.common.torque_log import COLUMNS, LogError, parse, problems, save, summarize
 
 
 def rows(count=60, torque=5.0):

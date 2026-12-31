@@ -3,7 +3,7 @@
 처음 보는 공구를 위에서 보고 **중심 근처의 잡기 좋은 곳을 한 번에** 잡는다. 들어서 웹캠으로 기울기를 보고, 무게를 잰다.
 무게중심을 옮겨 잡으며 찾던 `tool_balance` 대신 쓴다(12-29 팀 결정). 이어서 작업할 사람을 위한 안내다.
 
-- 코드: `src/gt_control/gt_control/tool_grab.py`(순서), `grip_spot.py`(잡을 곳 고르기)
+- 코드: `src/gt_control/gt_control/measure/tool_grab.py`(순서), `grip_spot.py`(잡을 곳 고르기)
 - 시험: `src/gt_control/test/test_tool_grab.py`, `test_grip_spot.py`
 - 브랜치: `feat/monkey-neck-grab`(`feat/grip-suitable-spot`에서 이어 고침). 실기 결과는 [field_test.md](field_test.md) 2-2, 진행은 [12-30 일지](devlog/psh-2026-12-30.md)
 
@@ -32,8 +32,8 @@
 ```bash
 source /opt/ros/jazzy/setup.bash && source /opt/cobot2_ws/install/setup.bash   # 손병현 노트북. env.bash만으로는 dsr_msgs2를 못 찾는다
 source env.bash
-python3 -m gt_control.tool_grab check --tool spanner              # 움직이지 않는다. 중심과 잡을 곳만 그린다
-robot-run python3 -m gt_control.tool_grab run --tool spanner      # 로봇이 움직인다. 집기 전에 Enter를 묻는다
+python3 -m gt_control.measure.tool_grab check --tool spanner              # 움직이지 않는다. 중심과 잡을 곳만 그린다
+robot-run python3 -m gt_control.measure.tool_grab run --tool spanner      # 로봇이 움직인다. 집기 전에 Enter를 묻는다
 ```
 
 설치하지 않은 사본에서 돌릴 때는 `PYTHONPATH=<사본>/src/gt_control:<사본>/src/gt_vision:$PYTHONPATH`를 앞에 붙인다.

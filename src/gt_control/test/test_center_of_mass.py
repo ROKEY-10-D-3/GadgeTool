@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from gt_control.center_of_mass import (LoadError, estimate_flipped, estimate_load, fit_center,
+from gt_control.measure.center_of_mass import (LoadError, estimate_flipped, estimate_load, fit_center,
                                        gravity_torque, joint_lines)
 
 POSE = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]  # 그리퍼가 수직 아래를 보는 자세(도)
@@ -15,7 +15,7 @@ def forward(tmp_path_factory):
     # settings가 불러올 때 기록 폴더를 만들므로 임시 폴더로 돌린다
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv('GT_DATA_DIR', str(tmp_path_factory.mktemp('data')))
-        auto_calib = pytest.importorskip('gt_control.auto_calib')
+        auto_calib = pytest.importorskip('gt_control.common.auto_calib')
     return auto_calib.forward
 
 

@@ -5,7 +5,7 @@ from gt_ui.moves import FAR, TIP_LENGTH, TIP_MARGIN, Refused, joint_goal, joint_
 from gt_ui.pendant import SILENCE, Pendant
 from gt_ui.moves import HOME, Points
 from gt_ui.robots import FakeRobot
-from gt_control.robot import pose_to_mat
+from gt_control.common.robot import pose_to_mat
 
 TABLE = 11.6
 READY = [0.0, 0, 90, 0, 90, 0]

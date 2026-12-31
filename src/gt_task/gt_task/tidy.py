@@ -11,15 +11,16 @@ import cv2
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import board_take, grip, hang, hang_run, hook_find, overview, posture, settings
-from gt_control.auto_calib import forward, joints_for
-from gt_control.board_give import spot_tools
-from gt_control.board_return import TIGHT
-from gt_control.photo_eyes import NoEyes, ToolEyes
-from gt_control.robot import Stop
-from gt_control.space import between
-from gt_control.tool_pick import Blocked, look_pose, to_plane
-from gt_control.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
+from gt_control.common import grip, posture, settings
+from gt_control.rack import board_take, hang, hang_run, hook_find, overview
+from gt_control.common.auto_calib import forward, joints_for
+from gt_control.rack.board_give import spot_tools
+from gt_control.rack.board_return import TIGHT
+from gt_control.common.photo_eyes import NoEyes, ToolEyes
+from gt_control.common.robot import Stop
+from gt_control.common.space import between
+from gt_control.pick.tool_pick import Blocked, look_pose, to_plane
+from gt_control.common.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
 from gt_task import stand
 from gt_task.board_cycle import Board, detect
 from gt_task import rack_words, stores

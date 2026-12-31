@@ -132,7 +132,7 @@ def share(robot, team):
 
 def share_webcam(robot, team):
     """고정 웹캠. 화면에서 볼 때만 웹캠을 열어 다른 프로그램이 쓸 수 있게 한다."""
-    from gt_control.webcam_stream import FPS, WebcamStream
+    from gt_control.measure.webcam_stream import FPS, WebcamStream
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import CompressedImage
 

@@ -13,7 +13,7 @@ from fastapi import FastAPI
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gt_task/test"))
 from test_tool_store import World  # noqa: E402
 
-from gt_task import tool_form  # noqa: E402
+from gt_task.tools import tool_form  # noqa: E402
 from gt_ui import tool_page  # noqa: E402
 from gt_ui.server import is_local, same_site  # noqa: E402
 from gt_voice import tool_repo, tools  # noqa: E402

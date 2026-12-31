@@ -4,8 +4,9 @@ from unittest.mock import Mock, mock_open
 import numpy as np
 import pytest
 
-from gt_control import ruler_hold as rl, ruler_hover as rh, tool_shoot as ts
-from gt_control.robot import Stop
+from gt_control.ruler import ruler_hold as rl, ruler_hover as rh
+from gt_control.common import tool_shoot as ts
+from gt_control.common.robot import Stop
 
 
 @pytest.fixture

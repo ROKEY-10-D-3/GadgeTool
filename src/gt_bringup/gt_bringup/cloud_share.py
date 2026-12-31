@@ -55,11 +55,11 @@ def share(robot, team):
     from std_msgs.msg import ColorRGBA, Header
     from visualization_msgs.msg import Marker, MarkerArray
 
-    from gt_control import settings
-    from gt_control.auto_calib import forward
-    from gt_control.scene_scan import cloud
-    from gt_control.space import ARM_BALLS, TOOL_BALLS, body
-    from gt_control.tool_shoot import TCP_LENGTH
+    from gt_control.common import settings
+    from gt_control.common.auto_calib import forward
+    from gt_control.common.scene_scan import cloud
+    from gt_control.common.space import ARM_BALLS, TOOL_BALLS, body
+    from gt_control.common.tool_shoot import TCP_LENGTH
 
     X = np.load(settings.path(settings.load()["calibration"]))
     off, bridge, room = np.eye(4), CvBridge(), Map()

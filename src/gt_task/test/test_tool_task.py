@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 from std_msgs.msg import String
 
-from gt_control import board_return as br
-from gt_control import hang
+from gt_control.rack import board_return as br
+from gt_control.rack import hang
 from gt_task import task_state as ts
 from gt_task import tool_task as tt
 from gt_task.places import EMPTY, FULL, PlaceError, understand
@@ -540,7 +540,7 @@ def test_답이_없던_정지가_다음_작업을_멈추지_않음(task, monkeyp
 @pytest.mark.parametrize("first, later, locked", [("없음", "없음", True), ("없음", "받음", False), ("거부", "없음", False), ("받음", "없음", False)])
 def test_이상으로_멈출_때_정지에_답이_없으면_잠금(task, monkeypatch, first, later, locked):
     """취소하지 않았어도 밀린 정지가 다음 이동에 닿을 수 있다. 거부는 답을 받은 것이다."""
-    from gt_control.robot import Robot
+    from gt_control.common.robot import Robot
     monkeypatch.setattr(tt, "HEARD", 0.2)
     robot, answers = object.__new__(Robot), iter([first])
 
@@ -961,7 +961,7 @@ def test_단계_사이_정지_뒤_명령을_보내지_않음(task, gripper, monk
 
     def run():
         from dsr_msgs2 import srv
-        from gt_control.robot import Robot
+        from gt_control.common.robot import Robot
         while task.job is None:                  # 실제로는 한 스레드가 명령을 차례로 받아, 등록된 뒤에만 정지가 온다
             time.sleep(0.001)
         client = Mock(call_async=start)

@@ -75,7 +75,7 @@ def test_position(monkeypatch):
         return T
 
     settings = Data(load=lambda: {"calibration": "fake"}, path=str)
-    monkeypatch.setitem(sys.modules, "gt_control", Data(settings=settings))
+    monkeypatch.setitem(sys.modules, "gt_control.common", Data(settings=settings))
     monkeypatch.setattr(tools_pub, "flange", flange)
     monkeypatch.setattr(tools_pub, "TCP_LENGTH", 200)
     monkeypatch.setattr(np, "load", lambda path: X)
@@ -106,7 +106,7 @@ def test_position(monkeypatch):
 
 def test_same_as_control():
     """scipy 없이 따로 적은 계산이 로봇 쪽 계산과 같은지"""
-    from gt_control import auto_calib
+    from gt_control.common import auto_calib
     assert tools_pub.TCP_LENGTH == auto_calib.TCP_LENGTH
     for q in ([0, 0, 90, 0, 90, 0], [31, -22, 104, 15, 63, -140], [-80, 40, -70, 200, -95, 10]):
         assert np.allclose(tools_pub.flange(q), auto_calib.forward(q)[-1])

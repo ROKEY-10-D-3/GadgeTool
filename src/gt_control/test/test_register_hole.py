@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from test_scene_scan import K
 
-from gt_control import register_hole as rh
+from gt_control.measure import register_hole as rh
 
 TOP = 25.0                    # 공구 윗면 높이(mm). 책상은 0
 T = np.diag([1., -1., -1., 1.])

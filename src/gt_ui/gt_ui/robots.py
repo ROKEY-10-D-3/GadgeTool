@@ -3,10 +3,10 @@ import threading
 import time
 
 import numpy as np
-from gt_control.auto_calib import forward
-from gt_control import grip
-from gt_control.posture import follow
-from gt_control.robot import PREFIX, Robot, Stop, pose_to_mat
+from gt_control.common.auto_calib import forward
+from gt_control.common import grip
+from gt_control.common.posture import follow
+from gt_control.common.robot import PREFIX, Robot, Stop, pose_to_mat
 from scipy.spatial.transform import Rotation, Slerp
 
 from gt_ui.moves import Refused, mat_to_pose

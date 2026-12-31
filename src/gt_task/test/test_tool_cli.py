@@ -3,9 +3,9 @@
 import pytest
 from test_tool_store import BLUE, SCENE, World, blue
 
-from gt_control import hang
-from gt_task import tool_cli, tool_form
-from gt_task.tool_store import TUNED, StoreError
+from gt_control.rack import hang
+from gt_task.tools import tool_cli, tool_form
+from gt_task.tools.tool_store import TUNED, StoreError
 from gt_voice import tool_repo, tools
 
 
@@ -34,7 +34,7 @@ SET = ["id=monkey_red", "ko=빨간 몽키", "kind=monkey_wrench", "hang.thick=8"
 
 
 def test_손으로_맞추는_모양이_로봇_코드와_같다():
-    from gt_control.board_return import TIGHT
+    from gt_control.rack.board_return import TIGHT
     assert set(TUNED) == set(TIGHT)
 
 

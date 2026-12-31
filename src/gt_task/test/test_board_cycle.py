@@ -6,8 +6,9 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 
-from gt_control import board_return, scene_scan
-from gt_control.overview import Overview
+from gt_control.common import scene_scan
+from gt_control.rack import board_return
+from gt_control.rack.overview import Overview
 from gt_task import board_cycle as b, places
 
 ROOT = Path(__file__).resolve().parents[3]

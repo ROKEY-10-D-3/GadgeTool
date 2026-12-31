@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from gt_control import tool_known as tk
+from gt_control.measure import tool_known as tk
 
 SPANNER = dict(id="wrench_01", kind="wrench", length_mm=206, width_mm=24, weight_g=285)
 BIG = dict(id="wrench_02", kind="wrench", length_mm=250, width_mm=30, weight_g=410)

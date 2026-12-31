@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from gt_control.grasp import CLEAR, tcp_height
-from gt_control.robot import finger_reach
+from gt_control.common.grasp import CLEAR, tcp_height
+from gt_control.common.robot import finger_reach
 
 
 @pytest.mark.parametrize('width', [0, 20, 60, 90])

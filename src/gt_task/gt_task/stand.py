@@ -7,9 +7,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gt_control import holder_plan
-from gt_control.holder_put import PLACE, Put
-from gt_control.holder_take import Take, above, lumps
+from gt_control.holder import holder_plan
+from gt_control.holder.holder_put import PLACE, Put
+from gt_control.holder.holder_take import Take, above, lumps
 from gt_task.laps import Timed
 from gt_task.no_enter import NoEnter
 

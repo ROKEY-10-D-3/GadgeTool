@@ -29,8 +29,9 @@ def take_words(plan):
 
 def blocking(tool, hung):
     """길 계산만 한다. 제어 패키지나 설정이 없는 화면에서도 말은 받는다."""
-    from gt_control import board_take, settings
-    from gt_control.robot import Stop
+    from gt_control.common import settings
+    from gt_control.rack import board_take
+    from gt_control.common.robot import Stop
     try:
         return board_take.blocking(settings.load(), tool, hung[tool], SCENE, [(t, ids) for t, ids in hung.items() if t != tool])
     except Stop as why:

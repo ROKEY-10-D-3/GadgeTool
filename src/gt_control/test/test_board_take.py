@@ -6,11 +6,12 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 
-from gt_control import board_return as br
-from gt_control import board_take as bt
-from gt_control import grip, hang, posture
-from gt_control.robot import Robot, Stop, pose_to_mat
-from gt_control.tool_shoot import HOME, PUSH_LIMIT
+from gt_control.rack import board_return as br
+from gt_control.rack import board_take as bt
+from gt_control.common import grip, posture
+from gt_control.rack import hang
+from gt_control.common.robot import Robot, Stop, pose_to_mat
+from gt_control.common.tool_shoot import HOME, PUSH_LIMIT
 
 SCENE = os.path.join(os.path.dirname(__file__), "scene")
 CFG = dict(table_z=42.639, table_width=1.0)
@@ -391,7 +392,7 @@ def test_순응은_공구_좌표이고_관절_이동_금지(monkeypatch):
     from dsr_msgs2 import srv
     client, event = Mock(), Mock()
     client.call_async.return_value.result.return_value.status = 0
-    monkeypatch.setattr("gt_control.robot.threading", Mock(Event=lambda: event))
+    monkeypatch.setattr("gt_control.common.robot.threading", Mock(Event=lambda: event))
     robot = Robot.__new__(Robot)
     robot.wait = 0.5
     robot.clients = {"force/task_compliance_ctrl": (client, srv.TaskComplianceCtrl),
@@ -603,7 +604,7 @@ def test_낮게_걸렸어도_후크를_넘는_높이는_낮추지_않는다():
 
 def test_TCP와_툴_이름을_그대로_보냄():
     from types import SimpleNamespace
-    from gt_control.robot import Robot
+    from gt_control.common.robot import Robot
 
     sent = []
 

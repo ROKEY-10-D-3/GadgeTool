@@ -84,7 +84,7 @@ def distinct_names(tools, aliases):
     return ', '.join(distinct_name(tool, aliases) for tool in sorted(tools))
 
 
-# 등록한 공구의 색(look.color)을 부르는 말과, 색만 말했을 때 알아듣는 말. 공구에 흔한 색이다. 카메라가 가리는 색은 이 가운데 gt_control.photo_eyes.HUES뿐이다
+# 등록한 공구의 색(look.color)을 부르는 말과, 색만 말했을 때 알아듣는 말. 공구에 흔한 색이다. 카메라가 가리는 색은 이 가운데 gt_control.common.photo_eyes.HUES뿐이다
 SPOKEN = {'red': (('빨간', '빨간색', '빨강', '빨강색'), '빨간|빨강|뻘건|레드'), 'orange': (('주황', '주황색'), '주황|오렌지'),
           'yellow': (('노란', '노란색', '노랑', '노랑색'), '노란|노랑|누런|옐로'), 'green': (('초록', '초록색', '녹색'), '초록|녹색|그린'),
           'blue': (('파란', '파란색', '파랑', '파랑색'), '파란|파랑|파랭|퍼런|블루'), 'purple': (('보라', '보라색'), '보라|퍼플'),

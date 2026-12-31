@@ -13,12 +13,13 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.logging import get_logger
 from rclpy.utilities import remove_ros_args
 
-from gt_control import board_take, grip, settings
-from gt_control.board_return import Return, step_option
-from gt_control.board_look import Look
-from gt_control.board_take import SPOT
-from gt_control.photo_eyes import NoEyes, ToolEyes
-from gt_control.robot import Stop
+from gt_control.common import grip, settings
+from gt_control.rack import board_take
+from gt_control.rack.board_return import Return, step_option
+from gt_control.rack.board_look import Look
+from gt_control.rack.board_take import SPOT
+from gt_control.common.photo_eyes import NoEyes, ToolEyes
+from gt_control.common.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.places import EMPTY, FULL, NAMES, SCENE, PlaceError, Places, named
 from gt_task.task_state import TaskState, question

@@ -1,7 +1,7 @@
 """잰 자리들 가운데 무게중심에 가까운 곳부터 고르는지 본다."""
 from types import SimpleNamespace
 
-from gt_control.hung_look import choices
+from gt_control.rack.hung_look import choices
 
 NAN = float("nan")
 SPOTS = ((40., 3., 13.), (60., 2., 14.), (72., 1., 15.))

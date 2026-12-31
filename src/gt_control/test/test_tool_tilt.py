@@ -8,12 +8,12 @@ import pytest
 from test_scene_scan import BENCH, TABLE, box
 from test_tool_pick import SPOT, Sim, Slips, hammer
 
-from gt_control import tool_pick as tp
-from gt_control import tool_shoot
-from gt_control import tool_tilt as tt
-from gt_control.auto_calib import forward
-from gt_control.center_of_mass import gravity_torque, joint_lines
-from gt_control.grasp import CLEAR
+from gt_control.pick import tool_pick as tp
+from gt_control.common import tool_shoot
+from gt_control.measure import tool_tilt as tt
+from gt_control.common.auto_calib import forward
+from gt_control.measure.center_of_mass import gravity_torque, joint_lines
+from gt_control.common.grasp import CLEAR
 
 G = 9.80665
 
@@ -164,7 +164,7 @@ def test_도는_자리가_화면_밖이면_집지_않음():
 
 
 def test_윤곽은_팔이_멈춘_뒤에_찍은_화면의_것만_씀(tmp_path):
-    from gt_control.tool_eyes import ToolEyes
+    from gt_control.measure.tool_eyes import ToolEyes
     eyes = ToolEyes.__new__(ToolEyes)
     eyes.ready, eyes.proc = True, argparse.Namespace(poll=lambda: None)
     eyes.last = dict(shot=9.0, tools=[dict(outline=[[1, 1]])])

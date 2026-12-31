@@ -9,17 +9,18 @@ import cv2
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import hang, hang_run, overview, settings
-from gt_control.board_look import Look
-from gt_control.board_return import GRIP, Return
-from gt_control.posture import candidates
-from gt_control.board_take import SPOT, lying, no_window
-from gt_control.photo_eyes import NoEyes, ToolEyes
-from gt_control.robot import Stop
-from gt_control.ruler_hover import start
-from gt_control.space import between
-from gt_control.tool_pick import ABOVE, look_pose
-from gt_control.tool_shoot import HOME, TIP, Web
+from gt_control.common import settings
+from gt_control.rack import hang, hang_run, overview
+from gt_control.rack.board_look import Look
+from gt_control.rack.board_return import GRIP, Return
+from gt_control.common.posture import candidates
+from gt_control.rack.board_take import SPOT, lying, no_window
+from gt_control.common.photo_eyes import NoEyes, ToolEyes
+from gt_control.common.robot import Stop
+from gt_control.ruler.ruler_hover import start
+from gt_control.common.space import between
+from gt_control.pick.tool_pick import ABOVE, look_pose
+from gt_control.common.tool_shoot import HOME, TIP, Web
 from gt_vision.hung_where import find
 
 log = get_logger("board_cycle")

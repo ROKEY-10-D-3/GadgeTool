@@ -10,7 +10,7 @@ import time
 
 import rclpy
 
-from gt_control.robot import Stop
+from gt_control.common.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.give_task import Refused, heard
 from gt_voice.command import NO

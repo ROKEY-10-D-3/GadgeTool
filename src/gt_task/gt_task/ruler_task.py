@@ -17,7 +17,7 @@ import time
 import cv2
 from rclpy.logging import get_logger
 
-from gt_control import ruler_hold as rl, ruler_hover as rh
+from gt_control.ruler import ruler_hold as rl, ruler_hover as rh
 from gt_interfaces.msg import VoiceCommand
 from gt_voice.command import parse
 from gt_voice.ruler_voice import COUNT, beep, typed

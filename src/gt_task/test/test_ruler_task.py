@@ -90,7 +90,7 @@ def test_자_멈춤(monkeypatch, stage, action):
 
 
 def test_공구_깊이_대기_중_취소():
-    from gt_control.scene_scan import Scan
+    from gt_control.common.scene_scan import Scan
     from gt_task.tool_task import Guard
 
     class Fake(Guard, Scan):

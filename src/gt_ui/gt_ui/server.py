@@ -26,8 +26,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from gt_control import grip, settings
-from gt_control.robot import STATE_NAMES, Stop
+from gt_control.common import grip, settings
+from gt_control.common.robot import STATE_NAMES, Stop
 from rclpy.logging import get_logger
 
 from gt_task.places import SCENE, PlaceError, Places
@@ -710,7 +710,7 @@ def make_app(desk):
 
 def surface():
     """책상 면의 높이. table_z는 닫힌 손끝이 책상에 닿을 때의 TCP 높이다."""
-    from gt_control.tool_shoot import TIP
+    from gt_control.common.tool_shoot import TIP
     return float(settings.load()["table_z"]) - TIP
 
 

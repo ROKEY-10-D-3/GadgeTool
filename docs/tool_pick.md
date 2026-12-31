@@ -205,7 +205,7 @@ robot-run ros2 run gt_control tool_balance run --tool 이름
 |---|---|
 | `gt_vision/grasp.py` | 공구 윤곽(mm)에서 손잡이 방향, 머리, 잡을 점, 폭을 계산한다 |
 | `gt_vision/grasp_view.py` | [공구 모델](tool_model.md)로 윤곽을 얻고 결과를 화면에 그린다 |
-| `gt_control/grasp.py` | 오므릴수록 내려가는 RG2 손끝을 고려해 TCP 높이를 계산한다. `tool_pick`이 쓴다 |
+| `gt_control/common/grasp.py` | 오므릴수록 내려가는 RG2 손끝을 고려해 TCP 높이를 계산한다. `tool_pick`이 쓴다 |
 
 ### 잡을 점 화면 실행
 

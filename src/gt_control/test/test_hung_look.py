@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from gt_control.hung_look import measure
+from gt_control.rack.hung_look import measure
 
 R = SimpleNamespace(r=np.array([1., 0, 0]), u=np.array([0., -1, 0]), n=np.array([0., 0, -1]))
 HOOKS = [(str(x), x*R.r, "bent") for x in (-25, 25)]

@@ -12,8 +12,8 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import hang
-from gt_control.tool_shoot import TIP
+from gt_control.rack import hang
+from gt_control.common.tool_shoot import TIP
 from gt_task import give_task as gt
 from gt_task import tidy
 from gt_task import tool_task as tt
@@ -723,8 +723,8 @@ def test_마이크_상태를_구분해_보임():
 def test_빨리_움직이라면_빈_곳을_도는_이동만_빨라짐(monkeypatch):
     """처음 값이면 다른 프로그램과 같은 속도다. 후크 앞의 곧은 이동(follow)은 배수를 쓰지 않는다."""
     import inspect
-    from gt_control import board_return
-    from gt_control.scene_scan import SPEED, Scan
+    from gt_control.rack import board_return
+    from gt_control.common.scene_scan import SPEED, Scan
     assert Scan.quick == 1.0 and gt.VoiceGive.quick == 1.0
     assert "quick" not in inspect.getsource(board_return.Return.follow)
     for times in (1.0, 2.0):
@@ -805,8 +805,8 @@ def test_집게발_방향을_머리_모양으로_가림():
 
 
 def test_못_본_곳은_빈_것으로_보고_본_물건은_피함():
-    from gt_control.space import Space, between
-    from gt_control.tool_shoot import HOME
+    from gt_control.common.space import Space, between
+    from gt_control.common.tool_shoot import HOME
     way = between(HOME, np.array([40, 10, 80, 0, 90, 0.0]))
     space = Space(0.0, np.array(HOME, float))
     assert not space.clear(way)                                      # 다른 프로그램은 그대로 막는다

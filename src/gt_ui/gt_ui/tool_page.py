@@ -1,15 +1,16 @@
-"""공구 값을 보고, 등록하고, 고치고, 지우고, 되돌리는 화면(/tools). 검사와 저장은 gt_task.tool_store가 한다(docs/tool_db.md). 로봇은 움직이지 않는다."""
+"""공구 값을 보고, 등록하고, 고치고, 지우고, 되돌리는 화면(/tools). 검사와 저장은 gt_task.tools.tool_store가 한다(docs/tool_db.md). 로봇은 움직이지 않는다."""
 import re
 
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from gt_control import hang
-from gt_control.photo_eyes import HUES
-from gt_task import stores, tool_form, tool_seed
+from gt_control.rack import hang
+from gt_control.common.photo_eyes import HUES
+from gt_task import stores
+from gt_task.tools import tool_form, tool_seed
 from gt_task.places import Board, PlaceError
-from gt_task.tool_store import COLOR, NEED, NewTool, StoreError, ToolStore
+from gt_task.tools.tool_store import COLOR, NEED, NewTool, StoreError, ToolStore
 from gt_voice import tool_repo, tools
 from gt_voice.command import SPOKEN
 

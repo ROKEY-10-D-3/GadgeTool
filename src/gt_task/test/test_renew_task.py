@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from gt_control.robot import Stop
+from gt_control.common.robot import Stop
 from gt_task import give_task as gt
 from gt_task import tool_task as tt
 

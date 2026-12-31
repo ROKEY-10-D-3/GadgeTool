@@ -18,7 +18,7 @@ from gt_vision.grasp_view import MODEL, Table  # noqa: E402
 
 TOOLS = {"hammer", "cutter", "ruler", "screwdriver", "monkey_wrench", "wrench", "file", "square", "saw", "pliers"}
 CORNERS = 60
-# 컨테이너에 scipy가 없어 gt_control.auto_calib의 계산을 쓰지 못한다. 값이 같은지는 시험에서 비교한다.
+# 컨테이너에 scipy가 없어 gt_control.common.auto_calib의 계산을 쓰지 못한다. 값이 같은지는 시험에서 비교한다.
 TCP_LENGTH = 208.4
 LINKS = [((0, 0, 134.5), (0, 0, 0)), ((0, 6.2, 0), (0, -90, -90)), ((411, 0, 0), (0, 0, 90)),
          ((0, -368, 0), (90, 0, 0)), ((0, 0, 0), (-90, 0, 0)), ((0, -121, 0), (90, 0, 0))]
@@ -33,7 +33,7 @@ def turn(axis, degrees):
 
 
 def flange(q):
-    """관절각(도)에서 플랜지의 4x4(mm). gt_control.auto_calib.forward(q)[-1]과 같다."""
+    """관절각(도)에서 플랜지의 4x4(mm). gt_control.common.auto_calib.forward(q)[-1]과 같다."""
     T = np.eye(4)
     for (xyz, (x, y, z)), a in zip(LINKS, q):
         L = np.eye(4)
@@ -49,7 +49,7 @@ def seconds(m):
 def calibration(log):
     try:
         from gt_bringup.cloud_share import joints_at
-        from gt_control import settings
+        from gt_control.common import settings
 
         X = np.load(settings.path(settings.load()["calibration"]))
         if X.shape != (4, 4) or not np.isfinite(X).all() or not np.allclose(X[3], [0, 0, 0, 1]):

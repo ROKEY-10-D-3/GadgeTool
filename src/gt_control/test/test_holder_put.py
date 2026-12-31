@@ -7,11 +7,11 @@ from test_board_return import FakeEyes
 from test_scene_scan import BENCH, TABLE, render
 from test_tool_pick import Sim
 
-from gt_control import holder_put
-from gt_control.auto_calib import forward
-from gt_control.grasp import tip_length
-from gt_control.robot import Stop
-from gt_control.tool_shoot import HOME, TCP_LENGTH
+from gt_control.holder import holder_put
+from gt_control.common.auto_calib import forward
+from gt_control.common.grasp import tip_length
+from gt_control.common.robot import Stop
+from gt_control.common.tool_shoot import HOME, TCP_LENGTH
 
 SCENE = os.path.join(os.path.dirname(__file__), "../../../docs/scene")
 SPOT = np.array([400.0, 40.0])

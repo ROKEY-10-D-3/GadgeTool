@@ -143,7 +143,7 @@ def test_등록한_색으로도_부른다(mongo):
 
 def test_로봇이_가리는_색은_모두_말로도_부를_수_있다():
     from gt_voice import command
-    text = (Path(__file__).resolve().parents[2] / "gt_control/gt_control/photo_eyes.py").read_text()
+    text = (Path(__file__).resolve().parents[2] / "gt_control/gt_control/common/photo_eyes.py").read_text()
     hues = re.search(r"^HUES = (\{.*?\})", text, re.M).group(1)
     assert set(re.findall(r'"(\w+)":', hues)) <= set(command.SPOKEN)
     text = (Path(__file__).resolve().parents[2] / "gt_vision/gt_vision/tool_name.py").read_text()      # 추천 이름에 쓰는 색

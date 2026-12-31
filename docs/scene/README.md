@@ -53,7 +53,7 @@ cd src/gt_ui && python3 -m gt_ui.hooks
 ```bash
 source env.bash
 export PYTHONPATH="$PWD/src/gt_task:$PWD/src/gt_control:$PYTHONPATH"
-python3 -m gt_control.hook_find ~/gadgetool_data/scene_날짜_시각 --picture 후크.png   # 비교만 한다
+python3 -m gt_control.rack.hook_find ~/gadgetool_data/scene_날짜_시각 --picture 후크.png   # 비교만 한다
 python3 -m gt_task.hook_update ~/gadgetool_data/scene_날짜_시각 --picture 후크.png    # 달라진 자리만 묻는다
 ```
 

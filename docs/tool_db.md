@@ -115,11 +115,11 @@ docker exec -i gadgetool-mongo mongorestore --drop --archive < 공구값.bin    
 |---|---|
 | `gt_voice/tool_repo.py` | MongoDB를 직접 아는 유일한 파일. 읽은 값 기억, 사본, 변경 기록 |
 | `gt_voice/tools.py` | 이름표 `NAMES`와 다시 읽기 `refresh()` |
-| `gt_control/hang.py`의 `sizes()` | 걸기 치수. MongoDB가 먼저이고 없으면 파일 |
-| `gt_task/tool_store.py` | 등록, 고치기, 지우기, 되돌리기, 끊긴 변경 마무리 |
-| `gt_task/tool_seed.py` | 원래 공구 12개 옮기기와 전후 비교 |
-| `gt_task/tool_form.py` | 명령과 화면이 함께 쓰는 항목 이름, 잰 기록 읽기, 경고 |
-| `gt_task/tool_cli.py` | `bin/gt-tool` |
+| `gt_control/rack/hang.py`의 `sizes()` | 걸기 치수. MongoDB가 먼저이고 없으면 파일 |
+| `gt_task/tools/tool_store.py` | 등록, 고치기, 지우기, 되돌리기, 끊긴 변경 마무리 |
+| `gt_task/tools/tool_seed.py` | 원래 공구 12개 옮기기와 전후 비교 |
+| `gt_task/tools/tool_form.py` | 명령과 화면이 함께 쓰는 항목 이름, 잰 기록 읽기, 경고 |
+| `gt_task/tools/tool_cli.py` | `bin/gt-tool` |
 | `gt_ui/tool_page.py`, `static/toolbox.*` | 공구함 화면 |
 
 실제 DB 시험은 버려도 되는 DB가 있을 때만 돈다. **두 DB의 내용을 모두 지우므로 팀 DB 주소를 넣지 않는다**(7474와 27017번은 건너뛴다).

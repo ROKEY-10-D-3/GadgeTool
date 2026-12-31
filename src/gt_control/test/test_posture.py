@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from gt_control import posture as p
-from gt_control.auto_calib import LINKS, forward
-from gt_control.tool_shoot import HOME
+from gt_control.common import posture as p
+from gt_control.common.auto_calib import LINKS, forward
+from gt_control.common.tool_shoot import HOME
 
 TABLE = 11.6
 

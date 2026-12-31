@@ -5,9 +5,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gt_control.clean_map import MM, rack_frame
-from gt_control import hook_find
-from gt_control.hook_find import board_pixels, compare, find_hooks, glance, is_one
+from gt_control.common.clean_map import MM, rack_frame
+from gt_control.rack import hook_find
+from gt_control.rack.hook_find import board_pixels, compare, find_hooks, glance, is_one
 
 SCENE = Path(__file__).resolve().parent / "scene"
 

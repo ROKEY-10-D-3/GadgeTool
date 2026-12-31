@@ -9,11 +9,11 @@ from test_scene_scan import BENCH, TABLE, K
 from test_tool_hole import BODY, DROP, SHADE, WALL
 from test_tool_pick import Sim, hammer
 
-from gt_control import board_return, board_take, hang
-from gt_control.auto_calib import forward
-from gt_control.robot import Stop
-from gt_control.tool_pick import look_pose
-from gt_control.tool_shoot import HOME
+from gt_control.rack import board_return, board_take, hang
+from gt_control.common.auto_calib import forward
+from gt_control.common.robot import Stop
+from gt_control.pick.tool_pick import look_pose
+from gt_control.common.tool_shoot import HOME
 
 HUNG = (("hammer", [5, 6]),)          # 몽키는 8번. 렌치는 비켜 있다
 THICK = 12.5

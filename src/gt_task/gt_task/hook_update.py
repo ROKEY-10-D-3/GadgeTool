@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import cv2
 
-from gt_control.hook_find import compare, load, name, picture
+from gt_control.rack.hook_find import compare, load, name, picture
 from gt_task.places import FULL, SCENE, PlaceError, hook_id, revision
 
 HOOKS = Path(SCENE) / "hooks.json"
