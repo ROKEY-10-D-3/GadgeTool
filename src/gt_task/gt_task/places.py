@@ -33,6 +33,10 @@ class PlaceError(Exception):
     """사용자에게 그대로 보여 줄 이유"""
 
 
+class NoRecord(PlaceError):
+    """달라는 공구나 그 앞을 가린 공구가 어디 있는지 기록이 없다. 걸이판을 찍어 찾는 give_task라면 가져올 수 있다."""
+
+
 def named(tool, after):
     """공구 이름에 받침에 맞는 조사를 붙인다. after: '은는', '이가', '을를'"""
     name = NAMES.get(tool, tool)
@@ -386,7 +390,7 @@ class Places:
             hung = [(h["id"], t["seen_at"]) for h in now["hooks"] for t in h["tools"] if t["tool"] == name]
             times = [at for _, at in hung] or [r["seen_at"] for r in now["lying"] if r["tool"] == name and r["place"] in ("책상", "table")]
             if not times:
-                raise PlaceError(f"{NAMES.get(name, name)} 위치를 모릅니다. 걸려 있으면 화면의 걸이판에서 알려 주세요.")
+                raise NoRecord(f"{NAMES.get(name, name)} 위치를 모릅니다. 걸려 있으면 화면의 걸이판에서 알려 주세요.")
             step = {"tool": name, "from": [i for i, _ in hung], "to": "table"}
             if any(at is None or time.time() - at >= 600 for at in times):
                 step["recheck"] = True

@@ -173,3 +173,15 @@ def test_자리_없는_공구는_빈_후크로():
     assert r.tidy(state, BOARD, {})[0]["to"] != [ways[0]]
     unsure = rack((UNKNOWN, []), (FULL, []), (UNKNOWN, []), lying=["wrench"])
     assert "빈 후크가 없어요" in r.tidy(unsure, BOARD, {})[0]["why"]
+
+
+def test_언제_본_것인지_짧게(monkeypatch):
+    monkeypatch.setattr(r.time, "time", lambda: 1e9)
+    assert [r.checked(1e9 - ago) for ago in (5, 120, 7200, 3 * 86400)] == [
+        " 방금 확인했어요.", " 2분 전에 확인했어요.", " 2시간 전에 본 기록이라 지금은 다를 수 있어요.", " 3일 전에 본 기록이라 지금은 다를 수 있어요."]
+    assert r.checked(None) == ""
+
+
+@pytest.mark.parametrize("tail", ["어딨어", "어딨다고", "어디 있다고", "어디 있더라"])
+def test_다시_물어도_같은_뜻(tail):
+    assert r._WHERE.fullmatch(tail.replace(" ", ""))

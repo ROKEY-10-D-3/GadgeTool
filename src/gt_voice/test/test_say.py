@@ -75,7 +75,7 @@ def test_상태는_바뀔_때만_말하고_대답과_겹치지_않음(out):
         out.speaker.task("완료", "망치 걸었어요.")
     assert until(lambda: len(out.played) == 2)
     time.sleep(0.05)
-    assert out.played == ["망치는 3, 4번에 걸칠게요.", "망치 걸었어요."]
+    assert out.played == ["망치는 삼, 사번에 걸칠게요.", "망치 걸었어요."]
 
 
 def test_사람이_말하면_그치고_듣는_동안_말하지_않음(out):
@@ -213,3 +213,18 @@ def test_따로_도는_목소리가_꺼지거나_늦어도_다시_켬(monkeypatc
         assert said("다음 말") == "다음 말"
     voice.work.stdin.close()
     voice.work.wait(3)
+
+
+@pytest.mark.parametrize("text, want", [
+    ("렌치는 8번에 걸려 있어요.", "렌치는 팔번에 걸려 있어요."), ("망치는 3, 4번에 걸칠게요.", "망치는 삼, 사번에 걸칠게요."),
+    ("3일 전에 본 기록이에요.", "삼일 전에 본 기록이에요."), ("2시간 전에", "두 시간 전에"), ("10분 전에", "십분 전에"),
+    ("12-28 19:54에 저장", "십이월 이십팔일 오후 일곱 시 오십사분에 저장"), ("00:05에", "오전 열두 시 오분에"),
+    ("공구 2개, 후크 20개", "공구 두 개, 후크 스무 개"), ("너비 13.5mm", "너비 십삼 점 오밀리미터"), ("1번째", "첫 번째"), ("폭 13mm로", "폭 십삼밀리미터로"), ("6월 105번", "유월 백오번"),
+    ("렌치를 가져올게요.", "렌치를 가져올게요.")])
+def test_숫자는_한글로_읽음(text, want):
+    assert s.aloud(text) == want
+
+
+def test_소리를_만들_때_숫자가_남지_않음(out):
+    out.speaker.say("렌치는 8번에 걸려 있어요.")
+    assert until(lambda: out.played) and out.made == ["렌치는 팔번에 걸려 있어요."]

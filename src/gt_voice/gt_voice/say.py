@@ -50,6 +50,36 @@ def spoken(text):
                     and not STOP_IN.search(re.sub(r"[\W_]", "", p)))
 
 
+def count(n):
+    """8 → 팔, 28 → 이십팔"""
+    out = ""
+    for unit, name in ((1000, "천"), (100, "백"), (10, "십"), (1, "")):
+        d, n = divmod(n, unit)
+        out += ("" if d == 1 and name else " 일이삼사오육칠팔구"[d]) + name if d else ""
+    return out or "영"
+
+
+def tally(n):
+    """개수와 시각을 세는 말. 2 → 두, 19 → 열아홉"""
+    if not 0 < n < 100:
+        return count(n)
+    ten, one = divmod(n, 10)
+    if n == 20:
+        return "스무"
+    return ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"][ten] + ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉"][one]
+
+
+def aloud(text):
+    """숫자를 한글로 바꾼다. 그대로 주면 목소리가 "8번"을 "팔 번"으로 읽지 않을 때가 있다."""
+    text = re.sub(r"(?<!\d)(\d{1,2})-(\d{1,2})(?= \d{1,2}:)", r"\1월 \2일", text)
+    text = re.sub(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)", lambda m: ("오전 " if int(m[1]) < 12 else "오후 ") + f"{(int(m[1]) - 1) % 12 + 1}시" + (f" {int(m[2])}분" if int(m[2]) else ""), text)
+    text = re.sub(r"(?<=\d) ?mm(?![A-Za-z])", "밀리미터", re.sub(r"(?<=\d) ?cm(?![A-Za-z])", "센티미터", text))
+    text = re.sub(r"\b1번째", "첫 번째", re.sub(r"\b6월", "유월", re.sub(r"\b10월", "시월", text)))
+    text = re.sub(r"\d{1,2}(?= ?(?:개|시|명|가지|군데|번째))(?!\d)", lambda m: tally(int(m[0])) + " ", text)
+    text = re.sub(r"(\d{1,4})\.(\d+)", lambda m: count(int(m[1])) + " 점 " + "".join("영일이삼사오육칠팔구"[int(d)] for d in m[2]), text)
+    return re.sub(r"  +", " ", re.sub(r"(?<!\d)\d{1,4}(?!\d)", lambda m: count(int(m[0])), text))
+
+
 def reply(action, tool=""):
     """명령을 알아들었다는 짧은 대답. 멈춤과 취소는 작업 노드가 결과를 알려 주므로 말하지 않는다."""
     name = NAMES.get(tool, tool) or "공구"
@@ -254,7 +284,7 @@ class Speaker:
                     self.ended, self.talking = time.monotonic(), False
 
     def load(self, text):
-        why = None
+        why, text = None, aloud(text)
         for voice in self.voices:
             path = os.path.join(self.folder, hashlib.sha1(f"{voice.name}|{RATE}|{text}".encode()).hexdigest()[:20] + ".pcm")
             if voice.name and os.path.exists(path):

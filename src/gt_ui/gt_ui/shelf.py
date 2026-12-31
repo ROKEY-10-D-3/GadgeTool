@@ -6,7 +6,7 @@ import threading
 import time
 
 from gt_task import hook_update, rack_words, stores
-from gt_task.places import NAMES, SCENE, Board, PlaceError, named, revision, understand
+from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, named, revision, understand
 from gt_task.rack_words import told
 from gt_voice.command import WAKE, parse
 
@@ -292,11 +292,16 @@ class Shelf:
     def deliver(self, how, text, stops, action, tool, confirmed=None):
         """사람이 알려 준 순서와 지금 걸린 곳으로 계산한 가림을 함께 본다."""
         try:
-            plan = self.places.take_plan(tool)
+            try:
+                plan = self.places.take_plan(tool)
+            except NoRecord:
+                return self.search(how, text, stops, action, tool, "위치 기록이 없어")
             state = self.places.state()
             if self.stopped(how, text, stops):
                 return True
             if not plan[-1]["from"]:
+                if plan[-1].get("recheck"):                  # 책상에서 본 지 오래됐다. 그새 걸었을 수 있다
+                    return self.search(how, text, stops, action, tool, "책상에 있던 것이 오래된 기록이라")
                 raise PlaceError(f"{named(tool, '은는')} 이미 책상에 있어요.")
             hung = rack_words.hanging(state)
             fronts = {step["tool"] for step in plan[:-1]}
@@ -331,6 +336,21 @@ class Shelf:
                 return self.stopped(how, text, stops)
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), "", tool)
+        return True
+
+    def search(self, how, text, stops, action, tool, why):
+        """기록으로는 어디 있는지 모른다. 로봇에 보내 걸이판에서 찾게 한다. 찾지 않는 tool_task는 까닭을 말하고 거절한다."""
+        if self.places.board.sizes.get(tool, {"way": "fork"})["way"] == "fork":
+            raise PlaceError(f"{named(tool, '은는')} 아직 걸이판에서 빼지 못해요.")
+        if self.stopped(how, text, stops):
+            return True
+        self.desk.link.send(action, tool)                    # 그 사이 취소했으면 PlaceError
+        link = getattr(self.desk, "desk", self.desk).link
+        ready = getattr(link, "ready", None)
+        off = ready and ready(action) is False or getattr(link, "listeners", lambda: 1)() == 0
+        later = " 연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
+            " 그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if off else ""
+        self.desk.turn(how, text, "command", f"{why} 걸이판에서 {named(tool, '을를')} 찾아볼게요.{later}", action, tool)
         return True
 
     def hang(self, how, text, tool, stops, nos=()):

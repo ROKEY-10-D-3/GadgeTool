@@ -3,6 +3,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from gt_task.places import EMPTY, FULL, Board, PlaceError, Places
@@ -606,3 +607,30 @@ def test_걸이판을_보라는_말만_로봇에_보냄(desk):
     hear(desk, "작업판 확인해 봐")
     hear(desk, "하이 가제툴, 걸이대 확인해 봐")
     assert [tuple(s[:2]) for s in desk.sent] == [("check", "")] * 2
+
+
+def test_위치_기록이_없으면_거절하지_않고_찾아보게_함(desk):
+    from gt_task.places import NoRecord
+    s = desk.shelf
+
+    def unknown(tool):
+        raise NoRecord("위치를 모릅니다.")
+    s.places.take_plan = unknown
+    kind, answer = hear(desk, "망치 줘")[1]
+    assert kind == "command" and "걸이판에서 망치를 찾아볼게요" in answer and desk.sent == [("deliver", "hammer")]
+    kind, answer = hear(desk, "롱노즈 줘")[1]
+    assert kind == "error" and "아직 걸이판에서 빼지 못해요" in answer and len(desk.sent) == 1
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_책상에_있다는_기록이_오래됐으면_찾아봄(desk, old):
+    desk.shelf.places.take_plan = lambda tool: [{"tool": tool, "from": [], "to": "table", **({"recheck": True} if old else {})}]
+    kind, answer = hear(desk, "망치 줘")[1]
+    assert (kind, bool(desk.sent)) == (("command", True) if old else ("error", False)) and ("찾아볼게요" in answer) is old
+
+
+def test_받을_노드가_없으면_찾아본다고만_하지_않음(desk):
+    from gt_task.places import NoRecord
+    desk.shelf.places.take_plan = Mock(side_effect=NoRecord("위치를 모릅니다."))
+    desk.mode, desk.link.listeners = "real", lambda: 0
+    assert "꺼져 있으면 로봇은 움직이지 않아요" in hear(desk, "망치 줘")[1][1]
