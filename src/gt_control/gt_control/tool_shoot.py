@@ -5,6 +5,9 @@
   ros2 run gt_control tool_shoot plan 12     몇 바퀴를 어떻게 찍을지 보여 준다. 로봇과 카메라가 없어도 된다.
   ros2 run gt_control tool_shoot check       연결, 책상 높이, 찍을 자세를 확인한다. 로봇은 움직이지 않는다.
   ros2 run gt_control tool_shoot run 12      공구 12개를 찍는다.
+  ros2 run gt_control tool_shoot run 2 --no-empty   빈 책상은 건너뛰고 새 공구 2개만 찍는다. 빈 책상을 전에 찍어 두었을 때 쓴다.
+  --no-hand를 붙이면     높은 물건(4cm쯤부터)을 손으로 착각할 때, 이번만 손 검사를 끈다. 비상정지 옆에 사람이 있을 때만 쓴다.
+  --webcam "너트 플레이트,볼트"를 붙이면     홈포즈에 멈춰 있을 때 고정 웹캠 사진부터 찍는다. 이름은 큰 것부터 적는다.
 
 SSH로 실행하면 영상 창 대신 브라우저에서 볼 주소를 알려 준다(--web을 붙이면 노트북에서도 그렇게 한다).
 개수를 빼면 물어본다. 찍다가 꺼지면 run을 다시 실행해 이어서 찍는다.
@@ -65,9 +68,9 @@ def split(items, per):
     return [items[i * len(items) // n:(i + 1) * len(items) // n] for i in range(n)]
 
 
-def make_rounds(names, per=PER_GROUP):
-    """[dict(name=폴더, kind=종류, tools=올릴 공구)]. 빈 책상 -> 조마다 앞면과 뒷면 -> 겹친 시험용"""
-    out = [dict(name="empty", kind="empty", tools=[])]
+def make_rounds(names, per=PER_GROUP, empty=True):
+    """[dict(name=폴더, kind=종류, tools=올릴 공구)]. 빈 책상(empty가 참일 때) -> 조마다 앞면과 뒷면 -> 겹친 시험용"""
+    out = [dict(name="empty", kind="empty", tools=[])] if empty else []
     for i, g in enumerate(split(names, per), 1):
         out += [dict(name=f"g{i}_front", kind="front", tools=g, group=i), dict(name=f"g{i}_back", kind="back", tools=g, group=i)]
     tests = math.ceil(len(names) / PER_TEST)
@@ -163,6 +166,7 @@ class Shoot:
         self.cfg, self.pen, self.old, self.what = cfg, Pen(), None, ""
         self.web = None
         self.tip, self.length = TIP, TCP_LENGTH
+        self.no_hand = False                                     # --no-hand: 이번 실행에서만 손을 보고 멈추지 않는다
         self.table = cfg["table_z"] - self.tip                  # 로봇 좌표에서 책상 면의 높이
         self.X = np.load(settings.path(cfg["calibration"]))
         self.ros = Ros()
@@ -232,6 +236,8 @@ class Shoot:
 
     def hand(self, dep, pose, target):
         """가운데 둘레에 손처럼 높은 물체가 있는지. 화면 아래쪽은 그리퍼가 보여서 뺀다."""
+        if self.no_hand:
+            return False
         h, w = dep.shape
         v, u = np.mgrid[0:int(h * 0.8):6, 0:w:6].reshape(2, -1)
         T = pose_to_mat(pose) @ self.X
@@ -382,7 +388,8 @@ class Shoot:
         """ask()가 기다리는 동안 그릴 것: 초록 자리, 칸과 공구 이름, 지금 놓인 모습에 대한 의견"""
         C0 = pose_to_mat(self.start) @ self.X
         slots = self.slots(len(r["tools"])) if r["kind"] in ("front", "back") else []
-        memo = dict(t=0.0, found=[], say=("", WHITE))
+        # 빈 책상을 찍지 않았으면 놓인 모습을 자동으로 확인할 기준이 없다
+        memo = dict(t=0.0, found=[], say=("초록 선 안에 놓였는지 눈으로 보고 Enter", WHITE) if empty is None and r["tools"] else ("", WHITE))
 
         def check(bgr):
             found = self.blobs(bgr, empty)
@@ -557,7 +564,7 @@ class Shoot:
             if r["tools"] and not done:
                 log.info("올릴 공구: " + ", ".join(r["tools"]))
             at_start = np.abs(np.subtract(self.robot.posx()[:3], self.start[:3])).max() < 1
-            empty = cv2.imread(f"{top}/home.png") if at_start and not done and r["tools"] else None
+            empty = cv2.imread(f"{top}/home.png") if at_start and not done and r["tools"] and os.path.exists(f"{top}/home.png") else None
             draw = self.guide(r, empty) if at_start and not done else None
             if self.ask("  손을 뺀 뒤 Enter (끝내기 q): ", f"{n}/{len(rounds)} {title(r)}", draw) in ("q", "ㅂ"):
                 log.info("여기서 끝냅니다. 다시 run을 실행하면 이어서 찍을 수 있습니다.")
@@ -617,10 +624,30 @@ def ask_names(n):
         log.info(f"이름이 {len(set(names))}가지입니다. 서로 다른 이름 {n}개를 적어 주세요.")
 
 
+def shoot_webcam(names, out):
+    """고정 웹캠 사진. 웹캠이 안 되어도 로봇 촬영은 이어 간다."""
+    from gt_control import webcam_shoot                          # webcam_shoot도 이 파일을 쓰므로 여기서 부른다
+    try:
+        webcam_shoot.session(names, out)
+    except Stop as e:
+        log.warning(f"웹캠 사진은 건너뜁니다: {e}")
+
+
 def main():
     args = sys.argv[1:]
     web = "--web" in args or bool(os.getenv("SSH_CONNECTION")) or not os.getenv("DISPLAY")
-    args = [a for a in args if a != "--web"]
+    empty = "--no-empty" not in args
+    no_hand = "--no-hand" in args
+    args = [a for a in args if a not in ("--web", "--no-empty", "--no-hand")]
+    webcam = []
+    if "--webcam" in args:
+        i = args.index("--webcam")
+        webcam = [x.strip() for x in (args[i + 1] if i + 1 < len(args) else "").split(",")]
+        del args[i:i + 2]
+        if not all(webcam) or webcam[0].startswith("-") or len(set(webcam)) != len(webcam):
+            sys.exit('--webcam 뒤에 물건 이름을 적으세요. 예: --webcam "너트 플레이트,볼트"')
+        if web:
+            sys.exit("--webcam은 노트북 화면에서만 됩니다. 원격이나 --web에서는 빼고 실행하세요.")
     per = PER_GROUP
     if "--per" in args:
         i = args.index("--per")
@@ -632,18 +659,21 @@ def main():
     if cmd not in ("plan", "check", "run"):
         return print(__doc__)
     if cmd == "plan":
-        return show_plan(make_rounds([f"공구{i}" for i in range(1, (n or 5) + 1)], per))
+        return show_plan(make_rounds([f"공구{i}" for i in range(1, (n or 5) + 1)], per, empty))
     cfg = settings.load()
     top = TOP
     old = unfinished(top) if cmd == "run" else None
     if old and input(f"찍다 만 기록({old['day']})이 있습니다. 이어서 찍으려면 Enter, 새로 찍으려면 n: ").strip().lower() in ("n", "ㅜ"):
         old = None
-    rounds = old["rounds"] if old else make_rounds(ask_names(n), per) if cmd == "run" else None
+    rounds = old["rounds"] if old else make_rounds(ask_names(n), per, empty) if cmd == "run" else None
     if rounds:
         show_plan(rounds)
     for k in (signal.SIGHUP, signal.SIGTERM):                    # 접속이 끊겨 터미널이 닫혀도 정지 명령을 보내고 끝나게
         signal.signal(k, signal.default_int_handler)
     s = Shoot(cfg)
+    s.no_hand = no_hand
+    if no_hand:
+        log.warning("손이 보여도 멈추지 않습니다. 비상정지 버튼 옆에 사람이 있어야 하고, 움직이는 동안 손을 넣지 마세요.")
     try:
         if cmd == "run" and web:
             s.web = Web(s.ros.node)
@@ -683,6 +713,8 @@ def main():
             os.makedirs(f"{top}/{day}")
             write(f"{top}/{day}/session.json", dict(day=day, rounds=rounds, start=list(s.start), q0=[float(v) for v in s.q0],
                                                     plan=[list(p[1]) for p in s.plan]))
+        if webcam and not old:                                   # 로봇은 홈포즈에 서 있다
+            shoot_webcam(webcam, f"{top}/{day}/webcam")
         s.run(rounds, f"{top}/{day}")
     finally:
         s.close()
