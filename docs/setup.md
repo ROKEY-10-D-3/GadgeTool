@@ -80,6 +80,7 @@ bin/gt-ui --no-mic
 | `gt_vision` | `yolo-detection` 컨테이너 | `ultralytics`, `torch`. 호스트와 통신하려면 `--network host`와 같은 RMW, 도메인이 필요하다 |
 | 카메라 | 호스트 | `pyrealsense2` 2.59.2 |
 | 공구 관계 | 로봇 PC의 `gadgetool-neo4j` 컨테이너 | `neo4j:5-community` |
+| 공구 값 | 로봇 PC의 `gadgetool-mongo` 컨테이너 | `mongo:7`. 읽는 PC마다 `python3-pymongo` |
 
 음성 노드는 `.venv`의 파이썬으로 실행한다.
 
@@ -138,6 +139,23 @@ NEO4J_PASSWORD=받은_비밀번호
 ```bash
 source ./env.bash; set -a; source .env; set +a
 docker exec -i -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD gadgetool-neo4j cypher-shell < db/tools.cypher
+```
+
+### MongoDB 접속
+
+[공구 값](tool_db.md)이 있다. Neo4j처럼 **로봇 PC의 컨테이너 `gadgetool-mongo` 하나를 모두가 쓴다.** PC마다 한 번 설치한다.
+
+```bash
+sudo apt install python3-pymongo
+```
+
+`.env`에 `NEO4J_HTTP_URL`이 있으면 같은 PC의 MongoDB를 찾으므로 더 적을 것이 없다. 다른 곳을 쓸 때만 `GT_MONGO_URI=mongodb://주소:27017`을 넣는다. `bin/gt-tool doctor`로 확인한다. `.venv`는 `--system-site-packages`로 만들었으면 따로 설치하지 않아도 된다.
+
+로봇 PC의 컨테이너는 다음처럼 띄웠다. 비밀번호가 없으므로 유선랜 주소에만 연다.
+
+```bash
+docker run -d --name gadgetool-mongo --restart unless-stopped \
+  -p 127.0.0.1:27017:27017 -p 192.168.1.32:27017:27017 -v gadgetool-mongo:/data/db mongo:7
 ```
 
 ### 로컬 컨테이너

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가제툴 · 공구함</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/toolbox.css">
+<header>
+  <a href="/">← 개발 화면</a>
+  <h1>공구함</h1>
+  <span id="where"></span>
+</header>
+<p id="error" role="alert" hidden></p>
+<main>
+  <nav aria-label="공구 목록">
+    <button id="add" class="main">+ 새 공구 등록</button>
+    <input id="find" type="search" placeholder="이름으로 찾기" aria-label="이름으로 찾기" autocomplete="off">
+    <ul id="list"></ul>
+  </nav>
+  <section id="card" aria-live="polite"><p class="hint">왼쪽에서 공구를 고르세요.</p></section>
+</main>
+<dialog id="sure"></dialog>
+<div id="notice" class="notice" role="status" hidden></div>
+<script type="module" src="/static/toolbox.js"></script>
+</html>

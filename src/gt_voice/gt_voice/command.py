@@ -3,14 +3,14 @@
 import re
 from typing import NamedTuple
 
-from gt_voice.tools import NAMES
+from gt_voice.tools import NAMES, Table, registered
 
 # 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
 _MORE = {
     'monkey_wrench': ('몽키', '몽키렌치', '몽키스패너'),
     'monkey_wrench_blue': ('파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
 }
-ALIASES = {tool: (NAMES[tool], *more) for tool, more in _MORE.items() if tool in NAMES}      # 지운 공구는 뺀다
+ALIASES = Table(lambda: {tool: (NAMES[tool], *more) for tool, more in _MORE.items() if tool in NAMES})      # 지운 공구는 뺀다
 # "파란 몽키스패너"를 파란 몽키와 스패너로 나눠 읽지 않게, 색과 이름을 붙인 것도 한 이름으로 본다
 COLORS = {'monkey_wrench': ('검은', '검은색', '검정', '검정색', '까만'), 'monkey_wrench_blue': ('파란', '파란색', '파랑', '파랑색')}
 MONKEYS = tuple(m + kind for m in ('몽키', '멍키', '몽끼') for kind in ('', '렌치', '스패너'))
@@ -58,7 +58,13 @@ def with_labels(aliases):
     """갱신 전 DB에도 있는 공구만 화면의 색 이름으로 부를 수 있게 한다."""
     tools = set().union(*aliases.values())
     labels = {names[0].replace(' ', ''): {t} for t, names in ALIASES.items() if t in tools}
+    labels |= {NAMES[t].replace(' ', ''): {t} for t in PAINT if t in tools and t in NAMES}
     colored = {color + name: {t} for t, colors in COLORS.items() if t in tools for color in colors for name in MONKEYS}
+    for t, color in PAINT.items():                           # 등록한 공구는 분류를 함께 부르는 말(몽키, 망치 ...) 앞에 색을 붙인다
+        for name, targets in aliases.items():
+            if t in targets and len(targets) > 1:
+                for word in SPOKEN[color][0]:
+                    colored.setdefault(word + name, set()).add(t)
     return {**labels, **colored, **aliases}
 
 
@@ -75,7 +81,14 @@ def distinct_names(tools, aliases):
     return ', '.join(distinct_name(tool, aliases) for tool in sorted(tools))
 
 
-SHADES = {'monkey_wrench': re.compile('검은|검정|까만|까망|블랙'), 'monkey_wrench_blue': re.compile('파란|파랑|파랭|퍼런|블루')}
+# 등록한 공구의 색(look.color)을 부르는 말과, 색만 말했을 때 알아듣는 말. 공구에 흔한 색이다. 카메라가 가리는 색은 이 가운데 gt_control.photo_eyes.HUES뿐이다
+SPOKEN = {'red': (('빨간', '빨간색', '빨강', '빨강색'), '빨간|빨강|뻘건|레드'), 'orange': (('주황', '주황색'), '주황|오렌지'),
+          'yellow': (('노란', '노란색', '노랑', '노랑색'), '노란|노랑|누런|옐로'), 'green': (('초록', '초록색', '녹색'), '초록|녹색|그린'),
+          'blue': (('파란', '파란색', '파랑', '파랑색'), '파란|파랑|파랭|퍼런|블루'), 'purple': (('보라', '보라색'), '보라|퍼플'),
+          'black': (('검은', '검은색', '검정', '검정색', '까만'), '검은|검정|까만|까망|블랙'), 'silver': (('은색', '회색'), '은색|회색|실버')}
+PAINT = Table(lambda: {t: color for t, item in registered().items() if t not in COLORS and (color := (item.get('look') or {}).get('color')) in SPOKEN})
+SHADES = Table(lambda: {'monkey_wrench': re.compile(SPOKEN['black'][1]), 'monkey_wrench_blue': re.compile(SPOKEN['blue'][1]),
+                        **{t: re.compile(SPOKEN[color][1]) for t, color in PAINT.items()}})
 _PICK = re.compile(r'(?:색|색깔)?(?:거|것|걸|놈|몽키|멍키)?(?:로|으로|을|를|요|이요)*(?:좀)*(?:줘|줘요|주세요|줄래|가져와|가져다줘|갖다줘)?')
 
 

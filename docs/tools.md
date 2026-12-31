@@ -6,13 +6,13 @@
 
 | 정보 | 한 곳 |
 |---|---|
-| 이름(영어, 한글) | `src/gt_voice/gt_voice/tools.py` |
-| 걸고 잡는 데 쓰는 치수 | `docs/scene/tools.json`. `layout1`도 이 파일을 쓴다. 자루 두께, 무게중심 같은 [빼기용 값](hang.md#카메라로-재고-빼기) |
+| 이름(영어, 한글) | [MongoDB](tool_db.md). 원래 있던 12개는 `src/gt_voice/gt_voice/tools.py`에도 있다 |
+| 걸고 잡는 데 쓰는 치수 | [MongoDB](tool_db.md). 아직 옮기지 않았으면 `docs/scene/tools.json`이고 `layout1`도 이 파일을 쓴다. 자루 두께, 무게중심 같은 [빼기용 값](hang.md#카메라로-재고-빼기) |
 | 별명, 작업과 소재의 관계 | [db/tools.cypher](../db/tools.cypher) |
 | 후크가 꽂힌 자리 | [hooks.json](scene/hooks.json) |
 | 정한 자리, 지금 걸린 곳, 가림 | [Neo4j](places.md) |
 
-치수를 고치면 `gt_task.places sync`로 DB에 복사한다. 원본은 파일이다.
+공구를 보고, 등록하고, 고칠 때는 `bin/gt-tool`을 쓴다([사용법](tool_db.md)).
 
 ## 공구 목록
 

@@ -31,7 +31,7 @@ from gt_control.robot import STATE_NAMES, Stop
 from rclpy.logging import get_logger
 
 from gt_task.places import SCENE, PlaceError, Places
-from gt_ui import graph, hooks, shell
+from gt_ui import graph, hooks, shell, tool_page
 from gt_ui.links import FakeLink, RosLink
 from gt_ui.moves import FAR, STEPS, TURN, Refused
 from gt_ui.pendant import Pendant
@@ -100,7 +100,7 @@ class Desk:
 
     # 뒤에서 도는 일 ------------------------------------------------------------
     def run(self):
-        works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_push, 0.2), (self.read_width, 2.0), (self.shelf.look, 1.0)]
+        works = [(self.pendant.watch, 0.05), (self.read, 0.15), (self.read_slow, 1.0), (self.read_push, 0.2), (self.read_width, 2.0), (self.shelf.look, 1.0), (self.shelf.renew, 5.0)]
         if isinstance(self.link, FakeLink):
             works.append((self.link.practice, 0.2))
         if isinstance(self.link, RosLink):
@@ -253,7 +253,7 @@ class Desk:
 
     def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
-                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "health": self.health(),
+                "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "tools": dict(TOOLS), "able": self.shelf.able(), "health": self.health(),
                 "task_for": self.link.step_age(), "failed": self.failed}
 
     def health(self):
@@ -700,10 +700,11 @@ def make_app(desk):
 
     @app.get("/setup")
     async def setup():
-        return {"code": version, "tools": TOOLS, "able": desk.shelf.able(), "steps": STEPS, "far": FAR, "turn": TURN,
+        return {"code": version, "tools": dict(TOOLS), "able": desk.shelf.able(), "steps": STEPS, "far": FAR, "turn": TURN,
                 "width": grip.MAX_WIDTH, "force": [grip.MIN_FORCE, grip.MAX_FORCE, grip.FORCE]}
 
     graph.mount(app, desk, same_site)
+    tool_page.mount(app, desk, same_site, is_local, pages)
     app.mount("/static", StaticFiles(directory=pages), name="static")
     return app
 

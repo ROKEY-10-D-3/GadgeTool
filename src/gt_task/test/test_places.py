@@ -93,6 +93,56 @@ def test_치수를_DB에_복사():
     assert size["wrench"]["hole"] == 22.6 and size["wrench"]["small_hole"] == 18.8
 
 
+def test_서로_기다리다_물린_쓰기는_다시_보냄(monkeypatch):
+    from io import BytesIO
+    stuck = {"results": [], "errors": [{"code": "Neo.TransientError.Transaction.DeadlockDetected", "message": "막힘"}]}
+    fine = {"results": [{"data": [{"row": [1]}]}], "errors": []}
+    wrong = {"results": [], "errors": [{"code": "Neo.ClientError.Statement.SyntaxError", "message": "틀림"}]}
+    monkeypatch.setattr(p.time, "sleep", lambda s: None)
+
+    def answer(*replies):
+        replies = list(replies)
+        monkeypatch.setattr(p.urllib.request, "urlopen", lambda *a, **k: BytesIO(p.json.dumps(replies.pop(0)).encode()))
+        return replies
+    answer(stuck, stuck, fine)
+    assert p.Graph("http://x", "y").run(("RETURN 1", {})) == [[[1]]]
+    left = answer(wrong, fine)
+    with pytest.raises(p.PlaceError, match="틀림"):
+        p.Graph("http://x", "y").run(("RETURN", {}))
+    assert left == [fine]                                    # 틀린 문장은 다시 보내지 않는다
+    answer(stuck, stuck, stuck)
+    with pytest.raises(p.PlaceError, match="막힘"):
+        p.Graph("http://x", "y").run(("RETURN 1", {}))
+
+
+def sent(graph):
+    return [(query, params) for call in graph.run.call_args_list for query, params in call.args]
+
+
+def test_MongoDB에_닿지_않으면_공구를_되살리거나_치수를_덮지_않음(monkeypatch):
+    graph = Mock()
+    graph.run.side_effect = lambda *statements: [[] for _ in statements]
+    monkeypatch.setattr(p, "snapshot", lambda: Mock(source="copy"))
+    p.Places(graph, BOARD).sync()
+    [names] = [v["names"] for q, v in sent(graph) if "MERGE (:Tool" in q]
+    [rows] = [v["rows"] for q, v in sent(graph) if "r.size" in q and "t:Tool" in q]
+    assert names == [] and rows == []
+
+
+def test_공구_하나만_맞출_때는_후크_목록을_건드리지_않음():
+    graph = Mock()
+    graph.run.side_effect = lambda *statements: [[] for _ in statements]
+    places = p.Places(graph, BOARD)
+    places.state = lambda: {"hooks": [{"id": i} for i in BOARD.hooks]}
+    assert places.sync_tool("wrench") == ""
+    assert not any("active" in q or "MERGE (h:Hook" in q for q, _ in sent(graph))
+    [ways] = [v["rows"] for q, v in sent(graph) if "CREATE (t)-[:CAN_HANG_ON" in q]
+    assert {w["tool"] for w in ways} == {"wrench"} and {w["id"] for w in ways} == {i for ids, *_ in BOARD.choices("wrench") for i in ids}
+    graph.run.reset_mock()
+    places.state = lambda: {"hooks": [{"id": "r0c0-1"}]}     # 다른 노트북에서 후크를 옮겼다
+    assert "달라" in places.sync_tool("wrench") and not graph.run.called
+
+
 URL = os.environ.get("GT_TEST_NEO4J", "")
 
 

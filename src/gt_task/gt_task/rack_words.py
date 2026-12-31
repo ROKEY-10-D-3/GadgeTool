@@ -163,7 +163,7 @@ def fact(state, kind, what):
         tools = tuple(t["tool"] for t in h["tools"])
         note = f"{what}번이 비었다고"
         if tools:
-            note = f"{what}번이 비었고 {', '.join(NAMES[t] for t in tools)} 위치는 모른다고"
+            note = f"{what}번이 비었고 {', '.join(NAMES.get(t, t) for t in tools)} 위치는 모른다고"
         return note, not tools and h["state"] == EMPTY, (h["id"], tools)
     if kind == "hung":
         tool, nos = what
@@ -175,7 +175,7 @@ def fact(state, kind, what):
     if kind == "front":
         front, back = what
         same = any(b["front"] == front and b["back"] == back for b in state.get("blocks", []))
-        return f"{named(front, '이가')} {NAMES[back]} 앞에 있다고", same, (front, back)
+        return f"{named(front, '이가')} {NAMES.get(back, back)} 앞에 있다고", same, (front, back)
     places = [r["place"] for r in state["lying"] if r["tool"] == what]
     if kind == "stands":
         if what not in [c["tool"] for c in state.get("stand", [])]:
@@ -183,7 +183,7 @@ def fact(state, kind, what):
         return f"{named(what, '이가')} 꽂이에 꽂혀 있다고", STAND in places, (what,)
     if kind == "lies":
         return f"{named(what, '이가')} 책상에 있다고", any(p in ("책상", "table") for p in places), (what,)
-    return f"{NAMES[what]} 위치를 모른다고", what not in hung and not places and not any(
+    return f"{NAMES.get(what, what)} 위치를 모른다고", what not in hung and not places and not any(
         what in (b["front"], b["back"]) for b in state.get("blocks", [])), (what,)
 
 
@@ -224,7 +224,7 @@ def look(state, nos):
     for h in state["hooks"]:
         if h["no"] not in nos:
             continue
-        tools = [NAMES[t["tool"]] for t in h["tools"]]
+        tools = [NAMES.get(t["tool"], t["tool"]) for t in h["tools"]]
         if tools:
             text = f"{h['no']}번에는 {named(h['tools'][0]['tool'], '이가') if len(tools) == 1 else ', '.join(tools) + '가'} 걸려 있어요."
         else:
@@ -256,7 +256,7 @@ def standing(state):
     rows = [r for r in state["lying"] if r["place"] == STAND]
     if not rows:
         return "꽂이에 꽂혀 있다고 기록된 공구가 없어요."
-    return f"꽂이에 {', '.join(NAMES[r['tool']] for r in rows)} 있어요." + checked(min(r["seen_at"] or 0 for r in rows))
+    return f"꽂이에 {', '.join(NAMES.get(r['tool'], r['tool']) for r in rows)} 있어요." + checked(min(r["seen_at"] or 0 for r in rows))
 
 
 def misplaced(state):
@@ -383,7 +383,7 @@ def tidy_words(state, steps):
     if not easy:
         return hard, ""
     first = easy[0]
-    more = f" 다음은 {', '.join(NAMES[s['tool']] for s in easy[1:])}예요." if easy[1:] else ""
+    more = f" 다음은 {', '.join(NAMES.get(s['tool'], s['tool']) for s in easy[1:])}예요." if easy[1:] else ""
     where = told(no[i] for i in first["to"])
     where = f"빈 {where}을 자리로 정하고 거기" if first.get("new") else where
     ask = f"{named(first['tool'], '을를')} {where}에 걸까요? 책상 위에 있으면 \"응\"이라고 말해 주세요."
