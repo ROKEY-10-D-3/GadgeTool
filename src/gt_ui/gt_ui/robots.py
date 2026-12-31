@@ -3,10 +3,10 @@ import threading
 import time
 
 import numpy as np
+from gt_control.auto_calib import forward
 from gt_control import grip
 from gt_control.posture import follow
 from gt_control.robot import PREFIX, Robot, Stop, pose_to_mat
-from gt_control.space import joints
 from scipy.spatial.transform import Rotation, Slerp
 
 from gt_ui.moves import Refused, mat_to_pose
@@ -74,7 +74,7 @@ class FakeRobot:
     def read(self):
         with self.lock:
             q, busy = self.posj(), time.monotonic() < self.end
-        T = joints(q)[-1]
+        T = forward(q)[-1]
         T[:3, 3] += T[:3, 2] * self.TCP
         return {"posj": q.tolist(), "posx": mat_to_pose(T), "state": 2 if busy and self.code == 1 else self.code}
 

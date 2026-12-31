@@ -18,6 +18,7 @@ import json
 import signal
 import time
 from functools import partial
+from itertools import permutations
 from pathlib import Path
 
 import cv2
@@ -27,7 +28,7 @@ from scipy.spatial.transform import Rotation
 
 from gt_control import board_take, grip, hang, hung_find, hung_look, overview, posture, settings, tool_give
 from gt_control.auto_calib import mat_to_pose
-from gt_control.board_look import Look
+from gt_control.board_look import Look, turning
 from gt_control.board_return import step_option
 from gt_control.board_take import ARM_POST, SLIP, SPOT, body, no_window
 from gt_control.hang_run import Move, hung_option, read_hung, scene_dir
@@ -259,7 +260,7 @@ class Give(Look):
                 self.hung.insert(0, t)
 
     def setup(self, name, *args, **kw):
-        self.tool_name = name
+        self.tool_name, self.planned = name, False
         super().setup(name, *args, **kw)
         self.attach()
 
@@ -350,8 +351,32 @@ class Give(Look):
             raise Stop("이동 중 팔이나 손가락에 여유가 없습니다.")
         self.clear_path(way[inside:], [width], self.hung, wrist=1 if way[0, 4] * way[-1, 4] > 0 else 0)
 
+    def orders(self, qs):
+        """찍은 뒤 홈포즈로 돌아가지 않으니, 서 있는 자리에서 다 찍고 공구 앞에 설 때까지 덜 도는 순서로 찍는다."""
+        start = HOME if self.stand_at is None else self.stand_at
+        ends = self.before_tool() or [HOME]
+        return sorted(((min(turning([start, *way, end]) for end in ends), list(way)) for way in permutations(qs)), key=lambda o: o[0])
+
+    def before_tool(self):
+        """등록한 치수대로 걸려 있다고 보고 공구 앞에 설 자리. 순서를 고를 때만 쓴다. 갈 길은 잰 뒤에 다시 계산한다."""
+        at = hang.points(self.tool, self.hooks, self.rack)[-1][1] + self.rack.n * hang.AWAY
+        before = self.wrist, self.camera_up
+        self.camera_up = False
+        try:
+            for self.wrist in (1, -1):                       # plan이 정하는 차례와 같다
+                try:
+                    q = self.front(at, self.tool, self.over_desk(SPOT[2]))
+                    self.clear_path([q], [self.wide], self.hung, wrist=self.wrist)
+                    return [q]
+                except Stop:
+                    continue
+            return []
+        finally:
+            self.wrist, self.camera_up = before
+
     def views(self, width):
         """마지막 사진을 찍은 뒤 홈포즈로 돌아가지 않는다. 그 자리에서 재고 바로 공구로 간다."""
+        self.planned = False                                 # 찍는 자리가 바뀌면 빼러 가는 길도 다시 계산한다
         first, *paths, home = super().views(width)
         if self.stand_at is not None:                         # 전체를 찍은 자리에서 바로 간다. 막히면 홈포즈를 거친다
             way = between(self.stand_at, first[-1])
@@ -397,6 +422,10 @@ class Give(Look):
         if self.measured:
             return between(self.last, self.leave)
         return super().begin() if self.stand_at is None else between(self.stand_at, self.stand_at)
+
+    def wrist_on(self, way):
+        """아랫줄 공구는 손목을 뒤집고 찍는다. 거기서 바로 못 가면 손목을 되돌리며 홈포즈로 간다."""
+        return same_wrist(way)
 
     def direct(self, go):
         """찍은 자리에서 손가락을 벌리고 공구 앞으로 바로 가는 길. 막히면 None."""
@@ -564,12 +593,15 @@ class Give(Look):
         raise Stop(why)
 
     def check(self):
+        if self.planned:                                     # 잡을 곳을 고르며 이미 계산했다. 그 뒤로 바뀐 것이 없다
+            return self.moves
         self.moves, why = None, ""
         self.attach()
         for self.wrist in (1, -1):                           # 카메라가 아래여야 홈포즈에서 손잡이가 사람 쪽을 본다
             self.camera_up = False
             try:
                 self.moves = self.plan(SPOT)
+                self.planned = True
                 return self.moves
             except Stop as e:
                 why = e

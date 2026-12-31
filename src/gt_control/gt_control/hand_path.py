@@ -4,7 +4,8 @@ from typing import NamedTuple
 import numpy as np
 
 from gt_control import board_take as bt
-from gt_control import hang, posture, space
+from gt_control import hang, posture
+from gt_control.auto_calib import forward
 from gt_control.hand_contact import GAP, MARGIN
 
 # 모형 공구 시연용 추정값. 손가락은 x축으로 펴고 손잡이는 +y를 향한다.
@@ -67,7 +68,7 @@ def plan(palm, name, rack, tools, *, gap=GAP, grip=None, deep=None, table_z=42.6
     toward = bt.line(middle, [above])
     down = bt.line(toward[-1], [target])
     go = np.vstack([toward, down[1:]])
-    distance = np.linalg.norm(above - space.joints(middle)[-1, :3, 3])
+    distance = np.linalg.norm(above - forward(middle)[-1, :3, 3])
     duration = seconds(toward, distance, SPEED) + seconds(down, ABOVE, DOWN)
 
     # 책상에 내려앉지 않으므로 전달 높이 그대로 벌릴 폭을 구한다.
@@ -82,4 +83,4 @@ def plan(palm, name, rack, tools, *, gap=GAP, grip=None, deep=None, table_z=42.6
     widest = min(release + bt.SLIP, bt.grip.MAX_WIDTH)
     take.clear_path(go[-1:], np.arange(max(0, tool["width"] - bt.SLIP), widest + 1), others)
     take.clear_path(go[::-1], [release - bt.SLIP, release, widest], others)
-    return Plan(tool, space.joints(go[-1])[-1], clear, release, go, go[::-1], duration)
+    return Plan(tool, forward(go[-1])[-1], clear, release, go, go[::-1], duration)

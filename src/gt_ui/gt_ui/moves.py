@@ -1,8 +1,8 @@
 """버튼 하나를 로봇이 갈 목표로 바꾼다. 로봇에 연결하지 않는 계산만 있다. 길이는 mm, 각도는 도."""
 import numpy as np
+from gt_control.auto_calib import forward
 from gt_control.posture import floor_gap
 from gt_control.robot import pose_to_mat
-from gt_control.space import joints
 from scipy.spatial.transform import Rotation
 
 TIP_LENGTH = 208.4 + 31.0      # 플랜지에서 닫힌 손끝까지(tool_shoot의 TCP_LENGTH + TIP)
@@ -20,7 +20,7 @@ class Refused(Exception):
 
 def tip(q):
     """닫힌 손끝의 위치. TCP 설정과 상관없이 관절각으로만 구한다."""
-    F = joints(q)[-1]
+    F = forward(q)[-1]
     return F[:3, :3] @ [0, 0, TIP_LENGTH] + F[:3, 3]
 
 

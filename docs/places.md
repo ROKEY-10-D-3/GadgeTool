@@ -221,3 +221,25 @@ plan = places.take_plan("hammer")
 - [ ] 곧은 후크의 길이(`FLAT`)와 휜 후크 끝의 높이(`RISE`)를 다시 재기. 사진으로 읽은 값이다. [현재 치수와 근거](scene/README.md#후크-치수) 참고
 - [ ] 공구를 건 걸이판을 스캔해 위 기준 확인하기
 - [ ] 톱 등 아직 등록하지 않은 공구의 치수를 `docs/scene/tools.json`에 넣기
+
+## 작업 기록
+
+위의 DB는 "지금 어디 있나"만 안다. 몇 번 해서 몇 번 됐는지, 어디서 오래 걸렸는지는 명령마다 따로 남긴다(`gt_task/runs.py`).
+
+```
+(Run)-[:ASKED_FOR]->(Tool)                       말 한마디. action, started, ended, result, why, commit
+(Run)-[:HAD]->(Step)                             시간을 잰 단계. no, kind, name, sec
+(Run)-[:DID]->(Move)-[:OF_TOOL]->(Tool)          공구 하나를 옮긴 것. ok, why
+               (Move)-[:FROM|TO]->(Hook 또는 Place)
+```
+
+- `give_task`는 작업 중에 `~/gadgetool_data/runs`의 파일에만 쓴다. DB가 끊겨도 로봇과 정지는 기다리지 않는다.
+- `result`는 완료, 취소, 거절, 중단, 잠김이다. 비어 있으면 도중에 프로그램이 꺼진 것이다. "정리해"는 일부만 걸어도 완료라서 공구마다의 성공은 `Move.ok`로 센다.
+- 사람이 당기기를 기다린 시간(`kind`가 확인 대기)은 로봇 시간에서 뺀다.
+
+```bash
+python3 -m gt_task.runs show     # 파일만 읽는다. 작업과 공구마다 성공 횟수, 오래 걸린 단계
+python3 -m gt_task.runs send     # 공용 DB에 넣는다. 팀에 알리고 한다. 여러 번 해도 겹치지 않는다
+```
+
+> 단위 시험과 임시 Neo4j로만 확인했다. 실기 기록과 공용 DB에는 아직 써 보지 않았다.

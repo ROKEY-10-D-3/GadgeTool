@@ -620,3 +620,33 @@ def test_다른_공구는_깊이를_재지_않음(monkeypatch):
     p.setup("monkey_wrench", [8], SCENE)
     p.fingers(16.0)
     assert asked == [16.0] and p.robot.far() == 0
+
+
+def test_찍은_자리에서_바로_못_가면_손목을_되돌리며_홈을_거침(finder, monkeypatch):
+    """아랫줄은 손목을 뒤집고 찍는다. 12-30에 걸어 둔 렌치 7번이 재고 나서 '팔 자세가 바뀝니다'로 멈췄다(계산)."""
+    monkeypatch.setattr(bg.board_take, "FRONT", np.inf)
+    monkeypatch.setattr(bg.Give, "direct", lambda self, go: None)
+    finder.X = np.load(CFG["calibration"])                    # 가짜 카메라 자리로는 아랫줄을 볼 수 없다
+    finder.setup("wrench", [7], SCENE)
+    w, at = finder.expected, finder.tool["grip"]
+    finder.caught_width, finder.found = w, ([7], [("hammer", [3, 4])], [], [])
+    monkeypatch.setattr(bg, "on_hook", lambda *a: result(side=0., up=0., roll=0., width=w, front=0., spots=((at, 0., w),), seen=dict(measured=3)))
+    assert finder.find_and_run("wrench", SCENE) and finder.held is None
+    assert finder.last[4] < 0
+
+
+def test_공구_앞까지_덜_도는_순서로_찍고_같은_길을_두_번_계산하지_않음(monkeypatch):
+    monkeypatch.setattr(bg.board_take, "FRONT", np.inf)
+    p = bg.Give(CFG)
+    p.setup("monkey_wrench", [8], SCENE)
+    p.stand_at = np.array(overview.RACK, float)
+    stops = [path[-1] for path in p.views(p.wide)[:-1]]
+    front, = p.before_tool()
+    best = bl.turning([p.stand_at, *stops, front])
+    assert best <= min(bl.turning([p.stand_at, *way, front]) for way in ([stops[2], stops[1], stops[0]], [stops[1], stops[0], stops[2]])) + 0.01
+    moves = p.check()
+    assert np.allclose(moves[0].path[-1][:5], front[:5], atol=1)               # 어림한 자리가 실제로 설 자리와 같다
+    monkeypatch.setattr(p, "plan", lambda spot: pytest.fail("다시 계산함"))
+    assert p.check() is moves
+    p.views(p.wide)
+    assert not p.planned

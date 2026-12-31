@@ -688,6 +688,12 @@ class Tidying:
         if upright:
             self.stood, missed = self.stand_up(upright, folder)
             failed.update(missed)
+        for name in self.stood:
+            task.moved(name, "책상", "꽂이", True, "잘 꽂혔는지는 못 봄")
+        for name, ks in done.items():
+            task.moved(name, "책상", [board.order[k - 1] for k in ks], name not in unseen, "걸렸는지 못 봄" if name in unseen else "")
+        for name, why in failed.items():
+            task.moved(name, "책상", "책상", False, why)
         return done, failed, unseen
 
 

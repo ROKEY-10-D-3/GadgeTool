@@ -370,6 +370,8 @@ class ToolTask:
             self.confirm = self.node.get_parameter("confirm").value
             self.cancel.clear()
             self.halter = None
+            if self.state.runs:
+                self.state.runs.start(action, msg.tool)
             self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
             self.job = self.pool.submit(self.work, action, msg.tool, list(getattr(msg, "hooks", ())))
 
