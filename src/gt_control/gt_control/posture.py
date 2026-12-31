@@ -15,7 +15,8 @@ from rclpy.logging import get_logger
 from scipy.spatial.transform import Rotation
 
 from gt_control import settings
-from gt_control.space import ARM, balls, body, joints, own_gap
+from gt_control.auto_calib import forward
+from gt_control.space import ARM, balls, body, own_gap
 from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP
 
 log = get_logger("posture")
@@ -51,7 +52,7 @@ def solutions(flange):
         for q3 in (np.arccos(c3), -np.arccos(c3)):
             q2 = np.arctan2(reach, up) - np.arctan2(FORE * np.sin(q3), UPPER + FORE * np.cos(q3))
             arm = np.degrees([q1, q2, q3])
-            R3 = joints([*arm, 0, 0, 0])[2][:3, :3]
+            R3 = forward([*arm, 0, 0, 0])[2][:3, :3]
             a, b, c = Rotation.from_matrix(R3.T @ R @ rot("x", -90)).as_euler("YZY", degrees=True)
             elbow = UPPER * np.cos(q2)                                 # 어깨에서 팔꿈치까지의 높이
             other = reach * UPPER * np.sin(q2) + up * elbow            # 어깨-손목 선보다 위에 있으면 '위'

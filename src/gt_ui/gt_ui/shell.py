@@ -10,8 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from gt_control import settings
-from gt_control.auto_calib import TCP_LENGTH
-from gt_control.space import joints
+from gt_control.auto_calib import TCP_LENGTH, forward
 
 CORNER = np.dtype([("p", "<f4", 3), ("c", "u1", 3), ("part", "u1"), ("n", "i1", 4)])     # 삼각형 꼭짓점 하나. 길이는 m, n은 면의 방향
 FINE = 0.001                    # 이보다 가까운 꼭짓점은 합쳐 가볍게 한다
@@ -167,7 +166,7 @@ def pose(q, width=None):
     """관절각과 손가락 폭에서 부분마다의 4x4(세로로 적음, m). 모델이 없으면 빈 bytes"""
     if not skin():
         return b""
-    F = joints(q)
+    F = forward(q)
     F[:, :3, 3] /= 1000
     hand = F[5] @ RG2
     parts = [np.eye(4), *F, *(hand @ k for k in knuckles(np.interp(OPEN if width is None else width, *widths())))]
