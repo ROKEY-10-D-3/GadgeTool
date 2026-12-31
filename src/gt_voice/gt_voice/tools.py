@@ -13,5 +13,4 @@ NAMES = {
     'file': '쇠줄',
     'ruler': '쇠자',
     'square': '직각자',
-    'scissors': '가위',
 }

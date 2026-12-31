@@ -4,10 +4,10 @@ const $ = selector => document.querySelector(selector);
 
 const names = {
   Tool: "공구", Place: "장소", Hook: "후크", Rack: "걸이판", Hole: "구멍", Snapshot: "저장한 상태",
-  Alias: "별명", Job: "작업", Material: "소재", Action: "동작",
+  Alias: "별명", Job: "작업", Material: "소재", Action: "동작", Group: "공구 분류",
   HANGS_ON: "걸려 있음", HOME: "정한 자리", BLOCKS: "가림", LIES_ON: "놓여 있음",
   ON: "달려 있음", OF: "소속", PLUGGED_IN: "꽂혀 있음", CAN_HANG_ON: "걸 수 있음", SAW: "확인함",
-  REFERS_TO: "가리킴", NEEDS: "필요한 공구", ACTION: "할 동작", MATERIAL: "쓸 소재",
+  REFERS_TO: "가리킴", NEEDS: "필요한 공구", ACTION: "할 동작", MATERIAL: "쓸 소재", IS_A: "속한 분류",
 };
 const fields = {
   pair: "함께 쓰는 자리", margin: "여유(mm)", text: "별명", present: "있을 때", absent: "없을 때",
@@ -20,6 +20,7 @@ const values = {kind: {bent: "휜 후크", straight: "곧은 후크"}, depth: ["
 const colors = {
   Tool: "#6bbaff", Hook: "#ffaf68", Place: "#57d3b1", Rack: "#bca2fc", Hole: "#a4c3cc",
   Snapshot: "#ef9dc3", Alias: "#c4d19b", Job: "#f2d35c", Material: "#c9a78c", Action: "#ff9491",
+  Group: "#8fd1ff",
 };
 
 const people = {tool_task: "로봇 작업"};
@@ -145,12 +146,12 @@ function knowledge(items, links, zones, off, narrow) {
   const tools = j => links.filter(e => e.a === j && e.rel === "NEEDS").map(e => e.b.id).sort().join();
   jobs.sort((a, b) => (group(b)?.id ?? "").localeCompare(group(a)?.id ?? "", "ko") ||
     tools(a).localeCompare(tools(b)));
-  const x = narrow ? [50, 174, 356] : [100, 378, 760];
+  const x = narrow ? [50, 174, 356, 470] : [100, 378, 760, 1000];
   const aliases = !off.has("Alias") && items.some(n => n.kind === "Alias");
   const step = aliases ? 144 : 102;
   const unused = [];
   let y = 44;
-  for (const [i, text] of ["소재", "작업", "공구"].entries()) zones.push({text, x: x[i], y: 12});
+  for (const [i, text] of ["소재", "작업", "공구", "공구 분류"].entries()) zones.push({text, x: x[i], y: 12});
   for (const action of new Set(jobs.map(group))) {
     const members = jobs.filter(j => group(j) === action);
     const h = members.length*step + 40;
@@ -177,7 +178,17 @@ function knowledge(items, links, zones, off, narrow) {
       y = Math.max(y, last + 64);
     }
   }
-  const w = x[2] + x[0], columns = Math.floor(w/(aliases ? 252 : 82)) || 1;
+  // 공구 분류는 그 안의 공구들 오른쪽 가운데에 둔다. 같은 분류의 공구는 같은 일을 한다
+  let lastGroup = 22;
+  const groups = items.filter(n => n.kind === "Group").map(n => {
+    const near = links.filter(e => e.rel === "IS_A" && e.b === n && e.a.x != null).map(e => e.a.y);
+    if (!near.length) { n.r = 32; unused.push(n); return null; }
+    n.x = x[3];
+    n.y = mean(near);
+    return n;
+  }).filter(Boolean);
+  for (const n of groups.sort((a, b) => a.y - b.y)) lastGroup = n.y = Math.max(n.y, lastGroup + step);
+  const w = x[3] + x[0], columns = Math.floor(w/(aliases ? 252 : 82)) || 1;
   if (unused.length) {
     const gap = aliases ? 144 : 82;
     unused.forEach((n, i) => {
@@ -202,7 +213,7 @@ function knowledge(items, links, zones, off, narrow) {
 }
 
 function structure(items) {
-  const rows = [["Alias", "Material", "Job", "Action"], ["Snapshot", "Tool"], ["Place", "Hook", "Hole", "Rack"]];
+  const rows = [["Alias", "Material", "Job", "Action"], ["Snapshot", "Tool", "Group"], ["Place", "Hook", "Hole", "Rack"]];
   for (const n of items) {
     if (!rows.some(row => row.includes(n.kind))) rows[1].push(n.kind);
     n.r = 43 + Math.min(30, 4*Math.log2(n.count || 1));
