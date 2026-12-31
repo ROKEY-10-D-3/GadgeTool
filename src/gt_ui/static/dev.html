@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>가제툴</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/dev.css">
+<div id="lost" class="lost" role="alert" hidden>서버와 연결이 끊겼습니다. 다시 연결하고 있습니다.</div>
+<header>
+  <h1>가제툴</h1>
+  <span id="mode"></span>
+  <code id="code" title="지금 켜진 서버의 브랜치와 커밋"></code>
+  <nav>
+    <a href="/talk">음성·3D 화면</a>
+    <a href="/db">공구 위치·DB</a>
+    <a id="admin" href="/admin" hidden>로봇 직접 조작</a>
+  </nav>
+</header>
+<main>
+  <section class="links">
+    <h2>연결 상태 <small id="count"></small></h2>
+    <ul id="health"></ul>
+  </section>
+  <section class="work">
+    <div id="now" role="status">
+      <small>로봇이 지금 하는 일 <span id="step"></span></small>
+      <p id="task">확인 중</p>
+      <p id="failed" hidden></p>
+    </div>
+    <div class="views">
+      <section>
+        <h2>걸이판 기록 <a href="/talk#board">고치기</a></h2>
+        <svg id="rack" viewBox="-22 -22 522 522" role="img" aria-label="걸이판에 걸린 공구"></svg>
+        <p id="hung"></p>
+        <p id="rack-old" class="old" hidden></p>
+        <p id="rack-note"></p>
+      </section>
+      <section>
+        <h2>로봇 카메라</h2>
+        <figure id="view">
+          <img id="image" alt="로봇 손목 카메라 화면" draggable="false" hidden>
+          <figcaption id="empty">카메라가 꺼져 있어요</figcaption>
+        </figure>
+      </section>
+    </div>
+    <div class="views graphs">
+      <section>
+        <h2>외력 <small>N, 로봇 기준</small></h2>
+        <p id="push-note"></p>
+        <ul id="push-now" class="legend"></ul>
+        <div id="push" role="img" aria-label="최근 30초 동안 손끝에 걸린 힘"></div>
+      </section>
+      <section>
+        <h2>마이크 소리</h2>
+        <p id="mic-note"></p>
+        <div id="mic" role="img" aria-label="최근 30초 동안 마이크 소리와 말소리로 듣는 기준"></div>
+      </section>
+    </div>
+  </section>
+  <section class="talk">
+    <h2>기록</h2>
+    <ol id="log" aria-live="polite" tabindex="0"></ol>
+    <div class="quick" role="group" aria-label="마이크">
+      <button id="speak" title="시동어 없이 바로 듣습니다">바로 말하기</button>
+      <button id="wake" title="꺼도 바로 말하기로는 듣습니다">시동어 끄기</button>
+      <button id="mute" title="바로 말하기도 함께 꺼집니다">마이크 끄기</button>
+    </div>
+    <div class="quick" role="group" aria-label="로봇을 움직이지 않는 명령">
+      <button data-say="거치대 상태 알려줘">걸이판 상태</button>
+      <button data-say="지금 배치를 기준으로 저장해" title="저장한 뒤 정리할 때의 기준으로도 삼을지 물어요">지금 배치 저장</button>
+      <button data-say="취소">취소</button>
+    </div>
+    <form id="write">
+      <input id="text" maxlength="200" placeholder="예: 망치 줘, 정리해 줘" aria-label="명령" autocomplete="off" enterkeyhint="send">
+      <button>보내기</button>
+    </form>
+    <button id="stop" class="stop">멈춤</button>
+  </section>
+</main>
+<div id="notice" class="notice" role="status" hidden></div>
+<script type="module" src="/static/dev.js"></script>
+</html>

@@ -58,8 +58,9 @@ def test_denied(path):
 
 def test_page():
     page = Path(get("/db").path).read_text()
-    assert '<button id="overview" aria-pressed="true">한눈에' in page
-    assert page.index('id="overview"') < page.index('id="now"')
+    assert '<button id="tools" aria-pressed="true">공구 위치' in page
+    assert page.index('id="tools"') < page.index('id="now"')
+    assert "/talk#board" in page
     assert "지식" in page and "지금 상태" in page and "전체 구조" in page and "/static/db.js" in page
     assert "DB를 쓰지" in get("/db/data")["error"]
 
@@ -106,6 +107,31 @@ SCRIPT = Path(graph.__file__).parents[1] / "static" / "db.js"
 
 def test_script():
     subprocess.run(["node", "--check", SCRIPT], check=True)
+
+
+def test_표():
+    """관계 이름을 몰라도 읽을 수 있는 줄로 바꾼다. 비거나 모르는 값에도 멈추지 않는다."""
+    subprocess.run(["node", "-e", """
+        const assert = require("node:assert/strict");
+        const {rows} = require(process.argv[1]);
+        const hook = (no, state, checked_at) => ({kind: "Hook", props: {no, state, checked_at, kind: "bent"}});
+        const tool = title => ({kind: "Tool", title, props: {}});
+        const link = (src, rel, dst, props = {}) => ({src, rel, dst, props});
+        const nodes = {"Tool/hammer": tool("망치"), "Tool/wrench": tool("렌치"), "Tool/cutter": tool("커터칼"), "Tool/driver": tool("드라이버"),
+          "Hook/a": hook(4, "있음", 50), "Hook/b": hook(2, "있음", 60), "Hook/c": hook(3, "확인 못 함"), "Place/table": {kind: "Place", title: "책상", props: {}}};
+        const links = [link("Tool/hammer", "HANGS_ON", "Hook/a", {seen_at: 70, by: "사람"}), link("Tool/hammer", "HANGS_ON", "Hook/b", {seen_at: 40, by: "사람"}),
+          link("Tool/hammer", "HOME", "Hook/b"), link("Tool/hammer", "HOME", "Hook/a"), link("Tool/wrench", "LIES_ON", "Place/table", {}),
+          link("Tool/wrench", "HOME", "Hook/c"), link("Tool/cutter", "HANGS_ON", "Hook/b", {seen_at: 90, depth: 1}),
+          link("Tool/cutter", "BLOCKS", "Tool/hammer"), link("Tool/driver", "HANGS_ON", "Hook/없음", {})];
+        const {tools, hooks, oldest} = rows({nodes, links}), by = Object.fromEntries(tools.map(t => [t.name, t]));
+        assert.equal(oldest, 40);
+        assert.deepEqual([by.망치.where, by.망치.home, by.망치.state, by.망치.at, by.망치.front], ["2, 4번 후크", "2, 4번 후크", "제자리", 40, ["커터칼"]]);
+        assert.deepEqual([by.렌치.where, by.렌치.state, by.렌치.at], ["책상", "자리에 없음", null]);
+        assert.deepEqual([by.커터칼.home, by.커터칼.state], ["없음", "자리 안 정함"]);
+        assert.deepEqual([by.드라이버.where, by.드라이버.state], ["모름", "위치 모름"]);
+        assert.deepEqual(hooks.map(h => [h.no, h.on, h.unknown]), [[2, "망치 → 커터칼", false], [3, "확인 못 함", true], [4, "망치", false]]);
+        assert.deepEqual(rows({nodes: {}, links: []}), {tools: [], hooks: [], oldest: null});
+    """, SCRIPT], check=True)
 
 
 def check_layout(case):

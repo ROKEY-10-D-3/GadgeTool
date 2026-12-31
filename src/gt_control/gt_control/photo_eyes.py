@@ -9,11 +9,15 @@ import struct
 import subprocess
 import time
 
+import cv2
 import numpy as np
 
 CONTAINER = "yolo-detection"
 MODEL = "/yolo_train/ruler_test/tools10_s.pt"
 READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
+BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
+VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)
+VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. [0]은 tool_ring만 쓴다
 
 INSIDE = r"""
 import json, os, struct, sys
@@ -35,6 +39,26 @@ while True:
     xy = r.masks.xy if r.masks is not None else []
     print(json.dumps([[r.names[int(c)], float(s), p.tolist()] for c, s, p in zip(r.boxes.cls, r.boxes.conf, xy)]), file=out, flush=True)
 """
+
+
+def vivid(bgr):
+    h, s, v = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
+    # 검은 몽키의 청록 손잡이도 색상은 같고 진하기만 옅다(중앙값 145, 파란 몽키 211). 12-30~31 사진 47장에서 파란 몽키는 0.14 이상, 검은 몽키는 0.02 이하다
+    return ((h > 85) & (h < 115) & (s > VIVID_BLUE) & (v > 26)).astype(np.uint8)
+
+
+def tell_apart(bgr, rows):
+    """[(이름, 점수, 윤곽)]에서 파란 몽키의 이름을 바꾼다."""
+    if not any(name == BLACK for name, *_ in rows):
+        return rows
+    blue, out = vivid(bgr), []
+    for name, conf, line in rows:
+        if name == BLACK and len(line) >= 3:
+            me = cv2.fillPoly(np.zeros(blue.shape, np.uint8), [np.int32(np.rint(line))], 1) > 0
+            if me.any() and blue[me].mean() > VIVID[1]:
+                name = BLUE
+        out.append((name, conf, line))
+    return out
 
 
 class NoEyes(Exception):
@@ -77,7 +101,7 @@ class ToolEyes:
             self.proc.stdin.flush()
         except OSError as e:
             raise NoEyes("YOLO가 꺼졌습니다") from e
-        return [(name, conf, np.array(p, float).reshape(-1, 2)) for name, conf, p in json.loads(self.line(ANSWER))]
+        return tell_apart(bgr, [(name, conf, np.array(p, float).reshape(-1, 2)) for name, conf, p in json.loads(self.line(ANSWER))])
 
     def close(self):
         """입력을 닫으면 컨테이너 안의 프로그램도 스스로 끝난다."""

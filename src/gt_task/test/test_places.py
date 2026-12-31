@@ -132,6 +132,14 @@ def test_공구에_없는_치수는_지우고_손으로_넣은_값은_남김(pla
         assert row == {"name": "hammer", "ko": "망치", "memo": "메모", **BOARD.sizes["hammer"]}
 
 
+def test_기준_배치를_한_번에_바꿈(places):
+    places.set_home("wrench", [LEFT])
+    places.set_home("saw", [STRAIGHT])
+    places.set_homes({"hammer": [LEFT, RIGHT]}, ["wrench"])
+    homes = places.state()["homes"]
+    assert set(homes["hammer"]) == {LEFT, RIGHT} and not homes.get("wrench") and homes["saw"] == [STRAIGHT]
+
+
 def test_자리를_정하고_걸_준비를_확인함(places):
     with pytest.raises(p.PlaceError, match="아직 없어요"):
         places.ready("hammer")
@@ -282,6 +290,14 @@ def test_잃어버린_공구(places):
     places.lost("hammer", [STRAIGHT])
     now = places.state()
     assert not any(h["tools"] for h in now["hooks"]) and {h["state"] for h in now["hooks"]} == {p.UNKNOWN}
+
+
+def test_걸었지만_못_본_공구(places):
+    places.lies("hammer", "책상", "tool_task")
+    places.hung_unseen("hammer", [LEFT, RIGHT], "tool_task")
+    now = places.state()
+    assert {h["id"]: h["state"] for h in now["hooks"] if h["tools"]} == {LEFT: p.UNKNOWN, RIGHT: p.UNKNOWN} and not now["lying"]
+    assert places.take_plan("hammer")[-1]["from"]                # 다음에 뺄 수 있다
 
 
 def test_1부터_센_DB는_0부터로_한_번만_바꿈(places):

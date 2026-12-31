@@ -356,7 +356,7 @@ class Side:
           바닥 가까이 옮기지 못하는 까닭, 보는 자리 위 옮기는 높이의 관절각(손목을 돌린 것), 옮기는 높이), "") 또는 (None, 까닭)"""
         why = []
         for x, y, carry_z in VIEWS:
-            where = (x, y, self.z + VIEW_LIFT)
+            where = (x, y, self.view_height())
             carry_z = max(carry_z, where[2])
             T = forward(down)[-1].copy()
             T[:3, 3] = np.array(where) - T[:3, 2] * TCP_LENGTH   # 손끝이 where에 오는 플랜지 자리
@@ -399,6 +399,11 @@ class Side:
             else:
                 why.append(f"{where[:2]}: 손목을 돌릴 수 없음")
         return None, "웹캠 앞 보는 자리로 갈 수 없습니다(" + ", ".join(why) + ")."
+
+    def view_height(self):
+        """보는 자리에서 잴 TCP 높이(mm). 잡은 높이 + VIEW_LIFT. 뒤에 끼는 클래스가 view_z를 정하면 그 높이(tool_grab은 홈 자세 높이).
+        Side는 앞에 끼므로 view_z를 여기서 정하지 않는다(정하면 뒤 클래스의 값을 가린다)."""
+        return max(self.z + VIEW_LIFT, getattr(self, "view_z", 0.0) or 0.0)
 
     def reach_from(self, T, seeds):
         """T에 닿는 관절각을 여러 시작 자세에서 찾아, 쓸 수 있는 첫 것. (관절각, "") 또는 (마지막 풀이, 까닭).
@@ -670,7 +675,7 @@ class Side:
                 self.away = top                              # 옮기거나 올리다 놓쳐도 잡았던 자리 위로 천천히 돌아온다(rise_empty).
                 # 2026-12-29 실기: 40mm 올리다 놓쳤는데 이 값이 아직 없어 홈포즈로 바로 가려다 '돌아가는 길에 여유가 부족'으로 멈췄다
                 self.slide(where[:2], f"이동: {HOVER:.0f}mm 띄운 채 웹캠 앞으로 옮기기")
-                self.line(where[2], f"이동: {VIEW_LIFT:.0f}mm만 똑바로 올리기 (공구를 들고)")
+                self.line(where[2], f"이동: {where[2] - low:.0f}mm만 똑바로 올리기 (공구를 들고)")
             else:                                            # 빈손이거나 바닥 길을 확인하지 못했으면 먼저 올라가 옮긴 뒤 내려온다
                 self.line(max(carry_z, low), "이동: 옮기는 높이로 똑바로 올리기")
                 self.carry(top, "이동: 잡았던 자리 위로")

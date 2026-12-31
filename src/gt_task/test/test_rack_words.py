@@ -134,3 +134,33 @@ def test_모르는_공구나_번호를_추측하지_않음():
     assert r.understand("칼 치웠어", {"칼": {"saw", "cutter"}}, {1}) is None
     for text in ("7번 비었어", "망치 7번에 걸려 있어", "망치가 망치 앞에 있어"):
         assert r.understand(text, ALIASES, {1})[0] == "ask"
+
+
+@pytest.mark.parametrize("text, want", [
+    ("지금 배치를 기준으로 저장해", ("save", [])), ("기준 배치로 저장해 줘", ("save", [])), ("지금 걸이판 상태로 저장해", ("save", [])),
+    ("기준 배치대로 정리해", ("tidy", "home")), ("지금 걸이판 상태로 저장해?", ("save", [])), ("기준으로 저장하지 마", None)])
+def test_기준_배치라는_말(text, want):
+    assert r.understand(text, ALIASES, {1, 2, 3}) == want
+
+
+def test_기준_배치는_후크_둘에_공구_하나는_되고_하나에_둘은_안_됨():
+    state = rack((EMPTY, []), (FULL, ["hammer"]), (FULL, ["hammer"]), homes={"wrench": [B], "saw": [A]})
+    assert r.baseline(state, BOARD) == ({"hammer": [B, C]}, ["wrench"])             # 걸려 있지 않은 톱의 자리는 남긴다
+    state["homes"] = {"hammer": [C, B]}
+    assert r.baseline(state, BOARD) == ({}, [])
+    for bad, why in ((rack((FULL, ["wrench", "saw"])), "겹쳐"), (rack((EMPTY, [])), "없어"), (rack((FULL, ["hammer"])), "자리로 정할 수 없어요")):
+        with pytest.raises(places.PlaceError, match=why):
+            r.baseline(bad, BOARD)
+
+
+def test_자리_없는_공구는_빈_후크로():
+    ways = [i[0] for i, _, _ in BOARD.choices("wrench")]
+    state = rack((EMPTY, []), (EMPTY, []), (EMPTY, []), lying=["wrench", "cutter"])
+    wrench, cutter = r.tidy(state, BOARD, {})
+    assert wrench["to"] == [ways[0]] and wrench["new"] and not wrench["why"] and "치수를 몰라" in cutter["why"]
+    text, tool = r.tidy_words(state, [wrench, cutter])
+    assert tool == "wrench" and "자리로 정하고" in text
+    state["homes"] = {"saw": [ways[0]]}                                              # 다른 공구 자리는 비어 있어도 쓰지 않는다
+    assert r.tidy(state, BOARD, {})[0]["to"] != [ways[0]]
+    unsure = rack((UNKNOWN, []), (FULL, []), (UNKNOWN, []), lying=["wrench"])
+    assert "빈 후크가 없어요" in r.tidy(unsure, BOARD, {})[0]["why"]

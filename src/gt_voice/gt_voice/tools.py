@@ -7,6 +7,7 @@ NAMES = {
     'monkey_wrench': '검은 몽키',
     'monkey_wrench_blue': '파란 몽키',
     'pliers': '플라이어',
+    'long_nose': '롱노즈',
     'cutter': '커터칼',
     'saw': '톱',
     'file': '쇠줄',

@@ -74,6 +74,7 @@ export function ear_text(now) {
   if (now.muted) return ["마이크를 껐어요", "글로 쓰거나 마이크를 다시 켜세요."];
   if (now.state === "listening") return ["듣고 있어요", `${quote("망치 줘")}, ${quote("자 좀 잡아줘")}처럼 말하세요.`];
   if (now.state === "transcribing") return ["들은 말을 옮기고 있어요", "잠시만 기다려 주세요."];
+  if (now.wake === false) return ["시동어를 꺼 뒀어요", "바로 말하기를 누른 뒤에 말하면 들어요."];
   if (now.phrase) return [`${quote(now.phrase)}${(now.phrase.charCodeAt(now.phrase.length - 1) - 0xac00) % 28 ? "이라고" : "라고"} 불러 주세요`, "삐 소리가 나면 말하세요."];
   return ["바로 말하기를 누르세요", "누른 뒤에 말하면 들어요."];
 }

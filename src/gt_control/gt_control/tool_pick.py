@@ -48,6 +48,7 @@ DARK = 18.0                   # 컬러로 찾을 때 책상보다 이만큼(회�
 RING_END = 0.25               # 컬러 윤곽의 양 끝에서 길이의 이 비율 안을 고리 바깥 원으로 본다
 RING_MISS = 3.5               # 컬러로 잰 큰 고리의 구멍이 등록한 지름과 이만큼(mm) 넘게 다르면 다른 공구로 본다
 MARGIN = 6                    # YOLO 윤곽을 이만큼(픽셀) 넓혀 그 안에서 고리를 찾는다
+HOLE_LIGHT = 12.0             # 고리 안의 구멍은 고리보다 적어도 이만큼(회색 단계) 밝다
 RING_GAP = 3.0                # 두 고리 안쪽 밝은 곳의 지름이 이만큼(mm) 넘게 달라야 큰 고리를 고른다
 FLOOR_GAP = 15.0              # 카메라로 본 바닥과 설정한 책상 높이의 허용 차이
 UP = 150.0                    # 홈포즈에서 이만큼 올라가 바닥을 본다. 홈포즈에서는 19cm 망치가 화면에 겨우 들어온다
@@ -57,6 +58,7 @@ HOLD = 3.0                    # 든 채로 떨어지지 않는지 보는 시간(
 DOWN = 30.0                   # 오르내리는 속도(mm/초)
 DEEP = 0.5                    # 다 오므라들었을 때 손끝과 바닥 사이(mm). 최대한 깊게 문다. board_take는 grasp.CLEAR(3mm)를 그대로 쓴다
 FORCE = 40                    # 쥐는 힘(N). RG2의 최대. 2026-12-29 20N으로 들고 돌리다 손끝에서 돌아가 놓쳐 올렸다
+NARROW = 10.0, 7.0            # 옆에 물건이 있을 때 공구와 손가락 사이의 한쪽 여유(mm). 보통은 grasp.SPARE
 EMPTY = 4.0                   # 오므린 폭이 이보다 작으면 못 잡은 것이다
 SLIP = 3.0                    # 드는 동안 폭이 이만큼 변하면 미끄러진 것이다
 
@@ -451,12 +453,20 @@ def near_region(outline, shape, x0, y0):
     return cv2.dilate(out, np.ones((2 * MARGIN + 1,) * 2))
 
 
-def two_ends(part, dark, px, hole):
+def opening(gray, inner):
+    """고리 안에서 구멍의 넓이(픽셀). 구멍 안도 그늘져서, 정해 둔 밝기가 아니라 그 고리 안의 밝은 쪽과 어두운 쪽을 가른다."""
+    split = cv2.threshold(gray[inner].reshape(-1, 1), 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
+    light = inner & (gray > split)
+    if not light.any() or not (inner & ~light).any() or np.median(gray[light]) - np.median(gray[inner & ~light]) < HOLE_LIGHT:
+        return 0
+    return int(cv2.connectedComponentsWithStats(light.astype(np.uint8))[2][1:, 4].max())
+
+
+def two_ends(part, gray, px, hole):
     """덩어리 하나의 양 끝에서 고리를 찾아 (덩어리, 윤곽, 큰 고리). 등록한 공구가 아니면 Stop"""
     h, w = part.shape
     me = cv2.morphologyEx(part.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((15, 15))).astype(bool)
     outline = max(cv2.findContours(me.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)[:, 0]
-    body = float(np.median(dark[part]))                      # 공구 몸통이 책상보다 어두운 정도
     pts = outline.astype(float)                              # 픽셀에서 고리 원을 맞춘다
     mid = pts.mean(0)
     along = (pts - mid) @ np.linalg.svd(pts - mid)[2][0]
@@ -465,9 +475,8 @@ def two_ends(part, dark, px, hole):
     for side in (1, -1):
         cx, cy, r, used = circle(pts[side * along > (side * along).max() - RING_END * length])
         yy, xx = np.mgrid[0:h, 0:w]
-        inner = np.hypot(xx - cx, yy - cy) < 0.8 * r
-        light = inner & (dark < 0.65 * body)                 # 고리 안에서 공구보다 밝은 곳 = 구멍. 구멍 안은 그늘져 책상보다는 어둡다
-        rings.append((cx, cy, 2 * r * px, 2 * np.sqrt(light.sum() / np.pi) * px, used))
+        inner = np.hypot(xx - cx, yy - cy) < 0.85 * r
+        rings.append((cx, cy, 2 * r * px, 2 * np.sqrt(opening(gray, inner) / np.pi) * px, used))
     for _, _, outer, _, used in rings:
         if used < 20 or not hole["size"] * 0.9 < outer < hole["size"] + 30:
             raise Stop(f"양 끝에서 고리 모양을 찾지 못했습니다(바깥 지름 {', '.join(f'{r[2]:.0f}' for r in rings)}mm). 고리가 위로 보이게 눕혀 주세요.")
@@ -519,7 +528,7 @@ def find_ring(bgr, dep, K, T, table, q, roi, hole, regions=None, *, widen=False,
     for part, box in big_ones:
         try:
             clipped(box, area, widen)                            # 화면이나 직접 준 상자 밖으로 나갔으면 Stop
-            good.append(two_ends(part, dark, px, hole))
+            good.append(two_ends(part, gray, px, hole))
         except Stop as e:
             why.append(e)
     if len(big_ones) == 1 and why:
@@ -562,9 +571,14 @@ def finish(g, flat_outline, outline, body, me, P, seen, flat, height, spot, thic
         raise Stop("잡을 곳의 높이를 잴 수 없습니다. 공구를 조금 돌려 놓아 주세요.")
     edge = 31 if by_eye else 9                          # 깊이는 물체 밖으로 번진다. 화면 윤곽은 번짐이 없어 더 넓게 뺀다
     other = seen & ~cv2.dilate(me.astype(np.uint8), np.ones((edge, edge))).astype(bool)
-    finger = (along < 15) & (across > g.width / 2) & (across < g.open_to / 2 + 25)
-    if (other & finger & (height > LOWEST)).sum() > 30 or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
+    beside = across[other & (along < 15) & (across > g.width / 2) & (height > LOWEST)]
+    # 옆에 다른 물건이 있으면 덜 벌리고 들어간다
+    wide = next((w for w in (g.open_to, *(g.width + 2 * k for k in NARROW)) if w <= g.open_to and (beside < w / 2 + 25).sum() <= 30), None)
+    if wide is None or (other & (np.hypot(*np.moveaxis(off, -1, 0)) < 90) & (height > 60)).sum() > 30:
         raise Blocked("손가락이 내려갈 자리에 다른 물건이 있습니다. 치워 주세요.")
+    if wide < g.open_to:
+        log.info(f"옆에 물건이 있어 손가락을 {wide:.0f}mm만 벌리고 들어갑니다(보통 {g.open_to:.0f}mm).")
+        g = g._replace(open_to=wide)
     top = max(float(np.percentile(height[here], 90)), thick)
     return Found(g, outline, top, float(flat[2] + np.dot(g.point, flat[:2])), middle, spot, by_eye=by_eye)
 
@@ -608,6 +622,7 @@ def look_pose():
 
 class Pick(Scan):
     """연결, 지도, 이동 감시는 scene_scan의 것을 쓴다."""
+    front_only, skipped = False, False      # front_only면 팔을 뒤로 넘겨(어깨 뒤) 집는 자세를 쓰지 않는다. skipped: 그래서 뺀 자세가 있었는지
     roi, found = ROI, None
     widen = True              # --roi를 주지 않았을 때만 상자에 걸친 공구를 화면 전체에서 다시 찾는다
     from_head = None          # 머리 끝에서 잡을 곳까지(mm). 걸이판에 거는 프로그램이 정한다
@@ -663,6 +678,9 @@ class Pick(Scan):
                     from_head=self.from_head, hole=self.hole, lowest=lowest, bgr=self.bgr, regions=self.regions,
                     widen=self.widen, refine=tuple(self.roi) != WHOLE and not self.side, side=self.side)
 
+    def same(self, before, now):
+        return same_tool(before, now)
+
     def aim(self, dep, q):
         """공구를 찾고, 잡을 높이와 팔 자세를 정한다. 집게류는 두 손잡이를 다 해 보고 팔이 덜 도는 쪽을 고른다."""
         if not self.pliers:
@@ -703,14 +721,18 @@ class Pick(Scan):
                  + (" (더 내려가면 놓쳤을 때 바닥에 닿습니다)." if raised else "."))
         first = self.shots[0]                                # 처음 자리 둘레는 사람이 비었다고 확인한 곳이다
         self.space = Space(self.table, first[2])
+        self.space.trust = self.home_first
         for d, j in ((first[1], first[2]), (dep, q)):
             self.space.add(d, self.K, self.camera(j), j)
         self.space.stand(q)
         self.path, self.found, self.z = None, found, z
         ways = candidates(*g.point, g.close_deg, self.table, q, (0,), z - TIP - self.table, ABOVE)
         for _, name, above, down, why in ways:
+            if self.front_only and "어깨 뒤" in name:
+                self.skipped = True
+                continue
             path = between(q, above)
-            if not why and self.fits(above, down) and self.space.clear(path):
+            if not why and self.fits(above, down) and self.open_way(path):
                 self.path = path
                 break
         a = np.radians(g.close_deg)
@@ -727,6 +749,10 @@ class Pick(Scan):
     def fits(self, above, down):
         """이 팔 자세로 하려는 일을 다 할 수 있는지. 잡은 뒤 더 움직이는 프로그램이 바꿔 쓴다."""
         return True
+
+    def open_way(self, path):
+        """빈손으로 가는 길에 여유가 있는지"""
+        return self.space.clear(path)
 
     def check_held(self):
         """들고 있어야 하는데 놓쳤으면 Dropped. '잡음' 신호는 손가락끼리 닿아도 켜질 수 있어 폭도 본다."""
@@ -780,7 +806,7 @@ class Pick(Scan):
 
     def back_to(self, goal, text):
         path = between(self.robot.posj(), goal)
-        if not self.space.clear(path):
+        if not self.open_way(path):
             raise Stop("돌아가는 길에 여유가 부족해 멈췄습니다. 직접교시로 옮겨 주세요.")
         self.travel(path, text)
 
@@ -849,7 +875,7 @@ class Pick(Scan):
                 continue
             _, dep, q = self.look("그대로인지 확인하는 중")    # 기다리는 동안 공구를 옮겼을 수 있다
             try:
-                same = same_tool(self.found, self.find(dep, q))
+                same = self.same(self.found, self.find(dep, q))
             except Stop:
                 same = False
             if not same:
@@ -871,21 +897,21 @@ class Pick(Scan):
         log.info(f"{tried}번 가운데 {good}번 성공. 기록: {folder}")
 
 
-def parse_clear(text):
+def parse_clear(text, low=0.5):
     try:
         clear = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"바닥 여유는 숫자(mm)로 쓰세요: {text}")
-    if not 0.5 <= clear <= 10:
-        raise argparse.ArgumentTypeError(f"바닥 여유는 0.5~10mm입니다: {text}")
+    if not low <= clear <= 10:
+        raise argparse.ArgumentTypeError(f"바닥 여유는 {low:g}~10mm입니다: {text}")
     return clear
 
 
-def grip_options(parser):
-    """누운 공구를 잡는 프로그램이 함께 쓰는 옵션"""
+def grip_options(parser, deep=DEEP, low=0.5):
+    """누운 공구를 잡는 프로그램이 함께 쓰는 옵션. deep: 바닥 여유의 기본값, low: 받을 수 있는 가장 작은 바닥 여유(mm)"""
     parser.add_argument("--force", type=grip.parse_force, default=FORCE, help=f"쥐는 힘(N), 기본 {FORCE}")
-    parser.add_argument("--clear", type=parse_clear, default=DEEP,
-                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {DEEP:g}. 작을수록 깊게 문다")
+    parser.add_argument("--clear", type=lambda text: parse_clear(text, low), default=deep,
+                        help=f"공구를 놓쳐 다 오므라들었을 때 손끝과 바닥 사이(mm), 기본 {deep:g}. 작을수록 깊게 문다")
 
 
 def main():

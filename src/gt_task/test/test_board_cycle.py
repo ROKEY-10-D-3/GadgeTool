@@ -263,7 +263,7 @@ def test_7mm_렌치_왕복_계산과_반납_준비(stages, monkeypatch):
     p.cfg = CFG
     monkeypatch.setattr(b, "ToolEyes", Mock())
     b.cycle("wrench")
-    assert (p.tool["thick"], p.clear, p.min_rise) == (7, 0.5, 4)
+    assert (p.tool["thick"], p.clear, p.min_rise) == (7, -1.0, 4)
     p.run.assert_called_once()
 
 
