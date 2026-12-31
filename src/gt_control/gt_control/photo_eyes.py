@@ -1,4 +1,4 @@
-"""팀 YOLO 모델(tools10_s.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
+"""팀 YOLO 모델(tools12_s17.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
 
 ultralytics가 있는 yolo-detection 컨테이너 안에서 아래 INSIDE를 켜 두고 표준 입출력으로 주고받는다.
 토픽을 쓰지 않으므로 다른 사람이 켜 둔 인식 프로그램과 섞이지 않고, 윤곽이 늘 넘긴 그 사진의 것이다."""
@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 CONTAINER = "yolo-detection"
-MODEL = "/yolo_train/ruler_test/tools10_s.pt"
+MODEL = "/yolo_train/ruler_test/tools12_s17.pt"
 READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
 BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
 VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)
@@ -41,6 +41,7 @@ out = os.fdopen(os.dup(1), "w"); os.dup2(2, 1)      # 라이브러리가 찍는 
 import numpy as np
 from ultralytics import YOLO
 model = YOLO(sys.argv[1])
+keep = [i for i, n in model.names.items() if n not in ("nut_plate", "bolt")]
 model.predict(np.zeros((720, 1280, 3), np.uint8), imgsz=640, verbose=False)
 print("ready", file=out, flush=True)
 while True:
@@ -51,7 +52,7 @@ while True:
     data = sys.stdin.buffer.read(h * w * 3)
     if len(data) < h * w * 3:
         break
-    r = model.predict(np.frombuffer(data, np.uint8).reshape(h, w, 3), imgsz=640, retina_masks=True, verbose=False)[0]
+    r = model.predict(np.frombuffer(data, np.uint8).reshape(h, w, 3), classes=keep, imgsz=640, retina_masks=True, verbose=False)[0]
     xy = r.masks.xy if r.masks is not None else []
     print(json.dumps([[r.names[int(c)], float(s), p.tolist()] for c, s, p in zip(r.boxes.cls, r.boxes.conf, xy)]), file=out, flush=True)
 """

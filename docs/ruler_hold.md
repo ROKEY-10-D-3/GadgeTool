@@ -43,7 +43,7 @@
 | 수업의 `onrobot.py` | `~/corecode/Calibration_Tutorial` | `ruler_hold.yaml`의 `onrobot_dir` |
 | 수업의 `audio_device.py` | `~/corecode/VoiceProcessing` | 환경변수 `GT_VOICE_DIR` |
 | faster-whisper 가상환경 (`models/small` 포함) | `~/corecode/RulerHold/ears_env` | 환경변수 `GT_EARS_ENV` |
-| `tools10_s.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
+| `tools12_s17.pt`, `webcam_s14.pt`, 없을 때 쓰는 `yoloe-26m-seg.pt`와 `yolov8n_tools_0122.pt` | 컨테이너의 `/yolo_train/ruler_test` | 컨테이너의 환경변수 `GT_MODEL_DIR` |
 | OpenAI API 키 | 저장소 루트의 `.env` | 저장소 루트에서 실행 |
 
 파이썬 패키지(버전은 로봇 PC에서 쓰는 것):

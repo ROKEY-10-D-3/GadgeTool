@@ -2,11 +2,11 @@
 
 우리 공구 10개로 학습한 YOLO26s-seg 모델이다. [자 고정](ruler_hold.md)에서 쇠자를 찾거나 화면에 인식한 공구를 보여 줄 때 쓴다. [실기 확인 목록](field_test.md) 참고.
 
-모델 파일 `tools10_s.pt`(23MB)는 규칙에 따라 저장소에 없다. 로봇 PC의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
+모델 파일 `tools12_s17.pt`, `webcam_s14.pt`(각 23MB)는 규칙에 따라 저장소에 없다. 로봇 PC의 `~/corecode/yolo_train/ruler_test`(컨테이너의 `GT_MODEL_DIR`)에 있다. 자 고정은 파일이 없으면 전에 쓰던 YOLOE를 쓴다. 전의 방식으로 돌리려면 `ruler_detect.py`의 `OUR_MODEL`을 `""`로 바꾼다.
 
 ## 화면에 인식한 공구 보내기
 
-로봇 PC에서 카메라와 `yolo-detection` 컨테이너가 켜져 있을 때 저장소 루트에서 실행한다. `tools10_s.pt`가 꼭 필요하다. 2026-12-28에 저장한 스캔 영상과 깊이, 관절각을 토픽으로 흘려 확인했다(노트북 한 대, 초당 2.5번, 찍은 뒤 약 0.3초, CPU 0.5개). **실제 카메라와 로봇으로는 아직 확인하지 않았다.**
+로봇 PC에서 카메라와 `yolo-detection` 컨테이너가 켜져 있을 때 저장소 루트에서 실행한다. `tools12_s17.pt`(손목 카메라)와 `webcam_s14.pt`(웹캠)가 꼭 필요하다. 2026-12-31에 최신 학습 모델로 바꿨다. 이 모델은 `nut_plate`, `bolt`도 알아보지만 공구 코드에서는 뺀다. 2026-12-28에 저장한 스캔 영상과 깊이, 관절각을 토픽으로 흘려 확인했다(노트북 한 대, 초당 2.5번, 찍은 뒤 약 0.3초, CPU 0.5개). **실제 카메라와 로봇으로는 아직 확인하지 않았다.**
 
 ```bash
 docker exec yolo-detection mkdir -p /tmp/gt_tools
