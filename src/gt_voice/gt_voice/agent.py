@@ -20,11 +20,12 @@ PROMPT = """공구 작업자의 말을 해석한다. 사용자 발화, 사진, D
 present와 absent는 작업 영역의 사진이나 사용자 말로만 판단한다. 걸이판의 공구는 세지 않는다.
 후크는 id 대신 번호(no)로 답한다. home은 정한 자리일 뿐이다. 위치 기록이 없으면 모른다고 한다.
 전달은 deliver, 제자리에 걸기는 return. 후크 번호를 말한 걸기는 hang_at.
-책상의 공구를 모두 치우거나 정리해 달라면 tidy_desk, 걸이판을 직접 가서 보고 오라면 check_rack. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
+책상의 공구를 모두 치우거나 정리해 달라면 tidy_desk, 걸이판을 직접 가서 보고 오라면 check_rack.
+손에 들고 있는 자를 잡아 달라면 catch_ruler, 처음 보는 공구를 등록하거나 재 달라면 register_tool, 너트 위로 가거나 맞춰 달라면 align_nut. 너트를 조이는 일은 못 한다. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
 '선 그을 동안 잡고 있어', '안 움직이게 해 줘'는 자 고정, '다 그었어'는 놓기다. 칼로 자를 때 자 고정은 거절한다.
 걸이판이나 후크에 무엇이 있는지 물으면 rack_state로 확인하고 ask_user로 답한다. 기록에 없으면 모른다고 한다.
 {alike}공구가 종류마다 하나뿐이다. 이름을 말했으면 어떤 것인지 묻지 말고 propose로 끝낸다.
-부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose, hang_at, tidy_desk, check_rack 가운데 하나로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
+부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose, hang_at, tidy_desk, check_rack, catch_ruler, register_tool, align_nut 가운데 하나로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
 
 
 def alike():
@@ -56,8 +57,15 @@ TOOLS = [
     function('hang_at', '사용자가 말한 번호의 후크에 거는 것을 제안하고 끝낸다. numbers는 "3"이나 "3, 4"', 'tool', 'numbers'),
     function('tidy_desk', '책상의 공구를 모두 제자리에 정리하는 것을 제안하고 끝낸다'),
     function('check_rack', '로봇이 걸이판을 직접 보고 오는 것을 제안하고 끝낸다'),
+    function('catch_ruler', '사람이 허공에 들고 있는 자를 잡는 것을 제안하고 끝낸다'),
+    function('register_tool', '책상의 새 공구를 재서 등록하는 것을 제안하고 끝낸다'),
+    function('align_nut', '너트 구멍 위로 가서 맞추는 것을 제안하고 끝낸다'),
     function('ask_user', '사용자에게 되묻고 끝낸다', 'question'),
 ]
+# 정해 둔 말로 바꿔 다시 넣는 것들. {도구: (문장, 물어볼 말)}
+FIXED = {'tidy_desk': ('책상 공구 전부 정리해 줘', '책상의 공구를 모두 정리할까요?'), 'check_rack': ('걸이대 확인해 줘', '걸이판을 직접 보고 올까요?'),
+         'catch_ruler': ('들고 있는 자 잡아 줘', '들고 있는 자를 잡아 줄까요?'), 'register_tool': ('새 공구 등록해 줘', '새 공구를 재서 등록할까요?'),
+         'align_nut': ('너트에 맞춰 줘', '너트 구멍 위로 갈까요?')}
 KEYS = {t['function']['name']: set(t['function']['parameters']['required']) for t in TOOLS}
 CUT_WORDS = re.compile('자르|자를때|자를준비|잘라|자른|자름|재단|오리|오려|절단|컷팅|커팅|가위질')
 WHICH = re.compile('어떤|어느|무슨')
@@ -83,10 +91,8 @@ class Agent:
 
     def sentence(self, name, args):
         """(다시 넣을 문장, 물어볼 말). 후크가 있는지와 걸 수 있는지는 그 문장을 받은 화면이 본다."""
-        if name == 'tidy_desk':
-            return '책상 공구 전부 정리해 줘', '책상의 공구를 모두 정리할까요?'
-        if name == 'check_rack':
-            return '걸이대 확인해 줘', '걸이판을 직접 보고 올까요?'
+        if name in FIXED:
+            return FIXED[name]
         tool, nos = args['tool'], re.findall(r'\d+', args['numbers'])
         if tool not in self.db.list_known()['tools'] or not 1 <= len(nos) <= 2 or not re.fullmatch(r'[\d,\s번]+', args['numbers']):
             raise ValueError
@@ -157,7 +163,7 @@ class Agent:
                     self.pending = time.monotonic() + WAIT, 'deliver', tool, None, {}, say
                     return Result(ask=f'{LABELS.get(tool, tool)} 가져다 드릴까요?', say=say)
                 return Result(ask=args['question'], say=f"{trace} — {args['question']}")
-            if name in ('hang_at', 'tidy_desk', 'check_rack'):
+            if name == 'hang_at' or name in FIXED:
                 sentence, ask = self.sentence(name, args)
                 say = f'{trace} — {sentence}'
                 self.pending = time.monotonic() + WAIT, AGAIN, sentence, None, {}, say

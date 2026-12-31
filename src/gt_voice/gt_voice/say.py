@@ -85,7 +85,8 @@ def reply(action, tool=""):
     name = NAMES.get(tool, tool) or "공구"
     name += "을" if (ord(name[-1]) - 0xAC00) % 28 else "를"
     return {"deliver": f"네, {name} 가져올게요.", "deliver_left": f"네, {name} 왼쪽에 가져올게요.", "deliver_right": f"네, {name} 오른쪽에 가져올게요.",
-            "return": f"네, {name} 걸어 둘게요.", "hold": "네, 자를 눌러 줄게요.", "release": "네, 놓을게요.", "tidy": "네, 책상을 정리할게요.", "check": "네, 걸이판을 보고 올게요."}.get(action, "")
+            "return": f"네, {name} 걸어 둘게요.", "hold": "네, 자를 눌러 줄게요.", "release": "네, 놓을게요.", "tidy": "네, 책상을 정리할게요.", "check": "네, 걸이판을 보고 올게요.",
+            "catch": "네, 들고 있는 자를 잡아 줄게요.", "nut": "네, 너트에 맞출게요.", "register": "네, 등록할게요."}.get(action, "")
 
 
 def news(kind, text):

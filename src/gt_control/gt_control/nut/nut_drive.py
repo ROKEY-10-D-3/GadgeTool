@@ -179,6 +179,9 @@ class Arm:
     def close(self):
         self.ros.close()
 
+    def check_stop(self):
+        """말로 시킬 때 gt_task가 멈추라는 말을 여기서 본다."""
+
     def ready(self):
         """움직여도 되는 상태인지 보고 지금 자세를 돌려준다."""
         from gt_control.common.robot import OK_STATES, STATE_NAMES, tilt_deg
@@ -197,6 +200,7 @@ class Arm:
         pose = self.robot.posx()
         t0 = time.monotonic()
         while True:
+            self.check_stop()
             t, bgr, dep = self.ros.frame()
             if t > t0 + 0.15 and dep is not None:
                 break
@@ -252,10 +256,12 @@ class Arm:
             return
         log.info(f"{note}: ({now[0]:.1f}, {now[1]:.1f}, {now[2]:.1f}) → ({goal[0]:.1f}, {goal[1]:.1f}, {goal[2]:.1f})")
         base = self.robot.push()
-        self.robot.start_line(goal, SPEED, TURN)
-        t0 = time.monotonic()
+        self.check_stop()
         try:
+            self.robot.start_line(goal, SPEED, TURN)
+            t0 = time.monotonic()
             while not self.robot.busy():                      # 받은 뒤 움직이기 시작할 때까지
+                self.check_stop()
                 if np.linalg.norm(np.subtract(self.robot.posx()[:3], now[:3])) > 1:
                     break
                 if time.monotonic() - t0 > 2.0:
@@ -265,6 +271,7 @@ class Arm:
                                     "펜던트에 알림(특이점, 작업 영역, 관절 한계)이 떴는지 보세요.")
                 time.sleep(0.05)
             while self.robot.busy():
+                self.check_stop()
                 if np.linalg.norm(self.robot.push() - base) > PUSH_LIMIT:
                     raise self.Stop(f"움직이는 중 힘이 {PUSH_LIMIT:.0f}N 넘게 걸렸습니다. 무언가에 닿았는지 보세요.")
                 if time.monotonic() - t0 > MOVE_TIMEOUT:
@@ -333,6 +340,21 @@ def summary(folder, row):
 def align(args):
     from gt_control.common.robot import Stop
     arm = Arm("align")
+    try:
+        aim_at(arm, args)
+    except Stop as e:
+        log.error(f"멈춤: {e}")
+        raise SystemExit(1)
+    except KeyboardInterrupt:
+        log.error("Ctrl+C로 멈췄습니다.")
+        raise SystemExit(1)
+    finally:
+        arm.close()
+
+
+def aim_at(arm, args):
+    """손끝을 너트 구멍 위 LOOK_ABOVE에 맞춘다. 못 하면 Stop. 결과는 runs.csv에 남긴다."""
+    from gt_control.common.robot import Stop
     row = {"result": "fail", "start": None, "webcam": None, "hole": None, "fixes": 0, "last": None, "note": ""}
     try:
         pose = arm.ready()
@@ -368,14 +390,11 @@ def align(args):
         raise Stop(f"{TRIES}번 옮겨도 너트가 화면 가운데 {GOOD:.0f}mm 안에 들지 않았습니다.")
     except Stop as e:
         row["note"] = str(e)
-        log.error(f"멈춤: {e}")
-        raise SystemExit(1)
+        raise
     except KeyboardInterrupt:
         row["note"] = "Ctrl+C"
-        log.error("Ctrl+C로 멈췄습니다.")
-        raise SystemExit(1)
+        raise
     finally:
-        arm.close()
         f = lambda v, i: "" if v is None else f"{v[i]:.1f}"
         err = lambda i: "" if row["webcam"] is None or row["hole"] is None else f"{row['webcam'][i] - row['hole'][i]:+.1f}"
         summary(arm.folder, [row["result"], f(row["start"], 0), f(row["start"], 1), f(row["webcam"], 0), f(row["webcam"], 1),

@@ -13,6 +13,7 @@
 | `gt_voice` | `listen_node.py`, `wake.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단. `hold`와 `release`를 발행한다 |
 | | `ruler_voice.py` | 합치기 전의 음성 프로그램. 판단 문장과 삐 소리는 `listen`도 가져다 쓴다 |
 | `gt_task` | `ruler_task.py` | `hold`와 `release`를 받아 고정과 놓기를 시킨다 |
+| | `give_task.py`, `side_jobs.py` | 공구 건네기와 함께 켜 두고 같은 말을 받는다([설명](commands.md#자-너트-새-공구를-말로-시키기)). `ruler_task`와 함께 켜지 않는다. 실기 전 |
 | `gt_control` | `ruler_hover.py` → `ruler_touch.py` → `ruler_hold.py` | 자 위로 이동 → 닿기 → 누르고 유지. 뒤의 것이 앞의 것을 이어 쓴다 |
 | | `ruler_shake.py`, `shake_report.py`, `ruler_views.py` | 흔들기 시험과 결과, 각도별 인식 시험 |
 | | `auto_calib.py` | 체커보드 자동 촬영과 카메라 위치 계산 |
@@ -75,6 +76,6 @@ robot-run ros2 run gt_task ruler_task run        # 말로 시키기. listen을 �
 
 - 책상 받침을 깔거나 빼면 `table_z`를, 카메라를 건드리면 캘리브레이션을 다시 한다.
 - 카메라는 약 28cm보다 가까우면 거리를 못 잰다. 자 위 10cm 아래에서는 손을 볼 수 없고 힘으로만 감시한다.
-- 이동 중에는 자 고정과 놓기 명령을 받지 않는다. 영상 창의 Esc나 비상정지 버튼을 쓴다.
+- `ruler_task`는 이동 중에 자 고정과 놓기 명령을 받지 않는다. 영상 창의 Esc나 비상정지 버튼을 쓴다.
 - 칼로 자르는 작업에는 쓰지 않는다. 자 끝을 밀면 돌아간다(10N에서 약 1.2도).
 - 성공률과 선의 정확도는 재지 않았다. 15N은 가짜 로봇으로만 시험했다.

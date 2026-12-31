@@ -14,6 +14,8 @@ CAMERA, LAN_CAMERA = "/camera/color/image_raw", "/camera_view/compressed"
 LAN_WEBCAM = "/webcam_view/compressed"
 WIDTH, FPS, QUALITY = 960, 8.0, 70       # 사람이 보는 화면이라 줄여서 보낸다
 KINDS = {"대기", "확인 중", "이동 중", "확인 대기", "완료", "거절", "취소", "중단", "잠김"}
+WORKS = {"deliver", "deliver_left", "deliver_right", "return", "check", "catch", "nut", "register"}      # give_task와 tool_task만 받는 명령
+RULER = {"hold", "release"}                       # ruler_task도 받는 명령
 BUSY = "작업 중이라 새 요청을 받지 않았어요."      # 단계는 그대로이고 뒤에 잠깐 붙는 글(gt_task/task_state.py)
 log = get_logger("ui_link")
 
@@ -120,6 +122,7 @@ class FakeLink(Link):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
             self.task = {"cancel": "취소함", "stop": "멈춤", "check": "걸이판을 보는 시늉", "hold": "자를 누르는 중", "release": "자를 놓음",
+                         "catch": "든 자를 잡는 시늉", "nut": "너트에 맞추는 시늉", "register": "새 공구를 재는 시늉",
                          "return": f"{TOOLS.get(tool, tool)} 거는 시늉"}[action]
         return 1
 
@@ -254,7 +257,7 @@ class RosLink(Link):
     def sent(self, action, tool, before):
         if action in ("stop", "cancel"):
             self.reply = object()
-        elif action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
+        elif action in WORKS or action in RULER and self.working():
             self.pending.append((time.monotonic(), before, action, tool))
 
     def task_state(self):
@@ -304,9 +307,13 @@ class RosLink(Link):
             return True
         if not self.bridge():
             return False
-        if action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
-            return time.monotonic() - self.tasks.get("tool_task", (-9.0,))[0] < 3
-        return True if action in ("stop", "cancel") else None      # ruler_task는 상태를 보내지 않는다
+        if action in WORKS:
+            return self.working()
+        return True if action in ("stop", "cancel") or self.working() else None      # ruler_task는 상태를 보내지 않는다
+
+    def working(self):
+        """작업 노드가 상태를 보내고 있는지"""
+        return time.monotonic() - self.tasks.get("tool_task", (-9.0,))[0] < 3
 
     def bridge(self):
         """로봇 노트북과 이어졌는지. lan_bridge만 task_state를 랜으로 보낸다."""

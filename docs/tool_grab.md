@@ -2,6 +2,7 @@
 
 처음 보는 공구를 위에서 보고 **중심 근처의 잡기 좋은 곳을 한 번에** 잡는다. 들어서 웹캠으로 기울기를 보고, 무게를 잰다.
 무게중심을 옮겨 잡으며 찾던 `tool_balance` 대신 쓴다(12-29 팀 결정). 이어서 작업할 사람을 위한 안내다.
+`give_task`에서 ["새 공구 등록해 줘"](commands.md#새-공구-등록)라고 하면 이 코드로 재고 이름과 두께를 물어 저장한다. 말로 시키는 것은 모의 시험만 했다.
 
 - 코드: `src/gt_control/gt_control/measure/tool_grab.py`(순서), `grip_spot.py`(잡을 곳 고르기)
 - 시험: `src/gt_control/test/test_tool_grab.py`, `test_grip_spot.py`

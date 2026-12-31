@@ -31,16 +31,20 @@ from gt_control.common.robot import Stop
 from gt_control.common.scene_scan import QUICK
 from gt_control.common.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
-from gt_task import hook_update, rack_words, stand, stores, tidy
+from gt_task import hook_update, rack_words, side_jobs, stand, stores, tidy
 from gt_task.no_enter import NoEnter
 from gt_task.places import EMPTY, NAMES, SCENE, Board, PlaceError, Places, named, understand
 from gt_task.runs import RunLog
 from gt_task.tool_task import SPOTS, ToolTask
-from gt_voice.command import parse
+from gt_task.tools import new_tool
+from gt_task.tools.tool_store import StoreError
+from gt_voice.command import SAVE, answer, parse, side_job
 from gt_voice.tool_db import ToolDB, ToolDBError
 
 log = get_logger("give_task")
 HAND = "작업자 손"
+# 공구를 건네고 거는 일이 아닌 것들(side_jobs). {명령: 하는 일}
+SIDE = {"hold": "자 누르기", "catch": "든 자 잡기", "register": "새 공구 재기", "nut": "너트에 맞추기"}
 RESET = "공구를 빼고 팔을 홈포즈로 옮긴 뒤 give_task를 다시 켜세요."
 
 
@@ -88,7 +92,8 @@ class GiveTask(ToolTask):
     """명령을 받고 멈추는 일은 ToolTask의 것을 쓰고, 옮기는 일만 바꾼다."""
     tug, quiet = tool_give.PULL, False
     quick = 1.0
-    takes = "return", "check"
+    takes = "return", "check", "hold", "catch", "register", "nut"
+    draft = None              # 재고 나서 "응"을 기다리는 새 공구(new_tool.Draft)
     doing, ended, later = ("", []), False, None      # 거는 공구와 자리, 다 마쳤는지, 멈춘 뒤에 할 명령
     record_db = False         # 팀이 함께 쓰는 DB라 켜기 전에는 읽기만 한다
 
@@ -101,6 +106,13 @@ class GiveTask(ToolTask):
             msg = VoiceCommand(action="return", tool="")
         with self.turn:
             busy = self.job and not self.job.done()
+            if msg.action != "register":
+                self.draft = None                                # 다른 일을 시켰으면 등록하려던 것은 잊는다
+            if msg.action in ("release", "cancel") and busy and self.let_go(msg.action):
+                return
+            if msg.action == "release":
+                self.nothing_held(busy)
+                return
             if msg.action in ("stop", "cancel"):
                 self.later = None
             elif not busy:
@@ -109,6 +121,25 @@ class GiveTask(ToolTask):
                 self.switch(msg)
                 return
             super().put(msg)
+
+    def opening(self, msg):
+        return f"{SIDE[msg.action]} 준비를 하고 있어요." if msg.action in SIDE else super().opening(msg)
+
+    def let_go(self, action):
+        """누르거나 쥔 자를 놓게 한다. 누르기 전의 "놔줘"도 받아 두지만, 그때의 "취소"는 멈추라는 말이다."""
+        with self.lock:
+            move = self.move
+        if self.cancel.is_set() or not (getattr(move, "holding", False) or action == "release" and getattr(move, "early", False)):
+            return False
+        log.info("놓으라는 말을 받았습니다.")
+        move.release()
+        return True
+
+    def nothing_held(self, busy):
+        if busy:
+            self.state.notice()
+        elif "gt_control" not in self.node.get_node_names():     # ruler_task가 누르고 있으면 그쪽이 놓는다
+            self.state.tell("거절", "지금 누르거나 잡고 있는 자가 없어요.")
 
     def switch(self, msg):
         """거는 중에 "아니, 5번에 걸어"라고 했다. 집기 전이면 멈추고 다시 시작한다. 집은 뒤에는 멈추면 잠기므로 하던 대로 한다."""
@@ -156,14 +187,16 @@ class GiveTask(ToolTask):
             if halter:                          # 정지를 보내는 중에 ROS를 닫지 않는다
                 halter.join(6)
             if move.engaged:
-                self.locked("공구를 옮기다 멈췄어요.")
+                self.locked(getattr(move, "caught_by", "공구를 옮기다 멈췄어요."))
             elif move.unanswered():
                 self.locked("로봇이 멈춤 명령에 답하지 않았어요.")
 
     def work(self, action, tool, at=()):
         self.started, self.prefix = False, ""
-        self.doing, self.ended = (tool, list(at)) if action not in SPOTS else ("", []), False
+        self.doing, self.ended = (tool, list(at)) if action == "return" else ("", []), False
         self.renew()
+        if action in SIDE:
+            return self.side(action, tool)
         name = NAMES.get(tool, tool)
         try:
             scene, away = scene_dir(), action not in SPOTS
@@ -192,16 +225,100 @@ class GiveTask(ToolTask):
                     self.give(places, cfg, tool, scene)
             if not self.stuck:
                 self.result("완료", said if action == "check" else tidy.report(*said) if away else f"{named(tool, '을를')} 건넸어요.")
-        except (PlaceError, Stop, grip.GripError) as why:
-            log.warning(f"{name} {action} 중단: {why}")
-            if self.cancel.is_set():
-                self.result("취소", "요청을 취소했어요.")
-            else:
-                reason = "공구 DB에 연결하지 못했어요." if str(why).startswith("DB") else str(why)
-                self.result("중단" if self.started else "거절", reason)
         except Exception as error:
+            self.failed(f"{name} {action}", error)
+
+    def failed(self, what, why):
+        """작업이 끝까지 가지 못한 까닭을 알린다."""
+        if not isinstance(why, (PlaceError, Stop, StoreError, grip.GripError)):
             self.result("중단", "작업 중 오류가 났어요. 담당자를 불러 주세요.")
-            log.error(f"{name} {action} 오류: {error!r}")
+            log.error(f"{what} 오류: {why!r}")
+            return
+        log.warning(f"{what} 중단: {why}")
+        if self.cancel.is_set():
+            self.result("취소", "요청을 취소했어요.")
+        else:
+            reason = "공구 DB에 연결하지 못했어요." if str(why).startswith("DB") and not isinstance(why, StoreError) else str(why)
+            self.result("중단" if self.started else "거절", reason)
+
+    def side(self, action, words):
+        """자 누르기, 든 자 잡기, 새 공구 등록, 너트에 맞추기"""
+        draft, self.draft = self.draft, None
+        try:
+            if action == "register" and words and draft and draft.fresh():      # "새 공구"라고 했으면(빈 글) 다시 잰다
+                said = self.register(draft, words)               # 이미 잰 것에 답한 말이다. 로봇은 움직이지 않는다
+            elif words == SAVE:                                  # 다시 재러 움직이면 안 된다
+                raise Stop('등록하려던 공구를 잊었어요. "새 공구 등록해 줘"라고 다시 말해 주세요.')
+            else:
+                if not self.quiet and action != "register":      # 이 셋은 단계마다 묻는 길이 없다. 묻지 않고 움직이느니 하지 않는다
+                    raise Stop("움직이기 전에 묻도록 켜 두어서 이 일은 하지 않아요. --ask와 --step 없이 켜 주세요.")
+                with grip.robot_lock():
+                    self.check_start()
+                    said = getattr(self, f"do_{action}")(words)
+            if not self.stuck:
+                self.result("완료", said)
+        except Exception as why:
+            self.failed(SIDE[action], why)
+
+    def do_hold(self, _):
+        with closing(side_jobs.VoiceHold()) as move:
+            self.steer(move)
+            with self.using(move):
+                move.run()
+        return "자를 놓고 돌아왔어요."
+
+    def do_catch(self, _):
+        with closing(side_jobs.VoiceCatch()) as move:
+            self.steer(move)
+            with self.using(move):
+                move.run()
+        return "자를 돌려드리고 돌아왔어요."
+
+    def do_nut(self, _):
+        with closing(side_jobs.VoiceNut()) as move:
+            self.steer(move)
+            with self.using(move):
+                move.run()
+        return "너트 구멍 위에 맞췄어요."
+
+    def do_register(self, words):
+        with closing(side_jobs.VoiceGrab(settings.load())) as move:
+            self.steer(move)
+            move.setup()
+            with self.using(move):
+                move.run(1)
+            if self.stuck:
+                return ""
+            if not move.saved or not move.result:
+                raise Stop("공구를 끝까지 재지 못했어요. 다시 놓고 말해 주세요.")
+            folder, seen = move.saved, move.seen
+        draft = new_tool.draft(folder, seen)
+        try:
+            draft.tell(words)
+        except StoreError as why:                                # 잰 것은 두고 이름만 다시 묻는다
+            self.draft = draft
+            return str(why)
+        self.draft = draft
+        return draft.question()
+
+    def register(self, draft, words):
+        """재고 나서 들은 말. 모자란 것이 있으면 다시 묻고, 다 있으면 저장한다."""
+        words = "|" if words == SAVE else words
+        try:
+            draft.tell(words)
+        except StoreError:
+            self.draft = draft
+            raise
+        if words != "|" or draft.missing():                      # 새로 들은 것은 저장하기 전에 되짚어 묻는다
+            self.draft = draft
+            return draft.question()
+        if not self.record_db:
+            raise Stop("저장하지 않는 상태로 켜져 있어 등록하지 않았어요.")
+        return draft.save()
+
+    def steer(self, move):
+        """멈춤과 알림, 묻는 방식을 이 작업의 것으로 맞춘다. Hold의 go는 함수라 단계마다 묻는 설정(go)은 넘기지 않는다."""
+        move.tell, move.cancel, move.confirm, move.quiet = self.state.tell, self.cancel, self.confirm, self.quiet
 
     def give(self, places, cfg, tool, scene):
         ids = []
@@ -274,6 +391,13 @@ def heard(text, recent="", tell=lambda words: None):
     # "쉿! 정리해"처럼 앞에 붙은 감탄사는 버린다. 아는 말만 버려야 "아니, 정리해"나 "망치, 정리해"가 전부 걸기로 바뀌지 않는다
     whole = "".join([p for p in before if not NOISE.fullmatch(p)] + [last])
     asks = "?" if re.search(r"[?？][\W_]*$", text) else ""        # "정리해?"는 묻는 말이다
+    if job := side_job(text):
+        log.info(f"\"{text}\" → {SIDE[job[0]]}")
+        return VoiceCommand(action=job[0], tool=job[1])
+    fixed = parse(text, {})                                      # 자를 누르고 놓는 말에는 공구 이름이 필요 없다. DB가 꺼져도 알아듣는다
+    if fixed.action in ("hold", "release"):
+        log.info(f"\"{text}\" → {fixed.action}")
+        return VoiceCommand(action=fixed.action, tool="")
     if rack_words.checking(whole + asks):
         log.info(f"\"{text}\" → 걸이판 보고 오기")
         return VoiceCommand(action="check", tool="")
@@ -352,7 +476,8 @@ def typed(task):
     elif line.strip():
         task.renew()                                                 # 방금 등록한 공구도 알아듣는다. 여기는 쉬는 동안에만 온다
         try:
-            task.put(heard(line.strip()))
+            sure = task.draft and answer(line)                   # "등록할까요?"의 대답
+            task.put(VoiceCommand(action=sure[0], tool=sure[1]) if sure else heard(line.strip()))
         except Stop as why:
             log.info(str(why))
     return True

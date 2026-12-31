@@ -24,7 +24,8 @@ from gt_voice import talk, tools
 from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import SIDES, WAKE, Result, by_color, halts, halts_mixed, parse, stop_action
+from gt_voice.command import SIDES, SURE, SURE_WAIT, WAKE, Result, by_color, halts, halts_mixed, parse, stop_action
+from gt_voice.command import answer as sure_answer
 from gt_voice.ruler_voice import ANSWER, EARS_ENV, chime, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
@@ -138,6 +139,8 @@ class ListenNode(Node):
     def watch(self, message):
         state = re.match(r'\[tool_task\] (.+?) · (.*)', message.data, re.S)
         if state:
+            if getattr(self, '_doing', ('', ''))[:2] != state.groups() and state[1] != '대기':      # 새 공구를 재고 물었으면 바로 다음 대답을 듣는다
+                self._enroll = time.monotonic() + SURE_WAIT if state[2].endswith(SURE) else 0.0
             self._doing = (state[1], state[2], time.monotonic())
 
     def doing(self):
@@ -448,7 +451,10 @@ class ListenNode(Node):
         threading.Thread(target=decide, daemon=True).start()
 
     def decide(self, text, dialog, deadline):
-        result = parse(text, {})
+        result, sure = parse(text, {}), time.monotonic() < getattr(self, '_enroll', 0.0) and sure_answer(text)
+        self._enroll = 0.0
+        if sure:
+            return Result(*sure), None
         if result.action:
             return result, None
         kept, until, pending = dialog or (None, 0, None)

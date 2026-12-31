@@ -131,6 +131,7 @@ class Eyes:
 
 class Hover(ac.Rig):
     last_depth = None
+    web = None                # 창을 띄울 수 없으면 tool_shoot.Web. 영상을 브라우저로 보낸다
 
     def __init__(self):
         super().__init__()
@@ -142,7 +143,8 @@ class Hover(ac.Rig):
             raise
 
     def close(self):
-        cv2.destroyAllWindows()
+        if not self.web:
+            cv2.destroyAllWindows()
         self.eyes.close()
         self.ros.close()
 
@@ -339,9 +341,21 @@ class Hover(ac.Rig):
             cv2.polylines(img, [np.intp(r["box"])], True, color, 2)
             cv2.circle(img, tuple(int(v) for v in r["center"]), 8, (0, 0, 255), -1)
         cv2.putText(img, note + "   ESC = STOP", (15, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 0, 255), 3)
+        if self.web:
+            self.web.show(img)
+            if moving and self.blind():
+                raise Stop(self.what)
+            return
         cv2.imshow(WINDOW, cv2.resize(img, None, fx=0.6, fy=0.6))
         if cv2.waitKey(10) & 0xFF == 27:
             raise Stop("Esc를 눌러 멈췄습니다.")
+
+    def blind(self):
+        """브라우저로 볼 때, 보는 사람이 없는지"""
+        if self.web and self.web.lost():
+            self.what = "브라우저 화면이 끊겼습니다. 화면을 다시 열어 주세요"
+            return True
+        return False
 
     # ---- 계획
     def make_plan(self):

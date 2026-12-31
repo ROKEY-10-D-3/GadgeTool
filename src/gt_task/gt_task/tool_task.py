@@ -354,7 +354,7 @@ class ToolTask:
 
     def put(self, msg):
         action = msg.action
-        if action in ("hold", "release"):
+        if action in ("hold", "release") and action not in self.takes:      # ruler_task가 받는다
             return
         if self.job and not self.job.done():
             if action in ("stop", "cancel"):
@@ -374,8 +374,11 @@ class ToolTask:
             self.halter = None
             if self.state.runs:
                 self.state.runs.start(action, msg.tool)
-            self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
+            self.state.tell("확인 중", self.opening(msg))
             self.job = self.pool.submit(self.work, action, msg.tool, list(getattr(msg, "hooks", ())))
+
+    def opening(self, msg):
+        return f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요."
 
     def renew(self):
         """등록하거나 고친 공구의 이름과 치수를 다시 읽는다. 작업 도중에 치수가 바뀌면 안 되므로 움직이기 전에만 부른다."""

@@ -107,13 +107,18 @@ def solve(shots, lens=None, checks=()):
 
 # ---------------------------------------------------------------- 화면과 장치
 
+def cam_number():
+    """웹캠의 장치 번호(/dev/video뒤의 숫자)"""
+    root = "/sys/class/video4linux"
+    found = sorted(int(d[5:]) for d in os.listdir(root) if NAME in open(f"{root}/{d}/name").read() and open(f"{root}/{d}/index").read().strip() == "0")
+    if not found:
+        raise Stop(f"{NAME} 웹캠을 찾지 못했습니다. USB를 확인하세요.")
+    return found[0]
+
+
 class Cam:
     def __init__(self):
-        root = "/sys/class/video4linux"
-        found = sorted(int(d[5:]) for d in os.listdir(root) if NAME in open(f"{root}/{d}/name").read() and open(f"{root}/{d}/index").read().strip() == "0")
-        if not found:
-            raise Stop(f"{NAME} 웹캠을 찾지 못했습니다. USB를 확인하세요.")
-        self.cap = cv2.VideoCapture(found[0], cv2.CAP_V4L2)
+        self.cap = cv2.VideoCapture(cam_number(), cv2.CAP_V4L2)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, SIZE[0])
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, SIZE[1])

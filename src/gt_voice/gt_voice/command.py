@@ -5,6 +5,9 @@ from typing import NamedTuple
 
 from gt_voice.tools import NAMES, Table, registered
 
+AGREE = {"응", "네", "넵", "예", "어", "그래", "맞아", "맞아요", "좋아", "좋아요", "오케이"}      # "등록할까요?"에 그러라는 대답
+SAVE = "|응"                                                # 그렇게 대답했을 때 register에 붙이는 글. 다시 재라는 말이 아니다
+SURE, SURE_WAIT = "등록할까요?", 300.0                         # 새 공구를 재고 묻는 말의 끝(gt_task의 new_tool)과 대답을 기다리는 시간(초)
 NO = {"아니", "아니요", "아니야", "아뇨", "하지마", "됐어"}      # 물었을 때 싫다는 대답
 ENDS = ("완료", "취소", "거절", "중단", "잠김")               # 작업이 끝났을 때의 상태
 
@@ -46,6 +49,62 @@ HOLD = re.compile(
     '(?:이제)?(?:(?:이|그)?(?:쇠자|[자차짜좌쟈])|이거|그거|이것)?(?:좀|즘|를|을)*(?:꽉|꼭|잘|단단히)?(?:좀)?'
     f'(?:잡아|고정(?:좀)?해|고정시켜|눌러){_PLEASE}')
 RELEASE = re.compile(f'(?:이제|그만|자)*(?:(?:놔|나(?!줘)|놓아|노아|놰){_PLEASE}|놔|놓아)')
+
+
+# 자를 허공에 들고 잡아 달라는 말. 그냥 "자 잡아줘"는 책상의 자를 누르라는 말이다
+CATCH = re.compile(
+    f'(?:내가|제가|지금|이제)*(?:(?:허공|공중)에(?:서)?)?(?:들고있는|들고있을게|들고있을테니까?|들고있으니까?|들고있어|들게|든)(?:이)?(?:쇠?자|이거|이것|거)?(?:좀|를|을)*(?:잡아|받아){_PLEASE}'
+    f'|(?:(?:허공|공중)에(?:서|있는|든)?)(?:쇠?자)(?:좀|를)*(?:잡아|받아){_PLEASE}|(?:이|내)?쇠?자(?:좀|를)*받아{_PLEASE}')
+NUT = re.compile(f'(?:이제|저기|저|이)*너트(?:구멍)?(?:에|를|을|위로|위에|쪽으로|로|좀|가운데|한테)*(?:맞춰|맞추어|찾아가|정렬해|위치맞춰|가){_PLEASE}')
+_REGISTER = re.compile(r'등록\s*(?:을|좀|\s)*(?:해\s*(?:줘|조|죠|져|주세|줄래|주라)?요?|하자|할게요?|부탁해?요?|시켜\s*(?:줘|주세)요?)[\s.!~]*$')
+_THICK = re.compile(r'두께(?:는|가|를)?\s*(\d+(?:\.\d+)?|[일이삼사오육칠팔구]?십[일이삼사오육칠팔구]?|[일이삼사오육칠팔구])\s*(?:mm|미리(?:미터)?|밀리(?:미터)?|엠엠)?\s*(?:이?고|이야|이에요|예요|인|짜리|로|으로|야)?', re.I)
+_NOT_NEW = re.compile('말고|지마|지말|않|후크|훅|걸이|자리|위치|안돼|취소')
+_LEAD = re.compile(r'^(?:(?:응|네|예|그래|좋아|이대로|그대로|그럼|이제|여기|지금|이거|이것|이건|이걸|얘|이|새로운|새|공구|이름)(?:은|는|를|을|가|야|인데)?(?:[\s,.!]+|$))+')
+_TAIL = re.compile(r'(?:이?라고|이에요|예요|인데|이야|(?<=[가-힣])야|으로|(?<=[가-힣])로|을|를|좀|새로|\s|[,.!~])+$')
+_DIGIT = {c: i + 1 for i, c in enumerate('일이삼사오육칠팔구')}
+
+
+def register(text):
+    """새 공구를 등록하라는 말이면 "이름|두께mm", 아니면 None. "이거 빨간 망치야, 등록해 줘" → "빨간 망치|".
+    "새 공구 등록해 줘", "다시 재서 등록해 줘"는 빈 글이다. 앞서 잰 것이 있어도 다시 재라는 뜻이다."""
+    text = WAKE.sub('', text).strip()
+    end = _REGISTER.search(text)
+    if not end or _NOT_NEW.search(re.sub(r'\s', '', text)):
+        return None
+    rest, thick = text[:end.start()], ''
+    again = re.search(r'새\s*공구|새로운|다시', rest)
+    rest = re.sub(r'다시(?:\s*(?:재서|재고|한\s*번))?', ' ', rest)
+    said = _THICK.search(rest)
+    if said:
+        ten, dot, one = said[1].partition('십')
+        thick = str((_DIGIT.get(ten, 1) * 10 + _DIGIT.get(one, 0)) if dot else _DIGIT.get(ten, ten))
+        rest = rest[:said.start()] + ' ' + rest[said.end():]
+    name = _TAIL.sub('', _LEAD.sub('', rest.strip(' ,.!')))
+    name = _LEAD.sub('', name + ' ').strip()
+    if name and not re.fullmatch(r'[가-힣0-9][가-힣0-9 ]{0,14}', name) or not thick and '두께' in rest:
+        return None
+    return '' if again and not name and not thick else f'{name}|{thick}'
+
+
+def answer(text):
+    """"등록할까요?"에 한 대답이면 (action, tool), 다른 말이면 None"""
+    whole = re.sub(r'[\W_]', '', WAKE.sub('', text))
+    if re.search('[?？]', text):
+        return None
+    return ('register', SAVE) if whole in AGREE else ('cancel', '') if whole in NO else None
+
+
+def side_job(text):
+    """공구를 건네고 거는 말이 아닌 것: 든 자 잡기(catch), 너트에 맞추기(nut), 새 공구 등록(register). (action, tool), 아니면 None"""
+    whole = re.sub(r'[\W_]', '', WAKE.sub('', text))
+    if re.search(r'[?？]\W*$', text):
+        return None
+    if CATCH.fullmatch(whole):
+        return 'catch', ''
+    if NUT.fullmatch(whole):
+        return 'nut', ''
+    new = register(text)
+    return None if new is None else ('register', new)
 
 
 class Result(NamedTuple):
@@ -109,6 +168,8 @@ def parse(text, aliases):
         return Result(action='hold')
     if RELEASE.fullmatch(whole):
         return Result(action='release')
+    if job := side_job(text):
+        return Result(*job)
 
     found = []
 

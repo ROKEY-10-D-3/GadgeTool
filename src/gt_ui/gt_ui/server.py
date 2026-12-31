@@ -39,9 +39,10 @@ from gt_ui.robots import RECOVER, FakeGripper, FakeRobot, RealGripper, RosRobot
 from gt_ui.shelf import Shelf
 from gt_ui.space3d import Space3D, latest_parts, read_parts
 from gt_ui.voice import TOOLS, Voice, understood
+from gt_voice.command import SURE, SURE_WAIT
 from gt_voice.say import Speaker, reply
 
-ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
+ACTIONS = {"deliver": "가져다줘", "hold": "자 잡아줘", "catch": "든 자 잡아줘", "nut": "너트에 맞춰줘", "release": "놓아줘", "cancel": "취소", "stop": "멈춤"}
 EDITS = ("hooks", "retry_hooks", "home", "hung", "lies", "stands", "gone", "empty", "number")
 LOCAL = ("127.0.0.1", "::1")
 HERE = ("localhost", "127.0.0.1", "[::1]")
@@ -115,12 +116,12 @@ class Desk:
                 log.error(f"{work.__name__}: {error!r}", throttle_duration_sec=5.0)
 
     # 대화 --------------------------------------------------------------------
-    def turn(self, how, heard, kind, answer, action="", tool="", hooks=()):
+    def turn(self, how, heard, kind, answer, action="", tool="", hooks=(), speak=True):
         """한 번 말하고 답한 것. how: 말, 글, 다른 화면. kind: command, ask(되묻기), miss(못 들음), error"""
         self.number += 1
         self.turns.append({"id": self.number, "time": time.strftime("%H:%M"), "how": how, "heard": heard, "kind": kind,
                            "answer": answer, "action": action, "tool": tool, "hooks": list(hooks)})
-        if self.voice.speaker and how != "다른 화면" and kind != "miss":
+        if speak and self.voice.speaker and how != "다른 화면" and kind != "miss":
             self.voice.speaker.say(answer.replace(understood(action, tool), reply(action, tool)) if action and kind == "command" else answer)
 
     def accepted(self, how, heard, action, tool):
@@ -171,6 +172,11 @@ class Desk:
 
     def task_news(self, kind, words, before, seconds):
         """공구 작업의 단계를 기록에 남긴다. 중단과 거절은 10초 뒤 화면에서 사라지기 때문이다."""
+        asked = kind == "완료" and words.endswith(SURE)      # 새 공구를 재고 물었다. "응"을 등록하라는 말로 듣는다
+        if asked:
+            self.voice.enroll = time.monotonic() + SURE_WAIT
+        if kind == "완료" and "등록" in words:               # 상태는 5초 뒤에 사라지므로 대화에 남긴다. 소리로는 아래에서 한 번만 말한다
+            self.turn("작업", "", "command" if "등록했어요" in words else "ask", words, speak=False)
         if self.voice.speaker:
             self.voice.speaker.task(kind, words)
         if kind == "대기":
@@ -188,6 +194,7 @@ class Desk:
             self.say("warn", f"공구 작업 상태가 끊겼습니다. 마지막은 '{last[0]}: {last[1]}'")
 
     def others(self, action, tool):
+        self.voice.enroll = 0.0                              # 다른 데서 시킨 일이 있으면 "등록할까요?"는 지난 물음이다
         if action in ("stop", "cancel"):
             self.voice.forget()
         if not self.voice.alive:                             # 이 서버의 음성 노드가 보낸 것은 accepted가 보여 준다

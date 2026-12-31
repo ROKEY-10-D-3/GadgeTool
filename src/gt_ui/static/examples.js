@@ -12,6 +12,10 @@ box.innerHTML = `
     <li><button data-put="드라이버 줘">드라이버 줘</button><span>꽂이에서 뽑아 건네요</span></li>
     <li><button data-put="책상 정리해 줘">책상 정리해 줘</button><span>책상의 공구를 하나씩 모두 정리해요</span></li>
     <li><button data-put="걸이대 확인해 봐">걸이대 확인해 봐</button><span>걸이판을 직접 보고 와서 말해요</span></li>
+    <li><button data-put="자 잡아줘">자 잡아줘</button><span>책상의 자를 눌러 고정해요. "놔줘"라고 하면 놓아요</span></li>
+    <li><button data-put="들고 있는 자 잡아줘">들고 있는 자 잡아줘</button><span>허공에 든 자를 잡아요. 당기거나 "놔줘"라고 하면 놓아요</span></li>
+    <li><button data-put="새 공구 등록해 줘">새 공구 등록해 줘</button><span>책상의 공구를 재고, 이름을 물어본 뒤 등록해요</span></li>
+    <li><button data-put="너트에 맞춰 줘">너트에 맞춰 줘</button><span>너트 구멍 위로 가요. 조이지는 않아요</span></li>
   </ul>
   <h2>움직이지 않아요</h2>
   <ul>

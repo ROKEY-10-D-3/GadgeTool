@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 from gt_voice.advice import YES, Advisor, tool_names
 from gt_voice.agent import Agent
-from gt_voice.command import WAKE, parse, stop_action, with_labels
+from gt_voice.command import WAKE, answer, parse, side_job, stop_action, with_labels
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.tools import NAMES as TOOLS
 from rclpy.logging import get_logger
@@ -26,7 +26,8 @@ def understood(action, tool):
     return {"deliver": f"{name} 가져다 달라는 말로 이해했어요.", "deliver_left": f"{name} 왼쪽에 가져다 달라는 말로 이해했어요.",
             "deliver_right": f"{name} 오른쪽에 가져다 달라는 말로 이해했어요.", "hold": "자를 눌러 고정해 달라는 말로 이해했어요.",
             "release": "누르던 자를 놓아 달라는 말로 이해했어요.", "cancel": "하던 일을 취소하라는 말로 이해했어요.",
-            "check": "걸이판을 직접 보고 오라는 말로 이해했어요.", "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
+            "check": "걸이판을 직접 보고 오라는 말로 이해했어요.", "catch": "들고 있는 자를 잡아 달라는 말로 이해했어요.",
+            "nut": "너트에 맞춰 달라는 말로 이해했어요.", "register": "새 공구를 등록해 달라는 말로 이해했어요.", "stop": "멈추라는 말로 이해했어요.", "return": f"{name} 걸어 달라는 말로 이해했어요."}.get(action, f"{action} {name}".strip())
 
 
 class WakeGate:
@@ -66,6 +67,8 @@ STUCK = "마이크에서 소리가 더 오지 않습니다. 마이크 연결을 
 
 
 class Voice:
+    enroll = 0.0              # 이때까지는 "응"을 새 공구를 등록하라는 말로 듣는다
+
     def __init__(self, desk):
         self.desk, self.keys = desk, Keys()
         self.request = ContextVar("request")
@@ -203,6 +206,7 @@ class Voice:
     def special(self, how, text, request=None):
         action = stop_action(text)
         if action:
+            self.enroll = 0.0
             if action == "cancel":
                 self.invalidate()
                 self.desk.shelf.forget()
@@ -217,7 +221,10 @@ class Voice:
             return True
         token = self.request.set(request)
         try:
-            if not self.desk.shelf.hear(how, text, self.names):
+            if job := self.side_job(text):
+                self.desk.shelf.forget()
+                self.desk.say_command(how, text, *job)
+            elif not self.desk.shelf.hear(how, text, self.names):
                 return request is not self.keys.generation
         finally:
             self.request.reset(token)
@@ -228,6 +235,11 @@ class Voice:
         if node is not None:
             node.forget()
         return True
+
+    def side_job(self, text):
+        """공구를 건네고 거는 일이 아닌 말(자, 너트, 새 공구 등록)이면 (명령, 붙일 글). "등록할까요?"의 대답도 여기서 듣는다."""
+        until, self.enroll = self.enroll, 0.0                # 바로 다음 대답만 듣는다
+        return time.monotonic() < until and answer(text) or side_job(text)
 
     def write(self, text, request=None):
         request = request or self.keys.generation
