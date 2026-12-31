@@ -18,6 +18,22 @@ READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼
 BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
 VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)
 VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. [0]은 tool_ring만 쓴다
+HUES = {"blue": (85, 115), "green": (40, 85), "yellow": (20, 40), "orange": (8, 20), "red": (170, 8)}   # OpenCV 색상(0~180)
+PART = VIVID[1]         # 등록한 색이 윤곽의 이만큼 넘으면 그 공구로 본다
+# YOLO가 같은 이름으로 보는 공구를 색으로 가른다. {공구: (YOLO 이름, 색, 진하기)}. 새로 등록한 공구는 공구 파일의 look을 더한다
+LOOKS = {BLUE: (BLACK, "blue", VIVID_BLUE)}
+
+
+def looks():
+    """LOOKS에 새로 등록한 공구(look이 있는 것)를 더하고 지운 공구를 뺀다."""
+    from gt_voice.tools import registered, removed
+    gone, new = removed(), registered()
+    out = {name: v for name, v in LOOKS.items() if name not in gone or name in new}
+    for name, item in new.items():
+        look = item.get("look") or {}
+        if look.get("color") in HUES:
+            out[name] = (item["kind"], look["color"], float(look.get("vivid", VIVID_BLUE)))
+    return out
 
 INSIDE = r"""
 import json, os, struct, sys
@@ -47,16 +63,32 @@ def vivid(bgr):
     return ((h > 85) & (h < 115) & (s > VIVID_BLUE) & (v > 26)).astype(np.uint8)
 
 
-def tell_apart(bgr, rows):
-    """[(이름, 점수, 윤곽)]에서 파란 몽키의 이름을 바꾼다."""
-    if not any(name == BLACK for name, *_ in rows):
+def colored(bgr, color, strong):
+    """색이 color이고 진하기가 strong보다 진한 곳(0/1)"""
+    if color == "blue" and strong == VIVID_BLUE:
+        return vivid(bgr)
+    h, s, v = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
+    low, high = HUES[color]
+    hue = (h >= low) & (h < high) if low < high else (h >= low) | (h < high)     # 빨강은 0을 넘어 돈다
+    return (hue & (s > strong) & (v > 26)).astype(np.uint8)
+
+
+def tell_apart(bgr, rows, by=None):
+    """[(이름, 점수, 윤곽)]에서 색으로 가르는 공구(파란 몽키 ...)의 이름을 바꾼다. by는 looks()와 같은 꼴, 없으면 looks()"""
+    by = looks() if by is None else by
+    if not any(name == group for name, *_ in rows for group, *_ in by.values()):
         return rows
-    blue, out = vivid(bgr), []
+    masks, out = {}, []
     for name, conf, line in rows:
-        if name == BLACK and len(line) >= 3:
-            me = cv2.fillPoly(np.zeros(blue.shape, np.uint8), [np.int32(np.rint(line))], 1) > 0
-            if me.any() and blue[me].mean() > VIVID[1]:
-                name = BLUE
+        for tool, (group, color, strong) in by.items():
+            if name != group or len(line) < 3:
+                continue
+            if (color, strong) not in masks:
+                masks[color, strong] = colored(bgr, color, strong)
+            me = cv2.fillPoly(np.zeros(bgr.shape[:2], np.uint8), [np.int32(np.rint(line))], 1) > 0
+            if me.any() and masks[color, strong][me].mean() > PART:
+                name = tool
+                break
         out.append((name, conf, line))
     return out
 
