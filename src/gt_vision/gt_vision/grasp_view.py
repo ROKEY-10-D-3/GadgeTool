@@ -26,7 +26,8 @@ from gt_vision.grasp import CannotGrasp, plan, to_plane
 
 log = get_logger("grasp_view")
 WINDOW = "grasp_view"
-MODEL = "tools10_s.pt"
+MODEL = "tools12_s17.pt"   # 손목 카메라용 최신 모델
+NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
 CONF = 0.5
 FX = 910.0 / 1280             # 저장된 사진에는 카메라 정보가 없어 쓰는 값(가로 픽셀에 대한 비율)
 FINGER, THICK = 20.0, 12.0    # 손끝의 폭과 두께(mm)
@@ -163,7 +164,7 @@ class Finder:
             sys.exit(f"모르는 공구입니다: {only}. 가능한 이름: {', '.join(self.model.names.values())}")
 
     def find(self, bgr, depth, K):
-        r = self.model.predict(bgr, conf=CONF, imgsz=640, retina_masks=True, device=self.device, verbose=False)[0]
+        r = self.model.predict(bgr, classes=[i for i, n in self.model.names.items() if n not in NOT_TOOLS], conf=CONF, imgsz=640, retina_masks=True, device=self.device, verbose=False)[0]
         if r.masks is None:
             return []
         masks = [m.cpu().numpy().astype(np.uint8) for m in r.masks.data]
