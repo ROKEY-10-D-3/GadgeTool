@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from gt_task.grasp_adjust import GraspAdjuster, Tilt
+from gt_task.register_tool import GraspAdjuster, Tilt
 
 BIG = math.radians(25)
 

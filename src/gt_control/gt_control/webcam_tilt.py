@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 from gt_vision.coordinate_transform import BadCalibration, Webcam
 from gt_vision.grasp import to_plane
-from gt_vision.webcam_tool import SHORT, tilt, turn_to_side
+from gt_vision.tool_outline import SHORT, tilt, turn_to_side
 from rclpy.logging import get_logger
 
 from gt_control import grip, settings, torque_log

@@ -472,7 +472,7 @@ def test_건넨_뒤_비켰다고_해야_손목을_되돌림(answer):
 
 def test_손목을_뒤집은_홈에서는_힘이_치우쳐_있어도_기준을_잡음():
     """12-30 실기: 손을 대지 않아도 옆으로 4.3N이라 기준을 못 잡고 끝없이 기다렸다."""
-    from gt_control.pull_release import RELEASE, WAIT, Pull
+    from gt_control.tool_give import RELEASE, WAIT, Pull
     rest = np.array([-1.3, -4.1, -0.2])
     for calm, ready in (({}, False), (bg.Give.calm, True)):
         pull, said = Pull(0.0, **calm), []

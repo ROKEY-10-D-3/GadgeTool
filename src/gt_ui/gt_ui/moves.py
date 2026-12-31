@@ -1,10 +1,70 @@
-"""버튼 하나를 로봇이 갈 목표로 바꾼다. 로봇에 연결하지 않는 계산만 있다. 길이는 mm, 각도는 도."""
+"""버튼 하나를 로봇이 갈 목표로 바꾸고, 저장한 위치를 관리한다. 로봇에 연결하지 않는다. 길이는 mm, 각도는 도."""
+import json
+import os
+import threading
+import time
+
 import numpy as np
+from scipy.spatial.transform import Rotation
+
 from gt_control.auto_calib import forward
 from gt_control.posture import floor_gap
 from gt_control.robot import pose_to_mat
-from scipy.spatial.transform import Rotation
 
+# ---------------------------------------------------------------- 저장한 로봇 위치
+# 관리자가 저장한 로봇 위치. 기록 폴더의 ui_points.json에 남는다.
+HOME = "처음 자세"
+
+
+class Points:
+    def __init__(self, file):
+        self.file, self.lock, self.items = file, threading.Lock(), {}
+        if os.path.exists(file):
+            with open(file, encoding="utf-8") as f:
+                self.items = json.load(f)
+
+    def all(self):
+        with self.lock:
+            return [self.home(), *self.items.values()]
+
+    @staticmethod
+    def home():
+        return {"name": HOME, "posj": [0.0, 0.0, 90.0, 0.0, 90.0, 0.0], "posx": None, "tcp": "", "saved": "", "fixed": True}
+
+    def get(self, name):
+        if name == HOME:
+            return self.home()
+        with self.lock:
+            if name not in self.items:
+                raise Refused(f"저장한 위치가 없습니다: {name}")
+            return self.items[name]
+
+    def save(self, name, posj, posx, tcp, replace=False):
+        name = str(name or "").strip()
+        if not 1 <= len(name) <= 20:
+            raise Refused("이름은 1~20자로 쓰세요.")
+        with self.lock:
+            if name == HOME or (name in self.items and not replace):
+                raise Refused(f"이미 있는 이름입니다: {name}")
+            self.write({**self.items, name: {
+                "name": name, "posj": [round(float(v), 3) for v in posj], "posx": [round(float(v), 3) for v in posx],
+                "tcp": tcp, "saved": time.strftime("%Y-%m-%d %H:%M")}})
+
+    def delete(self, name):
+        with self.lock:
+            if name not in self.items:
+                raise Refused(f"지울 수 없는 위치입니다: {name}")
+            self.write({k: v for k, v in self.items.items() if k != name})
+
+    def write(self, items):
+        """쓰다가 꺼져도 앞의 파일이 남게 새 파일을 다 쓴 뒤 바꾼다."""
+        with open(self.file + ".new", "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        os.replace(self.file + ".new", self.file)
+        self.items = items
+
+
+# ---------------------------------------------------------------- moves
 TIP_LENGTH = 208.4 + 31.0      # 플랜지에서 닫힌 손끝까지(tool_shoot의 TCP_LENGTH + TIP)
 FAR = 100.0                    # 한 번 눌러서 가는 최대 거리. 서버가 죽어도 여기서 멈춘다
 TURN = 30.0                    # 한 번 눌러서 도는 최대 각도

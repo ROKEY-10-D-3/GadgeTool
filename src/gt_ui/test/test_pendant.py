@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from gt_ui.moves import FAR, TIP_LENGTH, TIP_MARGIN, Refused, joint_goal, joint_path, line_goal, mat_to_pose, tip
 from gt_ui.pendant import SILENCE, Pendant
-from gt_ui.points import HOME, Points
+from gt_ui.moves import HOME, Points
 from gt_ui.robots import FakeRobot
 from gt_control.robot import pose_to_mat
 

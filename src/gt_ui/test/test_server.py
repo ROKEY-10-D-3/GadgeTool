@@ -18,7 +18,7 @@ from gt_task.places import PlaceError
 from gt_ui import shell
 from gt_ui.links import FakeLink
 from gt_voice.tool_db import ToolDBError
-from gt_ui.points import Points
+from gt_ui.moves import Points
 from gt_ui.robots import FakeRobot
 from gt_ui.server import Desk, make_app, same_site
 

@@ -12,7 +12,7 @@
 | | `ruler_pub.py` | 결과를 토픽으로 보낸다. `yolo-detection` 컨테이너 안에서 자동으로 켜진다 |
 | `gt_voice` | `listen_node.py`, `wake.py`, `wake_ear.py` | 호출어, 받아쓰기, 뜻 판단. `hold`와 `release`를 발행한다 |
 | | `ruler_voice.py` | 합치기 전의 음성 프로그램. 판단 문장과 삐 소리는 `listen`도 가져다 쓴다 |
-| `gt_task` | `ruler_task.py`, `voice_ears.py` | `hold`와 `release`를 받아 고정과 놓기를 시킨다 |
+| `gt_task` | `ruler_task.py` | `hold`와 `release`를 받아 고정과 놓기를 시킨다 |
 | `gt_control` | `ruler_hover.py` → `ruler_touch.py` → `ruler_hold.py` | 자 위로 이동 → 닿기 → 누르고 유지. 뒤의 것이 앞의 것을 이어 쓴다 |
 | | `ruler_shake.py`, `shake_report.py`, `ruler_views.py` | 흔들기 시험과 결과, 각도별 인식 시험 |
 | | `auto_calib.py` | 체커보드 자동 촬영과 카메라 위치 계산 |

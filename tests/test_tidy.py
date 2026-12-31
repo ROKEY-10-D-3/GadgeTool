@@ -701,7 +701,7 @@ def test_다른_물건을_잡으려_하면_집지_않음():
 
 def test_마이크_상태를_구분해_보임():
     import io
-    from gt_task.mic_bar import MicBar
+    from gt_task.give_voice import MicBar
     bar = MicBar(io.StringIO())
     assert "켜는 중" in bar.text()[1]
     bar.event("waiting", "헬로 로키")

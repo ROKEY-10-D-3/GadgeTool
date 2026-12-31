@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import grip, hang, hung_grip, posture, settings
+from gt_control import grip, hang, hung_look, posture, settings
 from gt_control.board_return import step_option
 from gt_control.board_take import SPOT, Take, no_window, pose
 from gt_control.hang_run import hung_option, read_hung, scene_dir
@@ -28,7 +28,7 @@ def correction(m, width, two=False, side=12):
     for name, value, limit, unit in (("오른쪽", m.side, side, "mm"), ("위", m.up, 8, "mm"),
                                      ("기울기", m.roll, 10, "도"), ("등록한 폭과 차이", m.width - width, 3, "mm")):
         if not abs(value) <= limit:
-            hint = f" {hung_grip.ONE_SIDE}" if two and name == "기울기" else ""
+            hint = f" {hung_look.ONE_SIDE}" if two and name == "기울기" else ""
             raise Stop(f"{name} {value:.2f}{unit}, 허용 범위 ±{limit}{unit}를 벗어났습니다.{hint}")
     return m.side, m.up
 
@@ -167,8 +167,8 @@ class Look(Take):
         """무게중심에 가까운 자리부터 길을 계산해 보고, 손이 들어가는 첫 자리로 정한다."""
         tool, why = self.tool, "손끝이 고르게 닿을 곳이 없습니다."
         end = (hang.points(tool, self.hooks, self.rack)[-1][1] - self.hooks[0][1]) @ self.rack.n
-        goal, by = hung_grip.center(m, tool)
-        for grab in hung_grip.choices(m, tool, tool.get("seat", end) + m.front):
+        goal, by = hung_look.center(m, tool)
+        for grab in hung_look.choices(m, tool, tool.get("seat", end) + m.front):
             self.grab = grab
             try:
                 super().setup(*self.args)

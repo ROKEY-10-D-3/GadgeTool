@@ -41,7 +41,7 @@ from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import QUICK, SPEED, Blocked as Obstacle
 from gt_control.space import between
-from gt_control.tool_drop import find_drop
+from gt_control.tool_hole import find_drop
 from gt_control.tool_pick import ABOVE, EMPTY, LOWEST, ROI, WHOLE, Blocked, Dropped, Pick, look_pose, same_tool
 from gt_control.tool_ring import RISE, find_blue
 from gt_control.tool_shoot import HOME, TCP_LENGTH, Web

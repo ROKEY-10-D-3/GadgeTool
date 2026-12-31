@@ -115,7 +115,7 @@ class Take(Return):
     straight_out = False      # 걸 때 기울여 끼운 공구도 똑바로 뺀다
     recenter = False          # 든 다음 두 후크 가운데로 옮겨서 뺀다. 밀려 걸려 여유가 없는 공구도 뺄 수 있다
     aside, board_room = 0.0, np.inf     # 똑바로, 판에서 떨어져 든 공구. setup이 걸린 모양대로 바꾼다
-    grab = None               # board_look이 재서 고른 잡을 곳(hung_grip.Grab). 없으면 등록한 치수대로 잡는다
+    grab = None               # board_look이 재서 고른 잡을 곳(hung_look.Grab). 없으면 등록한 치수대로 잡는다
     remote = False            # 영상 창을 띄울 수 없으면 브라우저로 본다. 명령으로 켤 때 정한다
 
     def setup(self, name, hooks, scene, hung=(), spot=SPOT, placed=()):

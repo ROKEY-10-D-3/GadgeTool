@@ -33,9 +33,8 @@ from rclpy.logging import get_logger
 from gt_task.places import SCENE, PlaceError, Places
 from gt_ui import graph, hooks, shell, tool_page
 from gt_ui.links import FakeLink, RosLink
-from gt_ui.moves import FAR, STEPS, TURN, Refused
+from gt_ui.moves import FAR, STEPS, TURN, Points, Refused
 from gt_ui.pendant import Pendant
-from gt_ui.points import Points
 from gt_ui.robots import RECOVER, FakeGripper, FakeRobot, RealGripper, RosRobot
 from gt_ui.shelf import Shelf
 from gt_ui.space3d import Space3D, latest_parts, read_parts

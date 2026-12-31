@@ -21,7 +21,7 @@ from collections import deque
 import cv2
 import numpy as np
 from gt_vision.coordinate_transform import BadCalibration, Webcam
-from gt_vision.webcam_tool import lying, tilt
+from gt_vision.tool_outline import lying, tilt
 from rclpy.logging import get_logger
 
 from gt_control import settings
