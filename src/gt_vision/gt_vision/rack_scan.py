@@ -13,6 +13,8 @@ from collections import defaultdict
 import cv2
 import numpy as np
 
+from gt_vision.model import MODEL, NOT_TOOLS
+
 SURE, WEAK = 0.5, 0.2         # rack.py와 같은 기준
 NEAR, FAR = 280.0, 1300.0     # 믿을 수 있는 깊이(mm)
 OUT = (-15.0, 110.0)          # 걸이판 면에서 이 사이에 있어야 걸린 것이다
@@ -23,10 +25,8 @@ STICKS, DIFF = 18.0, 22.0     # 이만큼 튀어나오거나, 판과 밝기가 �
 DIRTY, SEEN = 0.06, 0.6       # 그런 칸이 이 비율보다 많으면 비지 않았다. 칸의 이만큼은 보여야 판단한다
 
 
-NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
 
-
-def find(folder, target, model="tools12_s17.pt"):
+def find(folder, target, model=MODEL):
     from ultralytics import YOLO
     net, out = YOLO(model), {}
     with open(os.path.join(folder, "views.json")) as f:

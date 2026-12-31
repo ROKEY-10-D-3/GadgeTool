@@ -24,6 +24,8 @@ import cv2
 import numpy as np
 from rclpy.logging import get_logger
 
+from gt_vision.model import MODEL as MODEL_FILE
+
 log = get_logger("ruler_detect")
 MODEL_DIR = os.path.expanduser(os.getenv("GT_MODEL_DIR", "/yolo_train/ruler_test"))
 
@@ -39,7 +41,7 @@ TOOL_MODEL = "yolov8n_tools_0122.pt"   # v3: 교수님 공구 모델(drill, hamm
 TOOL_CONF = 0.5               # 교수님 코드와 같은 기준
 TOOL_IMGSZ = 640
 TOOL_OVERLAP = 0.5            # 자 후보의 네모와 공구 박스가 이만큼(IoU) 같아야 같은 물건으로 본다. 손까지 크게 잡힌 박스는 무시
-OUR_MODEL = "tools12_s17.pt"    # 우리 공구 10개(+너트 플레이트, 볼트)로 학습한 모델(docs/tool_model.md). 이 파일이 있으면 YOLOE 대신 쓴다. ""로 두면 쓰지 않음
+OUR_MODEL = MODEL_FILE         # 이 파일이 있으면 YOLOE 대신 쓴다. ""로 두면 쓰지 않음
 OUR_CONF = 0.35
 PARTIAL_CONF = 0.55           # v3: 짧게 보이는(주황색) 자는 이 점수 이상만 인정하고, 아니면 "모름"
 GOAL = 95                     # 이 인식률(%) 이상이면 추가 학습 없이 사용

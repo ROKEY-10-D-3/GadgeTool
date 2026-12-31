@@ -11,12 +11,12 @@ from gt_control.robot import Stop
 from gt_interfaces.msg import VoiceCommand
 from gt_task.give_task import Refused, heard
 from gt_task.mic_bar import MicBar
+from gt_voice.command import NO
 from gt_voice.listen_node import WAKE, ListenNode
 from gt_voice.say import Speaker, reply
 
 
 WAIT = 20.0                   # 걸라고 한 뒤 이만큼(초)은 "아니"와 "아니, 5번에 걸어"를 그 공구 이야기로 듣는다
-NO = {"아니", "아니요", "아니야", "아뇨", "하지마", "됐어"}
 
 
 class GiveVoice(ListenNode):

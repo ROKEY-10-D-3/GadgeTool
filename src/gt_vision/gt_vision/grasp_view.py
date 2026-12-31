@@ -23,11 +23,10 @@ from rclpy.logging import get_logger
 
 from gt_vision import ruler_detect as rd
 from gt_vision.grasp import CannotGrasp, plan, to_plane
+from gt_vision.model import MODEL, NOT_TOOLS
 
 log = get_logger("grasp_view")
 WINDOW = "grasp_view"
-MODEL = "tools12_s17.pt"   # 손목 카메라용 최신 모델
-NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
 CONF = 0.5
 FX = 910.0 / 1280             # 저장된 사진에는 카메라 정보가 없어 쓰는 값(가로 픽셀에 대한 비율)
 FINGER, THICK = 20.0, 12.0    # 손끝의 폭과 두께(mm)

@@ -22,13 +22,13 @@ from rclpy.logging import get_logger
 from gt_control import auto_calib as ac
 from gt_control import settings
 from gt_control.auto_calib import Stop, follow_line, pose_to_mat, tilt_deg
+from gt_control.photo_eyes import CONTAINER
 from gt_control.robot import Gripper, finger_reach
 
 warnings.filterwarnings("ignore", message="Gimbal lock")   # 똑바로 아래를 볼 때 나오는 안내. 자세는 같다
 
 log = get_logger("ruler")
 HERE = settings.DATA_DIR
-CONTAINER = "yolo-detection"
 PUB_LOG = os.path.join(HERE, "ruler_pub.log")   # 자 인식 프로그램이 남기는 글. 계정마다 따로 둔다
 INSIDE = "/tmp/gt_vision"       # 컨테이너 안에서 gt_vision 코드를 두는 곳
 

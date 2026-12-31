@@ -1,4 +1,4 @@
-"""팀 YOLO 모델(tools12_s17.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
+"""팀 YOLO 모델(gt_vision.model)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
 
 ultralytics가 있는 yolo-detection 컨테이너 안에서 아래 INSIDE를 켜 두고 표준 입출력으로 주고받는다.
 토픽을 쓰지 않으므로 다른 사람이 켜 둔 인식 프로그램과 섞이지 않고, 윤곽이 늘 넘긴 그 사진의 것이다."""
@@ -12,8 +12,10 @@ import time
 import cv2
 import numpy as np
 
+from gt_vision import model
+
 CONTAINER = "yolo-detection"
-MODEL = "/yolo_train/ruler_test/tools12_s17.pt"
+MODEL = f"/yolo_train/ruler_test/{model.MODEL}"
 READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
 BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
 VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)

@@ -23,12 +23,11 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_vision import ruler_detect as rd
+from gt_vision.model import MODEL, NOT_TOOLS
 from gt_vision.rack import EMPTY, FRAMES, OTHER, PRESENT, UNKNOWN, WEAK, Seen, Slot, judge, outside
 
 log = get_logger("rack_view")
 WINDOW = "rack_view"
-MODEL = "tools12_s17.pt"   # 손목 카메라용 최신 모델
-NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
 KEEP = 10                     # 최근 몇 장으로 판단할지
 STALE = 1.0                   # 영상이 이만큼(초) 끊기면 전에 본 것을 버린다
 SMALLEST = 20                 # 이보다 작게(픽셀) 끌면 자리로 만들지 않는다

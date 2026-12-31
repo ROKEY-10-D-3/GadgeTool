@@ -19,7 +19,9 @@ import os
 import re
 import time
 
-ITEMS = os.path.join(os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data")), "tools")
+from gt_voice.tools import data_dir
+
+ITEMS = os.path.join(data_dir(), "tools")
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 # 거는 방식마다 꼭 재야 하는 치수(mm). hang.py가 이 값들을 읽는다(docs/hang.md)
 NEED = {"hole": ("hole", "thick", "width", "grip"),

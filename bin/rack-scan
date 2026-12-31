@@ -5,12 +5,13 @@ root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 [ -r "$1/views.json" ] || { echo "사용법: rack-scan 스캔폴더 [--write]. 폴더에 views.json이 있어야 합니다." >&2; exit 2; }
 folder="$(realpath "$1")"; shift
 model="${GT_MODEL_DIR:-$HOME/corecode/yolo_train/ruler_test}"
+name="$(sed -nE 's/^MODEL = "([^"]+)".*/\1/p' "$root/src/gt_vision/gt_vision/model.py")"
 out="$HOME/gadgetool_data/rack/$(basename "$folder")"; mkdir -p "$out"
 if [ ! -s "$out/tools.json" ] || [ "$folder/views.json" -nt "$out/tools.json" ]; then       # 같은 스캔은 다시 찾지 않는다
     echo "공구를 찾는 중입니다. CPU로는 10초에서 1분쯤 걸립니다." >&2
     docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e YOLO_CONFIG_DIR=/tmp -e PYTHONPATH=/code \
         -v "$root/src/gt_vision:/code:ro" -v "$model:/model:ro" -v "$folder:/scan:ro" -v "$out:/out" -w /tmp \
-        "${GT_YOLO_IMAGE:-rokey-d3/yolo:cpu-20261223}" python3 -m gt_vision.rack_scan /scan /out /model/tools12_s17.pt >&2
+        "${GT_YOLO_IMAGE:-rokey-d3/yolo:cpu-20261223}" python3 -m gt_vision.rack_scan /scan /out "/model/$name" >&2
 fi
 source "$root/env.bash"
 if [ -r "$root/.env" ]; then set -a; source "$root/.env"; set +a; fi

@@ -16,9 +16,9 @@ from rclpy.logging import get_logger
 
 from gt_control import settings
 from gt_task.places import NAMES, Graph, PlaceError
+from gt_voice.command import ENDS
 
 log = get_logger("runs")
-ENDS = ("완료", "취소", "거절", "중단", "잠김")
 WAIT = "확인 대기"            # 사람을 기다린 시간. 로봇이 쓴 시간과 따로 센다
 
 

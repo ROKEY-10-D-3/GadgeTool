@@ -5,6 +5,9 @@ from typing import NamedTuple
 
 from gt_voice.tools import NAMES
 
+NO = {"아니", "아니요", "아니야", "아뇨", "하지마", "됐어"}      # 물었을 때 싫다는 대답
+ENDS = ("완료", "취소", "거절", "중단", "잠김")               # 작업이 끝났을 때의 상태
+
 # 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
 _MORE = {
     'monkey_wrench': ('몽키', '몽키렌치', '몽키스패너'),

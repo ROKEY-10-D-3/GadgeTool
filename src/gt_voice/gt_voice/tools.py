@@ -6,8 +6,13 @@ import json
 import os
 
 
+def data_dir():
+    """기록과 새로 등록한 공구를 두는 폴더"""
+    return os.path.expanduser(os.getenv('GT_DATA_DIR', '~/gadgetool_data'))
+
+
 def _items(folder):
-    folder = folder or os.path.join(os.path.expanduser(os.getenv('GT_DATA_DIR', '~/gadgetool_data')), 'tools')
+    folder = folder or os.path.join(data_dir(), 'tools')
     if not os.path.isdir(folder):
         return
     for name in sorted(os.listdir(folder)):

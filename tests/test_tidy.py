@@ -140,6 +140,7 @@ def test_마이크로_들은_정리해만_따로_보냄():
 def job(monkeypatch):
     """사진과 거는 동작을 정해 주고 순서와 기록만 본다."""
     db, node = Mock(), Mock()
+    db.chosen_hooks.return_value = None                         # 웹에서 저장한 후크 목록이 없다
     db.state.return_value = dict(homes={"hammer": HAMMER}, hooks=[], lying=[])
     node.get_node_names.return_value = []
     node.get_parameter.return_value.value = True
@@ -192,7 +193,7 @@ def test_다_걸고_다시_찍어_확인함(job):
 
 def test_적으라고_하지_않으면_정리해도_DB는_읽기만_함(job):
     job.task.record_db = gt.GiveTask.record_db
-    assert job.say()[0] == "완료" and {c[0] for c in job.db.method_calls} == {"state"}
+    assert job.say()[0] == "완료" and {c[0] for c in job.db.method_calls} == {"state", "chosen_hooks"}       # 둘 다 읽기만 한다
 
 
 def test_사진에_안_보이면_걸렸다고_하지_않음(job):
@@ -250,7 +251,7 @@ def test_걸이판을_보고_와서_지금_걸린_곳만_적음(job, monkeypatch
     assert seen["tools"] == {"hammer": order[2:4], "wrench": [order[6]], "pliers": [order[7]]}
     assert [seen["hooks"][i] for i in order] == ["확인 못 함", "비어 있음", "있음", "있음", "비어 있음", "비어 있음", "있음", "있음"]
     assert "망치는 3, 4번" in text and "정한 자리가 5, 6번인데 지금 3, 4번" in text and "이대로 저장해" in text
-    assert {c[0] for c in job.db.method_calls} == {"state", "record"}                  # 정한 자리는 건드리지 않는다
+    assert {c[0] for c in job.db.method_calls} == {"state", "record", "chosen_hooks", "saw_hooks"}                  # 정한 자리는 건드리지 않는다
 
 
 def test_빠진_후크와_새_후크를_말함(job, monkeypatch, hooks_there):

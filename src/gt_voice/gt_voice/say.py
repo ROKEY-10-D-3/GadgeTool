@@ -24,11 +24,11 @@ from collections import namedtuple
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_voice.command import NAME, STOP_IN, WAKE
-from gt_voice.tools import NAMES
+from gt_voice.command import ENDS, NAME, STOP_IN, WAKE
+from gt_voice.tools import NAMES, data_dir
 
 log = get_logger("say")
-DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
+DATA_DIR = data_dir()
 MODEL, VOICE = "gpt-4o-mini-tts", "coral"
 TONE = "한국어로 또렷하고 친절하게, 조금 빠르게 말한다. 작업을 돕는 로봇의 짧은 대답이다."
 RATE = 44100                  # 내보내는 소리: 44.1kHz, 16비트, 한 채널
@@ -37,7 +37,6 @@ LATE = 8.0                    # 이보다 오래 밀린 대답은 이미 지난 
 ECHO = 10.0                   # 말이 끝나고 이만큼(초)은 마이크에 내 목소리가 섞였을 수 있다. 녹음과 글로 바꾸는 시간을 더한 값
 REST = 60.0                   # 목소리 하나가 안 되면 이만큼(초)은 다음 목소리를 쓴다
 WAIT = 6.0                    # Supertonic이 한 문장을 만들 때까지 기다리는 시간(초). 넘으면 espeak-ng로 말한다. LATE보다 짧아야 한다
-DONE = ("완료", "취소", "거절", "중단", "잠김")
 Line = namedtuple("Line", "text at turn kind")
 # kind: "결과"는 밀려도 버리지 않는다. "안내"는 움직이는 중에도 말하지만 멈추면 버린다. 나머지는 ""
 MOVING = "지금 움직여요. 팔에서 떨어져 주세요."
@@ -93,7 +92,7 @@ def news(kind, text):
     text = text.split("\n")[0]
     if kind == "확인 대기" or kind == "확인 중" and re.search(r"(?:걸칠게요|걸어둘게요)\.$", text):
         return spoken(text)
-    if kind in DONE:
+    if kind in ENDS:
         return spoken(text) or {"완료": "", "취소": ""}.get(kind, "문제가 생겼어요. 화면을 봐 주세요.")
     return ""
 
@@ -228,13 +227,13 @@ class Speaker:
             self.moved = time.monotonic()
             if not self.warned:                              # 상태는 1초마다 최신 것만 와서 출발 안내를 못 받을 수 있다
                 words = MOVING
-        if words == MOVING or kind in DONE or kind == "대기":
+        if words == MOVING or kind in ENDS or kind == "대기":
             self.warned = words == MOVING
         notice = kind == "확인 대기" or words == MOVING
-        if notice or kind in DONE:                           # 떨어지라거나 당기라는 말이 앞 대답에 밀리지 않고, 끝난 뒤 앞의 안내가 나오지 않게 한다
+        if notice or kind in ENDS:                           # 떨어지라거나 당기라는 말이 앞 대답에 밀리지 않고, 끝난 뒤 앞의 안내가 나오지 않게 한다
             self.cut()
         if words and not (kind == "확인 중" and time.monotonic() - self.told.get(words, float("-inf")) < 30):
-            self.say(words, kind="결과" if kind in DONE else "안내" if notice else "")
+            self.say(words, kind="결과" if kind in ENDS else "안내" if notice else "")
 
     def hear(self, kind):
         """듣기의 상태(ListenNode의 알림). 사람이 말하면 하던 말과 밀린 말을 그친다."""

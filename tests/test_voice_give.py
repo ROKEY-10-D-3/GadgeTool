@@ -31,6 +31,7 @@ def world(monkeypatch, tmp_path):
     now = [0.0]
     monkeypatch.setattr(tg, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
     db, node, arm = Mock(), Mock(), Arm()
+    db.chosen_hooks.return_value = None                         # 웹에서 저장한 후크 목록이 없다
     node.get_node_names.return_value = []
     node.get_parameter.return_value.value = True
     arm.cfg, arm.K, arm.result, arm.notes, arm.leaned = CFG, bl.K, result(), [], []
@@ -176,7 +177,7 @@ def test_알리는_동안_멈추라고_하면_출발하지_않음(quiet):
 def test_적으라고_하지_않으면_DB는_읽기만_함(world):
     world.task.record_db = gt.GiveTask.record_db
     assert world.say("망치 줘")[0] == "완료"
-    assert {c[0] for c in world.db.method_calls} == {"state"}
+    assert {c[0] for c in world.db.method_calls} == {"state", "chosen_hooks"}       # 둘 다 읽기만 한다
 
 
 @pytest.mark.parametrize("text", ["정리해", "쉿! 정리해", "바닥정리해", "바닥 정리해 줘", "자, 바닥에 있는 거 정리해", "바닥에 있는 공구 다 정리해 줘"])

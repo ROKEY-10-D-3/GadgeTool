@@ -30,11 +30,12 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_voice.command import WAKE
+from gt_voice.tools import data_dir
 
 log = get_logger("ruler_voice")
 
 VOICE = os.path.expanduser(os.getenv("GT_VOICE_DIR", "~/corecode/VoiceProcessing"))      # 수업의 audio_device.py가 있는 곳
-DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
+DATA_DIR = data_dir()
 EARS_ENV = os.path.expanduser(os.getenv("GT_EARS_ENV", "~/corecode/RulerHold/ears_env"))  # faster-whisper를 깐 가상환경
 if "GT_EARS_ENV" not in os.environ and not os.path.exists(EARS_ENV):
     EARS_ENV = os.path.join(DATA_DIR, "ears_env")

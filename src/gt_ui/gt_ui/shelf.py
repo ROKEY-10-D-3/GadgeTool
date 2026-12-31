@@ -8,14 +8,13 @@ import time
 from gt_task import hook_update, rack_words, stores
 from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, hook_id, named, revision, understand
 from gt_task.rack_words import told
-from gt_voice.command import WAKE, parse
+from gt_voice.command import NO, WAKE, parse
 
 FRESH = 900.0                 # 걸이대를 확인한 지 이 시간(초) 안이어야 본 후크를 저장한다
 WAIT = 20.0                   # 물은 뒤 이 시간(초) 안의 대답만 받는다. gt_voice.advice와 같다
 SWEEP = re.compile("책상|전부|모두|싹")      # "정리해 줘"만 말하면 기록을 보고 하나씩 묻고, 이 말이 있으면 "망치 걸어 줘"처럼 바로 보내 로봇이 책상을 보고 다 한다
 PLAIN = {"응", "네", "넵", "예", "어", "그래", "그래요", "맞아", "맞아요", "좋아", "좋아요", "오케이", "부탁해", "해줘"}
 YES = PLAIN | {"걸어줘", "걸어"}                     # 뒤의 둘은 걸까요?에만 맞는 대답이다
-NO = {"아니", "아니요", "아니야", "아뇨", "하지마", "됐어"}
 
 
 def take_words(plan):
