@@ -82,7 +82,7 @@ def scores(img, scene, hide=None):
     left, right, top, bottom = (v / MM for v in SPOT)
     raw = {}
     for r in range(1, rows):                                 # 맨 위, 맨 아래 행은 판 가장자리와 나무턱이 섞인다
-        for c in range(1, cols - 1):
+        for c in range(1, cols):
             if (r, c) not in px or (r, c + 1) not in px:
                 continue
             m = (px[r, c] + px[r, c + 1]) / 2
@@ -149,9 +149,11 @@ def glance(folder, known, outlines=()):
     img, hide, scene = flatten(folder, outlines)
     score = scores(img, scene, hide)
     spots = [(h["row"], h["cols"][0]) for h in known]
-    gone = [k for k in spots if score.get(k, GONE) < GONE]
+    found = [(r, c) for r, c, _ in pick(score, ONE)]
+    beside = lambda k: any(r == k[0] and abs(c - k[1]) == 1 for r, c in found)      # 한 칸 옮기면 전 자리에도 그늘이 조금 걸친다(실제 2.7~3.0)
+    gone = [k for k in spots if k in score and score[k] < (ONE if beside(k) else GONE)]
     there = [k for k in spots if k not in gone]
-    new = [(r, c) for r, c, _ in pick(score, ONE) if not any(r == a and abs(c - b) <= 1 for a, b in there)]
+    new = [(r, c) for r, c in found if not any(r == a and abs(c - b) <= 1 and (a, b) not in found for a, b in there) and (r, c) not in there]
     return [(r, (c, c + 1)) for r, c in gone], [(r, (c, c + 1)) for r, c in new]
 
 

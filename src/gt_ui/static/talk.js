@@ -1,4 +1,5 @@
 import { $, camera, connect, ear_text, notice } from "./common.js";
+import "./examples.js";
 import { board } from "./board.js";
 import { overlay } from "./seen.js";
 import { three } from "./view.js";
@@ -109,12 +110,6 @@ $("write").onsubmit = (event) => {
   $("write").classList.remove("ready");
 };
 for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
-for (const button of document.querySelectorAll("[data-put]")) button.onclick = () => {      // 눌러도 바로 움직이지 않게 글만 써 둔다
-  $("text").value = button.dataset.put;
-  $("write").classList.add("ready");
-  $("examples").hidePopover();
-  $("text").focus();
-};
 $("speak").onclick = () => send({ type: "talk" });
 $("mute").onclick = () => send({ type: "mute", on: !voice.muted });
 $("stop").onpointerdown = () => send({ type: "stop" });

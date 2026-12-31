@@ -398,3 +398,14 @@ def test_후크_하나에_거는_공구를_두_곳에_적지_않음():
     rack.hung("hammer", board.order[2:4], "사람")
     rack.hung("monkey_wrench", board.order[2:3], "사람")
     assert graph.run.call_count == 2
+
+
+def test_본_후크와_저장한_목록을_DB에서_읽음(places):
+    assert places.looked() is None and places.chosen_hooks() is None
+    places.saw_hooks(100.0, [LEFT], [(11, (9, 10))], ["wrench"])
+    assert places.looked() == {"at": 100.0, "gone": [LEFT], "new": ["r11c9-10"], "hidden": ["wrench"]}
+    ids = places.board.order
+    places.sync({"token": "t:", "numbers": {i: n for n, i in enumerate(ids, 1)}, "moves": [], "clear": []})
+    assert [(h["row"], h["cols"], h["type"]) for h in places.chosen_hooks()] == [(places.board.hooks[i]["row"], places.board.hooks[i]["cols"], places.board.hooks[i]["kind"]) for i in ids]
+    places.graph.run(("MATCH (h:Hook {id: $id}) SET h.active = false", {"id": LEFT}))      # 옛 목록을 가진 컴퓨터가 DB를 바꿨다
+    assert places.chosen_hooks() is None

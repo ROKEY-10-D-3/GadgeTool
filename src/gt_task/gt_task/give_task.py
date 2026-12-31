@@ -29,7 +29,7 @@ from gt_control.robot import Stop
 from gt_control.scene_scan import QUICK
 from gt_control.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
-from gt_task import rack_words, stand, stores, tidy
+from gt_task import hook_update, rack_words, stand, stores, tidy
 from gt_task.no_enter import NoEnter
 from gt_task.places import EMPTY, NAMES, SCENE, Board, PlaceError, Places, named, understand
 from gt_task.runs import RunLog
@@ -170,6 +170,9 @@ class GiveTask(ToolTask):
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 places.state()                                   # DB에 못 적을 상태면 움직이기 전에 안다
+                if hook_update.follow(places, scene):            # 웹에서 저장한 후크 자리로 피할 곳과 걸 곳을 계산한다
+                    log.info("웹에서 저장한 후크 목록으로 hooks.json을 맞췄습니다.")
+                    places = Places()
                 if action == "check":
                     self.state.tell("확인 중", "걸이판을 보러 갈 준비를 하고 있어요.")
                     said = tidy.Tidying(self, cfg, scene, places).check()

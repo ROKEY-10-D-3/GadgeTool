@@ -610,6 +610,7 @@ class Tidying:
             try:
                 self.places.record({"at": at, **seen})
                 kept = True
+                self.places.saw_hooks(at, lost, new, [board.order[k - 1] for k in unsure] + [n for n, ks, *_ in things if not ks])
             except PlaceError as why:
                 log.warning(f"본 것을 DB에 적지 못했습니다: {why}")
         now = {**state, "hooks": [{**h, "state": seen["hooks"][h["id"]], "checked_at": at,
@@ -620,7 +621,7 @@ class Tidying:
         if lost:
             notes.insert(0, f"{rack_words.told(h['no'] for h in state['hooks'] if h['id'] in lost)} 후크는 없어요. 거기에는 걸지 않을게요.")
         if new:
-            notes.insert(0, f"등록하지 않은 후크가 {places_of(new)}에 보여요. 등록하기 전에는 정리하지 않을게요.")
+            notes.insert(0, f"등록하지 않은 후크가 {places_of(new)}에 보여요. 등록하기 전에는 정리하지 않을게요. 맞으면 화면에서 \"이대로 저장해\"라고 말해 주세요.")
         return " ".join(filter(None, ["걸이판을 보고 왔어요.", rack_words.everything(now), *notes, moved, "" if kept else "본 것을 기록하지는 않았어요."]))
 
     def asked(self, board, only, at, nos):

@@ -101,3 +101,17 @@ def test_사진_한_장_폴더를_구별함(tmp_path):
         (tmp_path / name).mkdir()
         (tmp_path / name / "views.json").write_text("{}")
     assert is_one(tmp_path / "overview_1231_1") and not is_one(tmp_path / "scene_1231_1")
+
+
+def test_한_칸_옮긴_후크와_오른쪽_끝_후크를_알아봄(monkeypatch):
+    """2026-12-31 실제 점수. 전에는 둘 다 말하지 않아 로봇이 옛 자리로 알고 움직일 뻔했다."""
+    real = {(2, 8): 7.2, (2, 9): 6.3, (2, 10): 7.1, (2, 12): 6.0, (2, 13): 2.7, (2, 15): 7.0, (2, 18): 9.3}
+    monkeypatch.setattr(hook_find, "flatten", lambda *a: (None, None, None))
+    monkeypatch.setattr(hook_find, "scores", lambda *a: real)
+    assert glance("", rows([(2, 8), (2, 10), (2, 13), (2, 15)])) == ([(2, (13, 14))], [(2, (12, 13)), (2, (18, 19))])
+    assert glance("", rows([(2, 8), (2, 10), (2, 12), (2, 15), (2, 18)])) == ([], [])
+
+
+def test_맨_오른쪽_칸도_본다():
+    img, scene = board([(5, 18)])
+    assert [(h["row"], h["cols"]) for h in find_hooks(img, scene)] == [(5, [18, 19])]

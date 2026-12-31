@@ -6,10 +6,11 @@ import threading
 import time
 
 from gt_task import hook_update, rack_words, stores
-from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, named, revision, understand
+from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, hook_id, named, revision, understand
 from gt_task.rack_words import told
 from gt_voice.command import WAKE, parse
 
+FRESH = 900.0                 # 걸이대를 확인한 지 이 시간(초) 안이어야 본 후크를 저장한다
 WAIT = 20.0                   # 물은 뒤 이 시간(초) 안의 대답만 받는다. gt_voice.advice와 같다
 SWEEP = re.compile("책상|전부|모두|싹")      # "정리해 줘"만 말하면 기록을 보고 하나씩 묻고, 이 말이 있으면 "망치 걸어 줘"처럼 바로 보내 로봇이 책상을 보고 다 한다
 PLAIN = {"응", "네", "넵", "예", "어", "그래", "그래요", "맞아", "맞아요", "좋아", "좋아요", "오케이", "부탁해", "해줘"}
@@ -75,7 +76,8 @@ class Shelf:
             self.desk.turn(how, text, "ask", "취소해서 보내지 않았어요.")
         return stops != self.stops
 
-    def edit_hooks(self, version, items):
+    def edit_hooks(self, version, items, in_order=False):
+        """in_order면 번호를 위에서부터, 왼쪽에서 오른쪽으로 다시 매긴다."""
         with self.lock:
             if not self.now["ok"]:
                 raise PlaceError(self.now["note"])
@@ -84,6 +86,8 @@ class Shelf:
                 raise PlaceError("후크 파일이 바뀌었어요. 다시 골라 주세요.")
             state = self.places.state()
             rows, edit = hook_update.plan(board, state, items)
+            if in_order:
+                edit["numbers"] = {hook_id(h["row"], h["cols"]): n for n, h in enumerate(sorted(rows, key=lambda h: (h["row"], h["cols"][0])), 1)}
             try:
                 backup = hook_update.save(board.folder / "hooks.json", rows, version)
             except (OSError, ValueError) as why:
@@ -115,6 +119,9 @@ class Shelf:
                         raise PlaceError("저장 뒤 후크 목록이 또 바뀌었어요.")
                     state = self.places.sync(edit)
                 else:
+                    if not self.synced and hook_update.follow(self.places, self.places.board.folder):      # 다른 노트북에서 저장한 후크 목록
+                        self.places.board = Board(self.places.board.folder)
+                        self.desk.space.load_hooks()
                     state = self.places.state() if self.synced else self.places.sync()
                 saved = self.places.saved()
                 if saved:
@@ -218,6 +225,8 @@ class Shelf:
                 self.hang(how, text, what, stops)
             elif kind == "place":
                 self.place(how, text, stops, *what)
+            elif kind == "hooks":
+                self.keep_hooks(how, text, stops, *what)
             elif kind == "base":
                 self.base(how, text, stops, what)
             elif kind == "deliver":
@@ -431,6 +440,45 @@ class Shelf:
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why))
 
+    def ask_hooks(self, how, text, stops):
+        """방금 본 후크가 목록과 다르면 바꿀 것을 보여 주고 묻는다. 같거나 본 지 오래됐으면 False"""
+        look = self.places.looked()
+        if not look or time.time() - look["at"] > FRESH:
+            return False
+        board, state = self.places.board, self.places.state()
+        found = hook_update.seen(board, state, look)
+        if not found:
+            return False
+        items, gone, new = found
+        under = [NAMES[t] for t in look["hidden"] if t in NAMES]
+        if under:
+            raise PlaceError(f"{', '.join(under)}에 가려 후크 자리를 알 수 없어요. 그 공구를 빼고 \"걸이대 확인해 봐\"부터 다시 해 주세요.")
+        no = {h["id"]: h["no"] for h in state["hooks"]}
+        spot = lambda ids: ", ".join("{}행 {}-{}열".format(*re.findall(r"\d+", i)) for i in ids)
+        said = [f"뺄 것은 {spot(gone)}이에요."] if gone else []
+        said += [f"넣을 것은 {spot(new)}이고, 휜 후크로 적을게요."] if new else []
+        blind = sorted(no[i] for i in look["hidden"] if i in no and i not in gone)
+        said += [f"{told(blind)}은 가려서 못 봤으니 그대로 둘게요."] if blind else []
+        if self.stopped(how, text, stops):
+            return True
+        self.desk.turn(how, text, "ask", f"후크가 목록과 달라요. {' '.join(said)} 번호는 왼쪽 위부터 1번으로 다시 매겨요. 이대로 바꿀까요?", "look", "", [])
+        self.ask(stops, "hooks", (board.version, items))
+        return True
+
+    def keep_hooks(self, how, text, stops, version, items):
+        """물어본 후크 목록을 파일과 DB에 저장한다. 로봇 PC는 다음 명령을 시작할 때 따라 맞춘다."""
+        try:
+            if self.stopped(how, text, stops):
+                return
+            note = self.edit_hooks(version, items, in_order=True)
+            if note or not self.now["ok"]:
+                raise PlaceError(note or "DB를 맞추지 못했어요.")
+            spots = ", ".join(f"{h['no']}번 {h['row']}행 {h['cols'][0]}-{h['cols'][1]}열" for h in sorted(self.now["hooks"], key=lambda h: h["no"]))
+            self.desk.say("info", f"후크 목록 저장: {spots}")
+            self.desk.turn(how, text, "command", f"후크 {len(self.now['hooks'])}개를 저장했어요. {spots}. 공구 자리는 \"앞으로 망치는 1번에 걸어\"처럼 정해 주세요.", "look", "", [])
+        except PlaceError as why:
+            self.desk.turn(how, text, "error", str(why))
+
     def ask_base(self, how, text, stops, answer):
         """저장한 뒤 정리 기준으로도 삼을지 묻는다."""
         try:
@@ -463,6 +511,8 @@ class Shelf:
             if kind == "check":
                 if not self.stopped(how, text, stops):
                     self.desk.say_command(how, text, "check", "")
+            elif kind == "save" and self.ask_hooks(how, text, stops):
+                return
             elif kind == "save":
                 self.change(self.places.save, "사람")
                 answer = note or (rack_words.everything(self.now) if self.now["ok"] else self.now["note"])

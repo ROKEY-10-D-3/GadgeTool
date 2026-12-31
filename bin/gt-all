@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# 웹으로 로봇을 시킬 때 필요한 것을 노트북에서 한 번에 켠다. Ctrl+C로 한 번에 끈다. 켠 뒤 웹에서 말하면 로봇이 움직인다.
+#   gt-all          로봇 PC의 give_task, lan_bridge, camera_share, cloud_share와 이 노트북의 웹 화면
+#   gt-all --mic    마이크도 켠다
+#   gt-all stop     켜져 있는 것을 모두 끈다(내 계정 것만)
+host="${GT_ROBOT_SSH:-192.168.1.32}"
+env='cd ~/GadgeTool && export GT_DSR_WS=/opt/cobot2_ws && source env.bash; set -a; source .env; set +a'
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+log="${GT_ALL_LOG:-$HOME/gadgetool_data/gt-all.log}"
+url=http://localhost:8100/
+web='gt_ui[.]server .*--robot[ =]remote'
+pids=()
+
+mic=--no-mic; only_stop=
+case "$1" in
+    "") ;;
+    --mic) mic= ;;
+    stop) only_stop=1 ;;
+    *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+if hostname -I | grep -qw "${host#*@}"; then
+    echo "여기는 로봇 PC입니다. 노트북 터미널에서 실행하세요." >&2; exit 1
+fi
+
+far() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "$1"; }
+# 켜진 것: "계정 이름" 한 줄씩. [ ]는 찾는 명령 자신이 걸리지 않게 한다
+running() {
+    far 'ps -eo user:32,args | sed -nE "s/^([^ ]+) .*(gt_task[.\/](give_tas[k]|tool_tas[k])|gt_bringup\/(lan_bridg[e]|camera_shar[e]|cloud_shar[e])).*/\1 \2/p" | sort -u; echo "나 $(id -un)"'
+}
+stop_all() {        # 로봇을 움직이는 것부터 끈다
+    pkill -INT -u "$(id -u)" -f "$web"
+    far 'me=$(id -u); on() { pgrep -u $me -f "$1" >/dev/null; }
+        t="gt_task[.](give_tas[k]|tool_tas[k])"; r="gt_bringup.(lan_bridg[e]|camera_shar[e]|cloud_shar[e])"
+        for p in "$t" "$r"; do
+            pkill -INT -u $me -f "$p"
+            for i in $(seq 20); do on "$p" || break; sleep .5; done
+            on "$p" && { echo "안 꺼진 것이 있습니다:"; pgrep -u $me -af "$p"; bad=1; }
+        done; [ -z "$bad" ]'
+}
+
+if [ -n "$only_stop" ]; then
+    stop_all && echo "모두 껐습니다."
+    exit
+fi
+
+now="$(running)" || { echo "로봇 PC($host)에 접속하지 못했습니다. 유선랜과 로봇 PC 전원을 보세요." >&2; exit 1; }
+me="$(sed -n 's/^나 //p' <<<"$now")"
+others="$(grep -v '^나 ' <<<"$now" | grep -v "^$me ")"
+mine="$(grep "^$me " <<<"$now" | cut -d' ' -f2)"
+if [ -n "$others" ]; then
+    echo "다른 계정이 로봇 프로그램을 켜 두었습니다. 그분께 꺼 달라고 한 뒤 다시 하세요." >&2
+    echo "$others" >&2; exit 1
+fi
+pgrep -u "$(id -u)" -f "$web" >/dev/null && mine="$mine 웹화면"
+if [ -n "${mine// /}" ]; then
+    echo "이미 켜진 것: "$mine
+    read -rp "끄고 새로 켤까요? 로봇이 멈춰 있을 때만 y: " yes
+    [ "$yes" = y ] || { echo "그대로 두었습니다."; exit 1; }
+    stop_all || exit 1
+    sleep 1
+fi
+
+mkdir -p "$(dirname "$log")"; : > "$log"
+show() { sed -u "s/\r$//; s/^/[$1] /" | tee -a "$log"; }
+remote() {          # 이름, 명령. -tt라서 이쪽이 꺼지면 로봇 PC의 것도 꺼진다. 입력은 열어만 둔다
+    ssh -tt -o BatchMode=yes -o ServerAliveInterval=2 -o ServerAliveCountMax=3 "$host" "$env; exec $2" \
+        < <(exec sleep infinity) > >(show "$1" | grep --line-buffered -v '로봇 -> 랜 task_state') 2>&1 &
+    pids+=($!)
+}
+finish() {
+    trap - EXIT; trap '' INT TERM HUP
+    echo; echo "끄는 중입니다."
+    stop_all && echo "모두 껐습니다."
+    kill "${pids[@]}" 2>/dev/null
+    wait "${pids[@]}" 2>/dev/null
+}
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
+
+remote 중계 "ros2 run gt_bringup lan_bridge"
+remote 카메라 "ros2 run gt_bringup camera_share"
+remote 3D "ros2 run gt_bringup cloud_share"
+remote 로봇 "python3 -u -m gt_task.give_task --record"
+"$here/gt-ui" --robot remote $mic > >(show 웹) 2>&1 &
+pids+=($!)
+names=(중계 카메라 3D 로봇 웹)
+
+for i in $(seq 40); do curl -fs -o /dev/null "$url" && break; sleep .5; done
+sleep 3
+for i in "${!pids[@]}"; do
+    kill -0 "${pids[$i]}" 2>/dev/null && continue
+    echo "'${names[$i]}'이(가) 켜지지 않았습니다. 위의 [${names[$i]}] 글을 보세요." >&2; exit 1
+done
+echo; echo "모두 켰습니다. $url  (이 창은 열어 두고, 끌 때는 Ctrl+C)"
+[ -n "$GT_ALL_LOG" ] || xdg-open "$url" >/dev/null 2>&1
+wait -n "${pids[@]}"
+for i in "${!pids[@]}"; do kill -0 "${pids[$i]}" 2>/dev/null || echo "'${names[$i]}'이(가) 꺼졌습니다. 나머지도 끕니다." >&2; done
