@@ -292,6 +292,8 @@ class Shelf:
     def deliver(self, how, text, stops, action, tool, confirmed=None):
         """사람이 알려 준 순서와 지금 걸린 곳으로 계산한 가림을 함께 본다."""
         try:
+            if stores.upright(self.places.board, tool):      # 정해진 칸에서 뽑으므로 걸이판 기록을 보지 않는다
+                return self.search(how, text, stops, action, tool)
             try:
                 plan = self.places.take_plan(tool)
             except NoRecord:
@@ -338,9 +340,10 @@ class Shelf:
             self.desk.turn(how, text, "error", str(why), "", tool)
         return True
 
-    def search(self, how, text, stops, action, tool, why):
-        """기록으로는 어디 있는지 모른다. 로봇에 보내 걸이판에서 찾게 한다. 찾지 않는 tool_task는 까닭을 말하고 거절한다."""
-        if self.places.board.sizes.get(tool, {"way": "fork"})["way"] == "fork":
+    def search(self, how, text, stops, action, tool, why=""):
+        """기록으로는 어디 있는지 모른다. 로봇에 보내 걸이판에서 찾거나 꽂이에서 뽑게 한다. 찾지 않는 tool_task는 까닭을 말하고 거절한다."""
+        upright = stores.upright(self.places.board, tool)
+        if not upright and self.places.board.sizes.get(tool, {"way": "fork"})["way"] == "fork":
             raise PlaceError(f"{named(tool, '은는')} 아직 걸이판에서 빼지 못해요.")
         if self.stopped(how, text, stops):
             return True
@@ -350,7 +353,7 @@ class Shelf:
         off = ready and ready(action) is False or getattr(link, "listeners", lambda: 1)() == 0
         later = " 연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
             " 그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if off else ""
-        self.desk.turn(how, text, "command", f"{why} 걸이판에서 {named(tool, '을를')} 찾아볼게요.{later}", action, tool)
+        self.desk.turn(how, text, "command", (f"꽂이에서 {named(tool, '을를')} 뽑아 올게요." if upright else f"{why} 걸이판에서 {named(tool, '을를')} 찾아볼게요.") + later, action, tool)
         return True
 
     def hang(self, how, text, tool, stops, nos=()):
@@ -360,14 +363,18 @@ class Shelf:
             why = stores.refusal(board, tool)
             if why:
                 raise PlaceError(why)
-            new = not nos and not state["homes"].get(tool) and tool not in rack_words.hanging(state)
-            if nos:
+            upright = stores.upright(board, tool)
+            new = not upright and not nos and not state["homes"].get(tool) and tool not in rack_words.hanging(state)
+            if upright:
+                nos = []                                     # 말한 번호가 있어도 정해진 칸에 꽂는다
+            elif nos:
                 at = stores.place(state, board, tool, nos)
             elif new:
                 at = next(iter(stores.free(state, board, tool)), None)
                 if not at:
                     raise PlaceError(f"{named(tool, '은는')} 정한 자리가 없고, 걸 수 있는 빈 후크도 없어요.")
-            nos = stores.numbers(state, at) if at else self.places.ready(tool)
+            if not upright:
+                nos = stores.numbers(state, at) if at else self.places.ready(tool)
             if self.stopped(how, text, stops):
                 return
             self.desk.link.send("return", tool, *([at] if at else []))
@@ -376,7 +383,7 @@ class Shelf:
             ready = getattr(desk.link, "ready", None)
             later = "연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
                 "그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if ready and ready("return") is False else "tool_task가 켜져 있으면 확인 후 로봇이 움직입니다."
-            self.desk.turn(how, text, "command", f"{stores.words(tool, nos, stores.said(text), new=new)} {later}", "return", tool)
+            self.desk.turn(how, text, "command", f"{stores.words(tool, nos, stores.said(text), stores.how(board, tool), new)} {later}", "return", tool)
             self.desk.say("info", f"{how}: {text} -> return {tool} {nos}")
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), "return", tool)

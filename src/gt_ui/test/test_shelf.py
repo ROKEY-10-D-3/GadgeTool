@@ -131,6 +131,18 @@ def test_말한_방식이_달라도_묻지_않고_정한_방식으로_함(desk):
     assert kind == "error" and why == "드라이버는 꽂이에 꽂아 두는 공구인데 제가 아직 못 해요. 직접 꽂아 주세요." and len(desk.sent) == 1
 
 
+def test_꽂이가_있으면_드라이버를_꽂고_뽑음(desk, monkeypatch):
+    """꽂이 공구는 후크 기록이 없어도, 책상에 있다고 적혀 있어도 보낸다."""
+    from gt_task import stand
+    monkeypatch.setattr(stand, "slots", lambda folder: {1: None, 2: None})
+    desk.shelf.lies("screwdriver")
+    assert hear(desk, "드라이버 꽂아줘")[1][1].startswith("드라이버는 꽂이에 꽂아둘게요.")
+    assert hear(desk, "드라이버 3번에 걸어줘")[1][1].startswith("드라이버는 꽂는 공구라 꽂이에 꽂아둘게요.")
+    assert hear(desk, "드라이버 줘")[1][1].startswith("꽂이에서 드라이버를 뽑아 올게요.")
+    assert desk.sent == [("return", "screwdriver"), ("return", "screwdriver"), ("deliver", "screwdriver")]
+    assert hear(desk, "커터칼 꽂아줘")[1][0] == "error" and len(desk.sent) == 3
+
+
 def test_자리가_없으면_빈_후크를_알리고_이번에만_걺(desk):
     kind, said = hear(desk, "렌치 걸어줘")[1]
     assert kind == "command" and said.startswith("렌치는 정한 자리가 없어서 비어 있는 ")
@@ -202,10 +214,10 @@ def test_책상에_있으면_보내지_않음(desk):
     assert desk.sent == []
 
 
-def test_오래된_기록과_가위():
-    assert TOOLS["scissors"] == "가위"
-    plan = [{"tool": "scissors"}, {"tool": "cutter", "recheck": True}, {"tool": "hammer"}]
-    assert shelf.take_words(plan) == "위치를 다시 확인한 뒤 가위와 커터칼을 차례로 치우고 망치를 꺼내야 해요."
+def test_오래된_기록과_직각자():
+    assert TOOLS["square"] == "직각자"
+    plan = [{"tool": "square"}, {"tool": "cutter", "recheck": True}, {"tool": "hammer"}]
+    assert shelf.take_words(plan) == "위치를 다시 확인한 뒤 직각자와 커터칼을 차례로 치우고 망치를 꺼내야 해요."
 
 
 def test_후크를_보고_저장하고_비교함(desk):

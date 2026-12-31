@@ -6,10 +6,11 @@ from typing import NamedTuple
 from gt_voice.tools import NAMES
 
 # 추천 답변과 화면에서 DB 별명을 못 읽을 때 쓸 별명
-ALIASES = {
-    'monkey_wrench': (NAMES['monkey_wrench'], '몽키', '몽키렌치', '몽키스패너'),
-    'monkey_wrench_blue': (NAMES['monkey_wrench_blue'], '파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
+_MORE = {
+    'monkey_wrench': ('몽키', '몽키렌치', '몽키스패너'),
+    'monkey_wrench_blue': ('파란색 몽키', '몽키', '몽키렌치', '몽키스패너'),
 }
+ALIASES = {tool: (NAMES[tool], *more) for tool, more in _MORE.items() if tool in NAMES}      # 지운 공구는 뺀다
 # "파란 몽키스패너"를 파란 몽키와 스패너로 나눠 읽지 않게, 색과 이름을 붙인 것도 한 이름으로 본다
 COLORS = {'monkey_wrench': ('검은', '검은색', '검정', '검정색', '까만'), 'monkey_wrench_blue': ('파란', '파란색', '파랑', '파랑색')}
 MONKEYS = tuple(m + kind for m in ('몽키', '멍키', '몽끼') for kind in ('', '렌치', '스패너'))

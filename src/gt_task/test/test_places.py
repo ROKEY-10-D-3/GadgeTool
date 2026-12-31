@@ -259,13 +259,13 @@ def test_가려진_망치와_빈_후크(rack):
 
 
 def test_책상에서_겹치고_경로가_갈림(rack):
-    rack.graph.run.return_value = [[["wrench", "hammer"], ["scissors", "hammer"], ["saw", "scissors"], ["saw", "wrench"]]]
-    rack.state()["lying"] = [{"tool": t, "place": "책상", "seen_at": 999} for t in ("hammer", "wrench", "scissors", "saw")]
+    rack.graph.run.return_value = [[["wrench", "hammer"], ["square", "hammer"], ["saw", "square"], ["saw", "wrench"]]]
+    rack.state()["lying"] = [{"tool": t, "place": "책상", "seen_at": 999} for t in ("hammer", "wrench", "square", "saw")]
     plan = rack.take_plan("hammer")
     names = [s["tool"] for s in plan]
-    assert names[0] == "saw" and names[-1] == "hammer" and set(names[1:3]) == {"wrench", "scissors"}
-    assert plan[names.index("scissors")] == {"tool": "scissors", "from": [], "to": "table"}
-    assert p.NAMES["scissors"] == "가위" and BOARD.fit("scissors", [LEFT])[0] is None
+    assert names[0] == "saw" and names[-1] == "hammer" and set(names[1:3]) == {"wrench", "square"}
+    assert plan[names.index("square")] == {"tool": "square", "from": [], "to": "table"}
+    assert p.NAMES["square"] == "직각자" and BOARD.fit("square", [LEFT])[0] is None
 
 
 @pytest.mark.parametrize("pairs, why", [

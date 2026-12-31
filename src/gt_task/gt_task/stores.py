@@ -34,9 +34,23 @@ def spots(board, tool):
     return [s for s in table(board).get(tool, {}).get("spots", []) if set(s) <= set(board.hooks)]
 
 
+def stands(folder, tool):
+    """로봇이 꽂이에 꽂고 뽑는 공구인지. 꽂이가 없는 작업장이거나 정해진 칸이 없는 공구(커터칼)면 False"""
+    if load(folder).get(tool, {}).get("how") != "holder":
+        return False
+    from gt_task import stand                                    # 로봇 동작까지 불러와 무겁다
+    return tool in stand.PLACE and stand.slots(folder) is not None
+
+
+def upright(board, tool):
+    return stands(getattr(board, "folder", None) or board.scene, tool)
+
+
 def refusal(board, tool):
     """로봇이 정리하지 못하는 공구면 할 말, 할 수 있으면 빈 문자열"""
     way = how(board, tool)
+    if upright(board, tool):
+        return ""
     if way == "hook" and board.sizes.get(tool, {}).get("way") in ("head", "hole"):
         return ""
     _, keep, put = HOW[way]
@@ -54,6 +68,8 @@ def said(text):
 def words(tool, nos, asked="", way="hook", new=False):
     """어디에 어떻게 걸지 알리는 말. 묻지 않는다. 말한 방식이 다르면 정한 방식을 함께 말한다."""
     why = f" {HOW[way][0]} 공구라" if asked and asked != way else ""
+    if way == "holder":                                          # 칸은 공구마다 정해져 있어 후크 번호를 쓰지 않는다
+        return f"{named(tool, '은는')}{why} 꽂이에 꽂아둘게요."
     why += " 정한 자리가 없어서 비어 있는" if new else ""
     return f"{named(tool, '은는')}{why} {told(nos) + '에 ' if nos else ''}{'걸칠게요' if len(nos) == 2 else '걸어둘게요'}."
 

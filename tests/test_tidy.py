@@ -398,14 +398,19 @@ def test_글로_말한_번호를_후크로_바꿈(monkeypatch):
     from gt_task.places import Board as Rack
     rack = Rack(SCENE)
     rows = [{"id": i, "no": n, "state": "확인 못 함", "tools": []} for n, i in enumerate(rack.order, 1)]
-    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}, "렌치": {"wrench"}, "드라이버": {"screwdriver"}}))
+    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}, "렌치": {"wrench"}, "드라이버": {"screwdriver"}, "커터칼": {"cutter"}}))
     monkeypatch.setattr(gt, "Places", lambda: SimpleNamespace(board=rack, state=lambda: {"hooks": rows, "homes": {}}))
     pairs = {n: [rack.order.index(i) + 1 for i in gt.heard(f"망치 {n}번에 걸어줘").hooks] for n in range(1, 7)}
     assert pairs == {1: [1, 2], 2: [1, 2], 3: [3, 4], 4: [3, 4], 5: [5, 6], 6: [5, 6]}
     assert gt.heard("아니, 5번에 걸어", "wrench").hooks == ["r2c13-14"]
-    for text, why in (("망치 7번에 걸어줘", "옆에 망치를 걸칠"), ("망치 2, 3번에 걸어줘", "걸 수 없어요"), ("드라이버 2번에 꽂아줘", "꽂이에"), ("드라이버 꽂아줘", "꽂이에"), ("앞으로 망치는 3번에 걸어", "화면")):
+    for text, why in (("망치 7번에 걸어줘", "옆에 망치를 걸칠"), ("망치 2, 3번에 걸어줘", "걸 수 없어요"), ("커터칼 꽂아줘", "직접 꽂아"), ("앞으로 망치는 3번에 걸어", "화면")):
         with pytest.raises(gt.Refused, match=why):
             gt.heard(text)
+    for text, said in (("드라이버 꽂아줘", "드라이버는 꽂이에 꽂아둘게요."), ("드라이버 꽂이에 꽂아줘", "드라이버는 꽂이에 꽂아둘게요."),
+                       ("드라이버 2번에 걸어줘", "드라이버는 꽂는 공구라 꽂이에 꽂아둘게요.")):
+        told = []
+        got = gt.heard(text, tell=told.append)                    # 꽂이의 칸은 정해져 있어 후크 번호는 보내지 않는다
+        assert (got.action, got.tool, list(got.hooks), told) == ("return", "screwdriver", [], [said])
 
 
 def test_걸_것이_없으면_그대로_알려_줌(job):
@@ -784,6 +789,7 @@ class Eye(tidy.Look, Camera):
     """걸이판과 책상을 찍는 팔. 길은 진짜로 계산하고 이동은 적기만 한다."""
     begun = told = quiet = True
     ask = tidy.Look.ask
+    check_empty = lambda self: None                              # 그대로 두면 유선랜의 진짜 그리퍼에 접속한다
 
     def __init__(self):
         Camera.__init__(self)
