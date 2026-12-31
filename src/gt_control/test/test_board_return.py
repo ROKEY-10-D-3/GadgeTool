@@ -110,6 +110,47 @@ def test_찾아서_집고_걸고_홈으로_옴(deg):
     assert forward(f.opened)[-1][:3, 2] @ f.rack.n < -0.98
 
 
+def around(f):
+    """집으러 가기부터 홈까지 관절이 도는 합계와, 한 번에 가장 많이 도는 관절의 각도"""
+    legs = [f.path, [f.path[-1], *(s.q for s in f.steps)], f.back]
+    return hang.turned(np.vstack(legs)), max(np.abs(np.diff(p, axis=0)).sum(0).max() for p in legs)
+
+
+@pytest.mark.parametrize("deg, less", [(-90.0, True), (90.0, False)])
+def test_훨씬_덜_돌_때만_카메라를_아래로_둔다(monkeypatch, deg, less):
+    """12-31 사용자: 카메라를 그렇게 볼 필요가 없는데 고집하느라 관절이 많이 돈다."""
+    found = []
+    for keep in (True, False):
+        f = SimReturn(world(deg), answers=[""], thing=18.0)
+        f.home_first = True
+        if keep:
+            f.easiest = lambda q: None                       # 예전처럼 처음 찾은 길
+        assert f.run() is True and np.abs(f.q - HOME).max() < 0.1
+        found.append((f.camera_up, *around(f)))
+    (up, before, _), (now_up, after, most) = found
+    assert up and now_up != less
+    if less:
+        assert after < before * hang.WORTH and most < 120
+    else:
+        assert after == pytest.approx(before, abs=5)
+
+
+def test_덜_도는_길도_부딪히면_쓰지_않는다(monkeypatch):
+    f = SimReturn(world(), answers=[""], thing=18.0)
+    f.home_first, fits = True, f.fits
+    f.fits = lambda above, down: f.camera_up and fits(above, down)       # 아래로 두는 길은 모두 막혔다
+    assert f.run() is True and f.camera_up
+
+
+def test_화면을_보며_맞추는_공구는_위를_먼저_쓴다():
+    f = SimReturn(world())
+    assert not f.looking()
+    f.go = False
+    assert f.looking()                                       # 단계마다 사람이 화면을 본다
+    f.go, f.tool = True, {**f.tool, "shape": "ring"}
+    assert f.looking()                                       # 맞춘 거리(nudge)는 카메라가 위일 때 잰 것이다
+
+
 def test_반납도_단계마다_확인():
     f = SimReturn(world(), thing=18.0)
     f.go, f.ask = False, Mock(return_value="")

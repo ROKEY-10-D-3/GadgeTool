@@ -71,8 +71,8 @@ def grab(tool, at, head, table, table_width, now, rest=0.0):
 
 
 def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=(), rest=0.0):
-    """([Move], 설명). 카메라가 위로 가는 길부터 찾고, 그 가운데 팔이 가장 덜 도는 것을 고른다."""
-    reasons = []
+    """([Move], 설명). 카메라가 위인 길과 아래인 길에서 팔이 가장 덜 도는 것을 하나씩 찾아 견준다(hang.easier)."""
+    reasons, found = [], {}
     ways = grab(tool, at, head, table, table_width, now, rest)
     for up in (True, False):
         best = None
@@ -96,18 +96,24 @@ def plan(tool, hooks, rack, at, head, table, table_width, now=HOME, others=(), r
             cost = hang.travel(go) + hang.travel([s.q for s in steps]) + hang.travel(back)
             if best is None or cost < best[0]:
                 best = cost, go, above, low, steps, back, how
-        if best:
-            _, go, above, low, steps, back, how = best
-            part = lambda name: np.array([s.q for s in steps if s.name == name])
-            start, rest = part("후크 앞으로"), [part(n) for n in ("밀어 넣기", "내려 걸기", "놓고 빠지기")]
-            down = straight(above, low)
-            moves = [Move("공구 위로", go, False, wide), Move("내려가 집기", down, True, 0.0), Move("들기", down[::-1], True),
-                     Move("후크 앞으로", start, False)]
-            last = start[-1:]
-            for name, path in zip(("막대를 따라 밀어 넣기", "내려 걸기", "놓고 뒤로 빠지기"), rest):
-                moves.append(Move(name, np.concatenate([last, path]), True, wide if name == "내려 걸기" else None))
-                last = path[-1:]
-            return moves + [Move("홈포즈로", back, False)], how
+        found[up] = best
+    if found[True] or found[False]:
+        up = found[True] is not None
+        if up and found[False]:
+            above, below = (hang.turned([*f[1], f[2], *(s.q for s in f[4]), *f[5]]) for f in (found[True], found[False]))
+            up = not hang.easier(below, above)
+        _, go, above, low, steps, back, how = found[up]
+        wide = tool["width"] + hang.OPEN
+        part = lambda name: np.array([s.q for s in steps if s.name == name])
+        start, rest = part("후크 앞으로"), [part(n) for n in ("밀어 넣기", "내려 걸기", "놓고 빠지기")]
+        down = straight(above, low)
+        moves = [Move("공구 위로", go, False, wide), Move("내려가 집기", down, True, 0.0), Move("들기", down[::-1], True),
+                 Move("후크 앞으로", start, False)]
+        last = start[-1:]
+        for name, path in zip(("막대를 따라 밀어 넣기", "내려 걸기", "놓고 뒤로 빠지기"), rest):
+            moves.append(Move(name, np.concatenate([last, path]), True, wide if name == "내려 걸기" else None))
+            last = path[-1:]
+        return moves + [Move("홈포즈로", back, False)], how
     raise Stop(f"걸 수 있는 길이 없습니다({max(set(reasons), key=reasons.count) if reasons else '팔이 닿지 않음'}).")
 
 

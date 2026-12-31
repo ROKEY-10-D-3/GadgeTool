@@ -22,7 +22,7 @@ def test_끊김_없이_집어서_걺(head, most):
     assert [m.name for m in moves] == ["공구 위로", "내려가 집기", "들기", "후크 앞으로", "막대를 따라 밀어 넣기", "내려 걸기", "놓고 뒤로 빠지기", "홈포즈로"]
     for a, b in zip(moves, moves[1:]):
         assert np.allclose(a.path[-1], b.path[0], atol=1e-6)
-    assert "카메라 위" in how
+    assert ("카메라 위" in how) == (head == 90)                # 머리가 걸이판 쪽이면 카메라를 아래로 할 때 훨씬 덜 돈다
     go = moves[3].path
     assert np.abs(np.diff(go, axis=0)).sum() < most
     assert [m.name for m in moves if m.width is not None] == ["공구 위로", "내려가 집기", "내려 걸기"]
@@ -62,7 +62,7 @@ def test_얇은_렌치는_받쳐_띄우면_집어서_걺():
     with pytest.raises(Stop, match="--rest"):
         r.prepare("wrench", [1], (420, 60), -90, SCENE)
     moves, how = r.prepare("wrench", [1], (420, 60), -90, SCENE, rest=5.0)
-    assert "카메라 위" in how
+    assert "카메라 아래" in how
     tool = hang.load(SCENE)[1]["wrench"]
     F = forward(moves[1].path[-1])[-1]
     tip = F[2, 3] - (hang.TCP_LENGTH + hang.tip_length(tool["width"], 1.0))

@@ -36,7 +36,7 @@ from gt_control.auto_calib import joints_for
 from gt_control.grasp import grip_height
 from gt_control.hang_run import choose, hung_option, read_hung, scene_dir
 from gt_control.photo_eyes import NoEyes, ToolEyes
-from gt_control.posture import follow, problem
+from gt_control.posture import candidates, follow, problem
 from gt_control.robot import Stop
 from gt_control.ruler_hover import start
 from gt_control.scene_scan import QUICK, SPEED, Blocked as Obstacle
@@ -44,7 +44,7 @@ from gt_control.space import between
 from gt_control.tool_drop import find_drop
 from gt_control.tool_pick import ABOVE, EMPTY, LOWEST, ROI, WHOLE, Blocked, Dropped, Pick, look_pose, same_tool
 from gt_control.tool_ring import RISE, find_blue
-from gt_control.tool_shoot import HOME, TCP_LENGTH, Web
+from gt_control.tool_shoot import HOME, TCP_LENGTH, TIP, Web
 from gt_vision.grasp import SQUEEZE
 from gt_voice import tool_repo, tools
 
@@ -211,7 +211,8 @@ class Return(Pick):
         return grip_height(self.cfg["table_z"], self.cfg["table_width"], width, max(width - SQUEEZE, 0.0), thick, clear=self.clear)
 
     def aim(self, dep, q):
-        """걸었을 때 카메라가 위로 가게 집는 팔 자세부터 찾고, 없을 때만 아래로 가는 것을 찾는다(12-30 사용자 요청).
+        """집으러 가기부터 걸고 돌아오기까지 되는 길을 찾는다. 걸었을 때 카메라가 위로 가는 길부터 찾고, 훨씬 덜 도는 길이 있으면 바꾼다(easiest).
+        12-30에는 사용자 요청으로 위로 가는 길이 있으면 늘 그것을 썼다(dbd7497). 12-31에 손목이 불필요하게 많이 돈다고 해서 견주게 했다.
         팔을 뒤로 넘기는 자세는 크게 돌므로, 기울기를 낮추거나 카메라를 아래로 해도 안 될 때만 쓴다."""
         self.reached = self.skipped = False
         self.regions = self.yolo()
@@ -226,6 +227,8 @@ class Return(Pick):
                     log.info(f"구멍: x {x:.0f}, y {y:.0f}, 지름 {d:.1f}mm (등록 {self.hole['size']:.1f}mm)")
                 if self.found.seat:
                     log.info(f"후크가 지날 손잡이 사이: {self.found.seat.gap:.0f}mm")
+                if not self.looking():
+                    self.easiest(q)
                 if self.lean != hang.leans(self.tool, self.hooks)[0]:
                     log.warning(f"기울기를 {self.lean:.0f}도로 낮췄습니다. 더 기울이면 팔이 닿지 않습니다.")
                 self.worked = self.lean, self.camera_up, self.front_only, self.numbers_now()
@@ -237,6 +240,43 @@ class Return(Pick):
                 if not (self.reached or self.skipped):                         # 공구를 못 찾은 것이라 기울기를 바꿔도 같다
                     break
         raise why
+
+    def easiest(self, q):
+        """찾은 길보다 관절이 뚜렷하게 덜 도는 길이 있으면 바꾼다. 집는 자세마다 카메라가 위인 것과 아래인 것을 모두 본다.
+        검사는 처음 길을 찾을 때와 같다: 걸기(fits)와 집으러 가는 길(open_way)이 모두 되어야 한다."""
+        names = "path", "steps", "back", "wide", "down", "after", "lean", "camera_up"
+        turned = lambda: hang.turned([*self.path, *(s.q for s in self.steps), *self.back])
+        first = turned()
+        old = {k: getattr(self, k) for k in names}
+        best, kept = first, old
+        g, angles = self.found.grasp, hang.leans(self.tool, self.hooks)
+        ways = candidates(*g.point, g.close_deg, self.table, q, (0,), self.z - TIP - self.table, ABOVE)
+        for _, name, above, down, why in ways:
+            path = between(q, above)
+            if why or self.front_only and "어깨 뒤" in name or hang.turned(path) >= best or not self.open_way(path):
+                continue
+            for self.camera_up in (True, False):
+                for self.lean in angles[:angles.index(old["lean"]) + 1]:      # 덜 돌려고 기울기를 더 낮추지는 않는다
+                    try:
+                        if not self.fits(above, down):
+                            continue
+                    except Stop:
+                        continue
+                    self.path = path
+                    if turned() < best:
+                        best, kept = turned(), {k: getattr(self, k) for k in names}
+                    break
+        if not hang.easier(best, first):
+            kept = old
+        for k, v in kept.items():
+            setattr(self, k, v)
+        if kept is not old:
+            log.info(f"관절이 덜 도는 길로 바꿨습니다: 합계 {first:.0f}도 → {best:.0f}도, 카메라 {'위' if old['camera_up'] else '아래'} → {'위' if self.camera_up else '아래'}")
+
+    def looking(self):
+        """카메라가 위여야 하는 때. 후크 앞에서 화면을 보며 맞추거나(아래면 후크가 화면 밖이다), 전에 맞춘 거리(nudge)를 쓸 때다.
+        nudge에는 카메라와 손 사이의 오차가 들어 있어, 손을 반 바퀴 돌리면 어긋나는 쪽이 반대가 된다."""
+        return self.tool.get("shape") in TIGHT or not self.go
 
     def numbers_now(self):
         return tuple(h[0] for h in self.hooks)
