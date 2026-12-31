@@ -389,6 +389,10 @@ class Give(Look):
             return between(self.last, self.leave)
         return super().begin() if self.stand_at is None else between(self.stand_at, self.stand_at)
 
+    def wrist_on(self, way):
+        """아랫줄 공구는 손목을 뒤집고 찍는다. 거기서 바로 못 가면 손목을 되돌리며 홈포즈로 간다."""
+        return same_wrist(way)
+
     def direct(self, go):
         """찍은 자리에서 손가락을 벌리고 공구 앞으로 바로 가는 길. 막히면 None."""
         if self.last is None:

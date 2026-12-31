@@ -456,6 +456,10 @@ class Take(Return):
             self.clear_path(path, [self.held, self.expected], self.others, True, wrist=self.wrist)
             self.follow(path, "이동: 빼낸 자리 바로잡기")
 
+    def wrist_on(self, way):
+        """시작하기 전에 홈포즈로 갈 때의 손목(clear_path의 wrist)"""
+        return 1
+
     def run(self):
         """끝까지 갔을 때만 True. 중간에 그만두면 False, 이상이 있으면 벌리지 않고 Stop."""
         if self.held is not None:
@@ -464,7 +468,7 @@ class Take(Return):
         try:
             back = self.begin()
             width = self.empty_hand()
-            self.clear_path(back, [width], self.hung)
+            self.clear_path(back, [width], self.hung, wrist=self.wrist_on(back))
             if not self.ready_for("둘레를 비우고 홈포즈로", back[0]):
                 return False
             self.robot.set_mode(1)
