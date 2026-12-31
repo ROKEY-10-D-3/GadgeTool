@@ -516,7 +516,7 @@ class Tidying:
                 rows = detect(cv2.imread(str(folder / f"{view['name']}.png")), self.open_eyes())
         except NoEyes as e:
             raise self.blind(e) from e
-        gone, new = hook_find.glance(folder, board.rows, [d["outline"] for d in rows])
+        gone, new = hook_find.glance(folder, list(board.hooks.values()), [d["outline"] for d in rows])
         gone = [k for k, i in enumerate(board.order, 1) if (board.hooks[i]["row"], tuple(board.hooks[i]["cols"])) in gone]
         if gone or new:
             log.warning(f"후크가 파일과 다릅니다. 없는 것 {gone}, 등록하지 않은 것 {new}")

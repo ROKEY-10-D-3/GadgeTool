@@ -261,6 +261,24 @@ def test_빠진_후크와_새_후크를_말함(job, monkeypatch, hooks_there):
     assert [seen[i] for i in order[:3]] == ["확인 못 함", "확인 못 함", "비어 있음"]
 
 
+@pytest.mark.parametrize("kind", [Board, tidy.Board])
+def test_두_걸이판_객체로_모두_후크를_확인함(kind, tmp_path, monkeypatch, looking):
+    """"걸이대 확인"은 places의, "정리해"는 board_cycle의 Board를 쓴다. 사진 읽기까지 진짜로 돌린다."""
+    board, seen = kind(SCENE), []
+    (tmp_path / "views.json").write_text(json.dumps({"views": [{"name": "01"}]}))
+    cv2.imwrite(str(tmp_path / "01.png"), np.zeros((720, 1280, 3), np.uint8))
+    monkeypatch.setattr(tidy, "detect", lambda image, eyes: [{"outline": [[1, 1], [2, 1], [2, 2]]}] if image.shape == (720, 1280, 3) else 1 / 0)
+    monkeypatch.setattr(tidy.Tidying, "open_eyes", lambda self: None)
+
+    def flatten(folder, outlines):
+        seen.append(len(outlines))
+        return None, None, None
+    monkeypatch.setattr(tidy.hook_find, "flatten", flatten)
+    score = {(h["row"], h["cols"][0]): 7.0 for h in list(board.hooks.values())[2:]} | {(h["row"], h["cols"][0]): 1.0 for h in list(board.hooks.values())[:2]} | {(6, 9): 7.0}
+    monkeypatch.setattr(tidy.hook_find, "scores", lambda *a: score)
+    assert looking(tidy.Tidying(None, None, SCENE, None), tmp_path, board) == ([1, 2], [(6, (9, 10))]) and seen == [1]
+
+
 def test_빠진_후크에는_걸지_않고_모르는_후크가_있으면_멈춤(monkeypatch, hooks_there):
     order, hung, home = Board(SCENE).order, [], []
     monkeypatch.setattr(tidy.Tidying, "photo", lambda self, area, board: ("", {"hammer": [3, 4]}, [], []) if area == "rack" else ("", {}, [], []))
@@ -479,6 +497,14 @@ class Arm(tidy.Tidy, SimReturn):
             self.pressed = 6.0 if self.touch and (top - tidy.forward(q)[-1][:3, 3]) @ self.rack.u >= self.touch - 0.1 else 0.0
             left()
         del self.track[n:]
+
+
+LOOKING = tidy.Tidying.hooks_seen
+
+
+@pytest.fixture
+def looking():
+    return LOOKING
 
 
 @pytest.fixture(autouse=True)
