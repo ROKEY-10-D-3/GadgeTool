@@ -50,6 +50,7 @@
 | `tool_force` | `geometry_msgs/msg/Vector3Stamped` (N, 로봇 기준) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `program_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 PC 안 | BEST_EFFORT, KEEP_LAST 1 |
 | `camera_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
+| `webcam_view/compressed` | `sensor_msgs/msg/CompressedImage` (JPEG) | 로봇 → 다른 노트북 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/live` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
 | `scan/map` | `sensor_msgs/msg/PointCloud2` | 로봇 → 안쪽과 유선랜 | RELIABLE, KEEP_LAST 1 |
 | `scan/robot` | `visualization_msgs/msg/MarkerArray` | 로봇 → 안쪽과 유선랜 | BEST_EFFORT, KEEP_LAST 1 |
@@ -63,6 +64,8 @@
 ## 카메라 화면 보기
 
 `camera_share`는 컬러 화면을 JPEG로 압축해 15fps, 합계 30Mbps 이하로 보낸다. 팀 쪽 `gt_ui`가 카메라 화면을 구독할 때만 `program_view/compressed`를 받아 같은 전송량 상한 안에서 원본 대신 보낸다. 인식과 깊이 계산은 로봇 PC에서 원본으로 한다.
+
+고정 웹캠은 따로 `webcam_view/compressed`로 10fps, 10Mbps 이하로 보낸다. 받는 화면이 있을 때만 웹캠을 연다. 2026-12-31에 단위 시험으로만 확인했고 실제 웹캠과 랜에서는 아직이다.
 
 ```bash
 # 로봇 PC. realsense를 켠 뒤

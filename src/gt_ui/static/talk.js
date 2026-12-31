@@ -110,14 +110,18 @@ $("write").onsubmit = (event) => {
   $("write").classList.remove("ready");
 };
 for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
+for (const button of document.querySelectorAll("[data-fill]")) button.onclick = () => {      // 로봇이 움직이는 말은 보내기를 눌러야 나간다
+  $("text").value = button.dataset.fill; $("write").classList.add("ready"); $("text").focus();
+};
 $("speak").onclick = () => send({ type: "talk" });
 $("mute").onclick = () => send({ type: "mute", on: !voice.muted });
 $("stop").onpointerdown = () => send({ type: "stop" });
 $("stop").onclick = (event) => { if (event.detail === 0) send({ type: "stop" }); };      // 키보드로 누를 때
 
-const { tools } = await (await fetch("/setup")).json();
+const { tools, able } = await (await fetch("/setup")).json();
 rack.names(tools);
 for (const [name, label] of Object.entries(tools)) {
+  if (!able.includes(name)) continue;        // 로봇이 못 가져오는 공구는 걸이판의 목록에서만 보인다
   const button = document.createElement("button");
   button.dataset.name = name;
   button.innerHTML = `${drawing(name)}<span>${label}</span>`;

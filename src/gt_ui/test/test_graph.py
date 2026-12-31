@@ -20,7 +20,7 @@ class FakeGraph:
             assert not re.search(r"\b(CREATE|SET|REMOVE|DELETE|MERGE|CALL|DROP)\b", query, re.I)
         return [
             [["Tool", "hammer", {"name": "hammer"}], ["Tool", "wrench", {"name": "wrench"}],
-             ["Hook", "h", {"no": 2, "checked_at": 10}], ["Place", "table", {"name": "table"}]],
+             ["Tool", "scissors", {"name": "scissors"}], ["Hook", "h", {"no": 2, "checked_at": 10}], ["Place", "table", {"name": "table"}]],
             [["hammer", "HANGS_ON", "Hook", "h", {"by": "스캔", "seen_at": 10, "how": None}],
              ["hammer", "HOME", "Hook", "h", {"set_at": 1}],
              ["wrench", "BLOCKS", "Tool", "hammer", {"how": "front"}],
@@ -69,7 +69,7 @@ def test_read():
     result = get("/db/data", FakeGraph())
     now, structure = result["now"], result["structure"]
     assert now["nodes"]["Tool/hammer"]["title"] == "망치"
-    assert now["nodes"]["Place/table"]["title"] == "책상"
+    assert now["nodes"]["Place/table"]["title"] == "책상" and "Tool/scissors" not in now["nodes"]
     assert now["nodes"]["Hook/h"]["props"]["checked_at"] == 10
     assert now["links"][0]["props"] == {"by": "스캔", "seen_at": 10}
     assert now["links"][2]["dst"] == "Tool/hammer"

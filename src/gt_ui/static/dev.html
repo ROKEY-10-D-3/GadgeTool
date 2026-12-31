@@ -11,38 +11,62 @@
   <span id="mode"></span>
   <code id="code" title="지금 켜진 서버의 브랜치와 커밋"></code>
   <nav>
-    <a href="/talk">음성·3D 화면</a>
     <a href="/db">공구 위치·DB</a>
     <a id="admin" href="/admin" hidden>로봇 직접 조작</a>
   </nav>
 </header>
 <main>
-  <section class="links">
-    <h2>연결 상태 <small id="count"></small></h2>
-    <ul id="health"></ul>
-    <button id="see-examples">할 수 있는 말</button>
-  </section>
-  <section class="work">
+  <section class="side">
     <div id="now" role="status">
       <small>로봇이 지금 하는 일 <span id="step"></span></small>
       <p id="task">확인 중</p>
       <p id="failed" hidden></p>
     </div>
-    <div class="views">
-      <section>
-        <h2>걸이판 기록 <a href="/talk#board">고치기</a></h2>
-        <svg id="rack" viewBox="-22 -22 522 522" role="img" aria-label="걸이판에 걸린 공구"></svg>
-        <p id="hung"></p>
-        <p id="rack-old" class="old" hidden></p>
-        <p id="rack-note"></p>
+    <section class="links">
+      <h2>연결 상태 <small id="count"></small></h2>
+      <ul id="health"></ul>
+      <button id="see-examples">할 수 있는 말</button>
+    </section>
+  </section>
+  <section class="work">
+    <div id="view" class="views screens">
+      <div class="see" role="group" aria-label="보는 방법">
+        <button id="see-camera" aria-pressed="true">카메라</button>
+        <button id="see-space" aria-pressed="false">3D</button>
+      </div>
+      <section class="cam">
+        <h2>웹캠 <button id="webcam-off" aria-pressed="false" title="다른 프로그램이 웹캠을 써야 할 때 끕니다">끄기</button></h2>
+        <figure class="shot">
+          <img id="webcam" alt="작업대를 보는 고정 웹캠 화면" draggable="false" hidden>
+          <figcaption id="webcam-empty">웹캠 화면을 기다리고 있어요</figcaption>
+        </figure>
       </section>
-      <section>
+      <section class="cam">
         <h2>로봇 카메라</h2>
-        <figure id="view">
+        <figure class="shot">
           <img id="image" alt="로봇 손목 카메라 화면" draggable="false" hidden>
           <figcaption id="empty">카메라가 꺼져 있어요</figcaption>
         </figure>
       </section>
+      <div class="stage">
+        <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
+      </div>
+      <div class="look">
+        <button data-look="home">처음</button>
+        <button data-look="top">위</button>
+        <button data-look="side">옆</button>
+        <button data-look="rack">후크</button>
+        <button data-look="cup" hidden>꽂이</button>
+        <div role="group" aria-label="맵 고르기">
+          <button data-map="clean" aria-pressed="true">깔끔하게</button>
+          <button data-map="scan" aria-pressed="false">실제 스캔</button>
+          <button data-map="parts" aria-pressed="false" disabled hidden>구분해서</button>
+          <button data-map="live" aria-pressed="false">실시간</button>
+        </div>
+        <div id="kinds" role="group" aria-label="보일 종류" hidden></div>
+        <span id="detail" aria-live="polite" hidden></span>
+        <span id="source"></span>
+      </div>
     </div>
     <div class="views graphs">
       <section>
