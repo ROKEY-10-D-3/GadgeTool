@@ -40,10 +40,10 @@ from gt_control.common.photo_eyes import NoEyes, ToolEyes
 from gt_control.common.posture import candidates, follow, problem
 from gt_control.common.robot import Stop
 from gt_control.ruler.ruler_hover import start
-from gt_control.common.scene_scan import QUICK, SPEED, Blocked as Obstacle
+from gt_control.common.scene_scan import QUICK, SPEED, Blocked as Obstacle, pace
 from gt_control.common.space import between
 from gt_control.pick.tool_hole import find_drop
-from gt_control.pick.tool_pick import ABOVE, EMPTY, LOWEST, ROI, WHOLE, Blocked, Dropped, Pick, look_pose, same_tool
+from gt_control.pick.tool_pick import ABOVE, EMPTY, LOWEST, ROI, WHOLE, Blocked, Dropped, Pick, look_pose, low_look, same_tool
 from gt_control.pick.tool_ring import RISE, find_blue
 from gt_control.common.tool_shoot import HOME, TCP_LENGTH, TIP, Web
 from gt_vision.grasp import SQUEEZE
@@ -421,8 +421,9 @@ class Return(Pick):
         return far
 
     def joint_to(self, goal, note):
-        turn = float(np.abs(self.robot.posj() - goal).max())
-        self.watch(lambda: self.robot.start_joint(goal, SPEED * self.quick), self.left(goal), turn / (SPEED * self.quick) * 2 + 8, note)
+        q = self.robot.posj()
+        speed = pace(q, goal, self.quick)
+        self.watch(lambda: self.robot.start_joint(goal, speed), self.left(goal), float(np.abs(q - goal).max()) / speed * 2 + 8, note)
 
     def follow(self, path, note, speed=LINE):
         """계산한 관절각을 차례로 지난다."""
@@ -697,10 +698,11 @@ class Return(Pick):
             return False
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
-        if not self.pliers:                                  # 롱노즈는 낮아서, 올라가면 깊이로 책상과 가리기 어렵다
+        watching = low_look() if self.pliers else look_pose()
+        if not np.allclose(watching, HOME):
             if not self.ready_for("볼 자리로", HOME):
                 return False
-            self.back_to(look_pose(), "이동: 볼 자리로")
+            self.back_to(watching, "이동: 볼 자리로")
         _, dep, q = self.look("공구 찾는 중")
         if not self.search(dep, q):
             return False

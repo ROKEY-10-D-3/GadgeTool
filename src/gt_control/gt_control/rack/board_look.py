@@ -16,7 +16,7 @@ from gt_control.rack.hang_run import hung_option, read_hung, scene_dir
 from gt_control.common.robot import Stop
 from gt_control.ruler.ruler_hover import start
 from gt_control.common.space import NEAR, between
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TCP_LENGTH
 
 log = get_logger("board_look")
 K = np.array([[910., 0, 640], [0, 910., 360], [0, 0, 1]])   # 계산만 할 때. run은 카메라에서 읽는다
@@ -70,7 +70,7 @@ class Look(Take):
         flange[2, 3] += self.length
         best = None                                          # 사진은 어느 쪽으로 서도 잴 수 있으니 가장 덜 도는 자세를 쓴다
         for roll in (0, 180, 90, -90):
-            for wrist in (1, -1):
+            for wrist in (HOME_WRIST, -HOME_WRIST):
                 try:
                     qs = []
                     for angle in ((0, -8, 8) if self.tool["way"] == "hole" else (0, -8)):     # 후크에 가린 구멍은 세 방향에서 봐야 다 보인다

@@ -140,7 +140,7 @@ function draw_points() {
     const note = document.createElement("small");
     const go = document.createElement("button");
     name.textContent = point.name;
-    note.textContent = point.saved ? `${point.saved} 저장` : "관절 0, 0, 90, 0, 90, 0";
+    note.textContent = point.saved ? `${point.saved} 저장` : `관절 ${point.posj.join(", ")}`;
     text.append(name, note);
     go.className = "plain";
     go.textContent = "이동";

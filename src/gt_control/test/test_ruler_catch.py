@@ -11,7 +11,7 @@ from gt_control.common import settings
 from gt_control.common.posture import problem
 from gt_control.common.robot import Stop, pose_to_mat
 
-HOME = np.array([0, 0, 90, 0, 90, 0.0])
+HOME = np.array(rc.HOME, float)
 CFG = settings.load()
 X, TABLE, WIDTH = np.load(settings.path(CFG["calibration"])), CFG["table_z"] - rc.TIP, CFG["table_width"]
 K = np.array([[909.0, 0, 640], [0, 909.0, 360], [0, 0, 1]])

@@ -445,3 +445,8 @@ def test_음성_노드도_바꾼_문장을_화면에_넘긴다(screen):
     assert screen.sent == [("check", "")]
     ListenNode.poll(node)
     assert len(screen.sent) == 1
+
+
+@pytest.mark.parametrize("text, part", [("새 공구 어떻게 등록해", "저장해요"), ("자 고정하는 법 알려줘", "눌러서 고정"), ("명령어 알려줘", "책상 정리해 줘"), ("공구 어떻게 받아", "당기세요")])
+def test_쓰는_법을_물으면_보내지_않고_알려_준다(screen, text, part):
+    assert part in screen.write(text) and not screen.sent

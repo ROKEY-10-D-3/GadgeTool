@@ -32,7 +32,7 @@ from gt_control.ruler.ruler_hover import note, start
 from gt_control.common.auto_calib import forward
 from gt_control.common.scene_scan import GOOD, Scan
 from gt_control.common.space import Space, between, inside
-from gt_control.common.tool_shoot import HOME, TIP, Web
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TIP, Web
 
 log = get_logger("tool_pick")
 
@@ -611,13 +611,18 @@ def same_tool(before, now):
 
 
 def look_pose():
-    """홈포즈에서 똑바로 UP만큼 올라간 관절각"""
+    """홈포즈에서 똑바로 UP만큼 올라간 관절각. 새 홈은 카메라가 반대쪽이라 J6을 반 바퀴 더 돌려 지금 홈과 똑같은 사진을 찍는다."""
     steps = []
     for up in np.linspace(0, UP, 11)[1:]:
         T = forward(HOME)[-1].copy()
         T[2, 3] += up
         steps.append(T)
-    return follow(HOME, steps)[-1]
+    return follow(HOME, steps)[-1] + [0, 0, 0, 0, 0, 0 if HOME_WRIST > 0 else 180]
+
+
+def low_look():
+    """홈포즈 높이에서 책상을 보는 관절각. 롱노즈는 낮아서, 올라가면 깊이로 책상과 가리기 어렵다. 지금 홈에서는 홈포즈 그대로다."""
+    return np.array(HOME, float) + [0, 0, 0, 0, 0, 0 if HOME_WRIST > 0 else 180]
 
 
 class Pick(Scan):
@@ -852,8 +857,8 @@ class Pick(Scan):
             return
         self.robot.set_mode(1)
         self.travel(back, "이동: 홈포즈로")
-        self.watching = HOME if self.pliers else look_pose()  # 롱노즈는 낮아서, 올라가면 깊이로 책상과 가리기 어렵다
-        if not self.pliers:
+        self.watching = low_look() if self.pliers else look_pose()
+        if not np.allclose(self.watching, HOME):
             self.back_to(self.watching, "이동: 볼 자리로")
         good = tried = 0
         folder = os.path.join(settings.DATA_DIR, time.strftime("pick_%m%d_%H%M%S"))

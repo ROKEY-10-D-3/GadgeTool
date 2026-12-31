@@ -29,7 +29,7 @@ from gt_control.rack.board_return import step_option
 from gt_control.rack.hang_run import scene_dir
 from gt_control.common.robot import Stop
 from gt_control.common.scene_scan import QUICK
-from gt_control.common.tool_shoot import Web
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, Web
 from gt_interfaces.msg import VoiceCommand
 from gt_task import hook_update, rack_words, side_jobs, stand, stores, tidy
 from gt_task.no_enter import NoEnter
@@ -502,6 +502,8 @@ def main():
         task.state.runs = RunLog("give_task")
         task.tug, task.quiet = args.tug, not (args.ask or args.step)
         executor.add_node(node)
+        if HOME_WRIST < 0:
+            log.warning(f"새 홈으로 켰습니다: 관절 {list(HOME)}. 처음 움직일 때 손목이 반 바퀴 뒤집힙니다.")
         done = threading.Event()
 
         def end(*_):

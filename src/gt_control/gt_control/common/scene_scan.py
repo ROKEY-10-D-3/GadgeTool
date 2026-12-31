@@ -30,12 +30,13 @@ from gt_control.common.posture import LIMIT
 from gt_control.common.robot import Stop
 from gt_control.ruler.ruler_hover import check_depth, start, wait_depth
 from gt_control.common.space import AROUND, CABLE, MARGIN, NEAR, Space, TOOL_BALLS, between, body, inside
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH, WINDOW, Shoot, Web
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, HOMES, TCP_LENGTH, WINDOW, Shoot, Web
 
 log = get_logger("scene_scan")
 
 QUICK = 2.5                   # 걸고 건네는 프로그램이 크게 이동할 때 SPEED에 곱하는 값
 SPEED = 8.0                   # 관절 속도(도/초). 손끝은 초속 8cm쯤이다
+SPIN, SWEEP = 45.0, 250.0     # 손목만 돌 때는 SPIN(도/초)까지 빨리 돈다. 단, 손과 든 공구의 어느 점도 SWEEP(mm/초)보다 빨라지지 않는 데까지
 WAY_STEP = 6.0                # 지나갈 자리를 살필 관절각 간격(도)
 SETTLE = 1.0                  # 멈춘 뒤 찍기 전에 기다리는 시간(초)
 MAX_TURN = np.array([45, 45, 50, 100, 80, 100.0])   # 홈포즈에서 관절마다 이보다 많이 돌지 않는다(도)
@@ -65,6 +66,7 @@ def camera_poses(X, views=VIEWS):
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     home, out = forward(HOME)[-1] @ off @ X, []
+    home[:3, 3] = (forward(HOMES[""])[-1] @ off @ X)[:3, 3]      # VIEWS는 원래 홈포즈의 카메라 자리에서 옮긴 거리다
     for group, shift, (side, front) in views:
         C = np.eye(4)
         C[:3, :3] = Rotation.from_euler("xy", [-side, -front], degrees=True).as_matrix() @ home[:3, :3]
@@ -78,7 +80,12 @@ def solve(C, X, q):
     off = np.eye(4)
     off[2, 3] = TCP_LENGTH
     q = joints_for(C @ np.linalg.inv(X) @ np.linalg.inv(off), q)
-    if q is None or (np.abs(q - HOME) > MAX_TURN).any() or (np.abs(q) > LIMIT - SPARE).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
+    if q is None:
+        return None
+    turn = np.abs(q - HOME)
+    if HOME_WRIST < 0:                                       # 새 홈에서는 볼 자리에서 J6을 반 바퀴 돌려 둔다(tool_pick.look_pose)
+        turn[5] = min(turn[5], abs(turn[5] - 180))
+    if (turn > MAX_TURN).any() or (np.abs(q) > LIMIT - SPARE).any() or abs(np.sin(np.radians(q[4]))) < 0.3 or not 25 < abs(q[2]) < 140:
         return None
     return q
 
@@ -139,6 +146,26 @@ def mix(A, B, f):
     turn = Rotation.from_matrix(A[:3, :3].T @ B[:3, :3]).as_rotvec()
     T[:3, :3], T[:3, 3] = A[:3, :3] @ Rotation.from_rotvec(turn * f).as_matrix(), A[:3, 3] * (1 - f) + B[:3, 3] * f
     return T
+
+
+def reach_of(way):
+    """길의 자세마다 손, 카메라, 손끝, 손끝에서 옆으로 20cm(든 공구)의 자리. (자세 수, 점 수, 3)"""
+    out = []
+    for q in way:
+        F = forward(q)[-1]
+        ends = F[:3, 3] + F[:3, 2] * (TCP_LENGTH + 30) + [[0.0] * 3, *(s * 200 * F[:3, k] for k in (0, 1) for s in (1, -1))]
+        out.append(np.vstack([body(q, TOOL_BALLS)[0], ends]))
+    return np.array(out)
+
+
+def pace(a, b, quick):
+    """관절각 a에서 b로 바로 갈 때의 관절 속도(도/초). quick이 1이면 SPEED 그대로다."""
+    usual, most = SPEED * quick, float(np.abs(np.subtract(b, a)).max())
+    if quick <= 1 or most < 0.5:
+        return usual
+    way = between(a, b, 3.0)
+    mm = np.linalg.norm(np.diff(reach_of(way), axis=0), axis=2).max() / (most / (len(way) - 1))      # 1도 돌 때 가장 많이 가는 점
+    return float(max(usual, min(SPIN, SWEEP / max(mm, 1e-6)) * min(quick / QUICK, 1.0)))
 
 
 def corners_of(path):
@@ -433,11 +460,11 @@ class Scan(Shoot):
             q = position()                   # 취소 확인과 출발 사이에 응답을 기다리지 않게 먼저 본다
             if not len(self.route) or not np.abs(self.route - q).max(1).min() <= WAY_STEP:
                 raise Stop("팔이 확인한 길에서 벗어났습니다.")
-            turn = np.abs(goal - q).max()
+            turn, speed = np.abs(goal - q).max(), pace(q, goal, self.quick)
             try:
-                return self.watch(lambda: self.robot.start_joint(goal, SPEED * self.quick),
+                return self.watch(lambda: self.robot.start_joint(goal, speed),
                                   lambda: (float(np.abs(self.robot.posj() - goal).max()) * 5, 0.0),
-                                  turn / (SPEED * self.quick) * 2 + 8, note)
+                                  turn / speed * 2 + 8, note)
             except Blocked as e:
                 log.info(f"멈춤: {e}")
                 wait_stop()

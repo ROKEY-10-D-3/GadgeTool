@@ -26,7 +26,7 @@ from gt_control.common.robot import Stop
 from gt_control.ruler.ruler_hover import start
 from gt_control.common.space import ARM, balls, between, body
 from gt_control.pick.tool_pick import EMPTY, SLIP
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH, TIP, Web
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TCP_LENGTH, TIP, Web
 from gt_vision.grasp import SQUEEZE
 
 log = get_logger("board_take")
@@ -46,8 +46,8 @@ CORRECT = 3.0                # 바로잡을 때 가장 많이 도는 관절(도)
 STOP_WAIT = 3.0              # 정지 명령 뒤 멈춤을 확인할 시간(초)
 
 
-def pose(F, wrist=1):
-    """홈포즈와 같은 어깨, 팔꿈치 조합만 쓴다. wrist: 손목도 홈포즈와 같으면 1, 뒤집으면 -1"""
+def pose(F, wrist=HOME_WRIST):
+    """홈포즈와 같은 어깨, 팔꿈치 조합만 쓴다. wrist: 손목이 J5 +면 1, -면 -1. 안 적으면 홈포즈와 같다"""
     for name, q in posture.solutions(F):
         if name == f"어깨 앞, 팔꿈치 위, 손목 {'그대로' if wrist > 0 else '뒤집음'}":
             return q
@@ -111,7 +111,8 @@ class Take(Return):
         self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
         self.shift, self.hard = shift, hard
 
-    wrist, camera_up = 1, False
+    wrist, camera_up = HOME_WRIST, False
+    glide = None              # 뒤로 물러나기와 다음 이동을 둥글게 이은 길: (0.4초마다의 관절각, 걸리는 시간)
     shift_limit = SHIFT_LIMIT
     straight_out = False      # 걸 때 기울여 끼운 공구도 똑바로 뺀다
     recenter = False          # 든 다음 두 후크 가운데로 옮겨서 뺀다. 밀려 걸려 여유가 없는 공구도 뺄 수 있다
@@ -186,9 +187,9 @@ class Take(Return):
         T[:3, 3] -= T[:3, 0] * self.aside
         return T
 
-    def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=1):
+    def clear_path(self, path, widths, others, carrying=False, near=False, low=False, wrist=HOME_WRIST):
         """후크 바로 앞에서만 목표 막대에 공구가 닿게 하고, 놓을 때만 책상 가까이 간다.
-        wrist: 1이면 홈포즈와 같은 손목, -1이면 뒤집은 손목, 0이면 관절로 가면서 손목을 뒤집는 중(J5가 0을 지나도 된다)"""
+        wrist: J5가 +면 1, -면 -1. 안 적으면 홈포즈와 같다. 0이면 관절로 가면서 손목을 뒤집는 중(J5가 0을 지나도 된다)"""
         side_min = hang.BESIDE if near else hang.TOOL_CLOSE
         floor_min = CLEAR if low else hang.TOOL_CLOSE
         for q in path:
@@ -293,7 +294,7 @@ class Take(Return):
         go, carry, home = between(HOME, q), between(back[-1], middle), between(middle, HOME)
         close = 0.0 if self.tool.get("feel") else max(0.0, self.expected - SQUEEZE)      # 파란 몽키는 책상에서처럼 끝까지 오므린다
         both = (self.expected, self.wide)
-        turning = 1 if self.wrist > 0 else 0
+        turning = self.wrist if self.wrist == HOME_WRIST else 0
         self.clear_path(go, [self.wide], self.hung, wrist=turning)
         self.clear_path(enter, both, self.others, near=True, wrist=self.wrist)
         self.clear_path(enter[-1:], [close], self.others, near=True, wrist=self.wrist)
@@ -331,14 +332,15 @@ class Take(Return):
         for spot in self.spots:
             # 카메라를 아래로 두면 6번 관절이 약 180도 덜 돈다. 안 될 때만 위로 둔다.
             # 낮은 후크는 홈포즈와 같은 손목이면 팔뚝이 책상에 닿는다. 그때만 후크 쪽에서 손목을 뒤집는다
-            for self.wrist, self.camera_up in ((1, False), (1, True), (-1, False), (-1, True)):
+            up = HOME_WRIST < 0                                    # 새 홈은 카메라가 반대쪽이라 위로 두는 것이 덜 돈다
+            for self.wrist, self.camera_up in ((w, u) for w in (HOME_WRIST, -HOME_WRIST) for u in (up, not up)):
                 try:
                     self.moves = self.plan(spot)
                 except Stop as e:
                     why = e
                     continue
                 self.spot = tuple(spot)
-                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}{'' if self.wrist > 0 else ', 후크에서 손목 뒤집음'}")
+                log.info(f"놓을 자리 {spot.tolist()}, 카메라 {'위' if self.camera_up else '아래'}{'' if self.wrist == HOME_WRIST else ', 후크에서 손목 뒤집음'}")
                 return self.moves
         raise Stop(f"빼서 놓을 길이 없습니다. {why}")
 
@@ -470,9 +472,16 @@ class Take(Return):
             self.clear_path(path, [self.held, self.expected], self.others, True, wrist=self.wrist)
             self.follow(path, "이동: 빼낸 자리 바로잡기")
 
+    def sail(self, glide, note):
+        """이어 놓은 길을 서지 않고 간다."""
+        points, seconds = glide
+        if np.abs(self.robot.posj() - points[0]).max() > 0.5:
+            raise Stop(f"{note}: 출발할 자리가 계산과 다릅니다.")
+        self.watch(lambda: self.robot.start_spline(points[1:], seconds), self.left(points[-1]), seconds * 2 + 8, note)
+
     def wrist_on(self, way):
         """시작하기 전에 홈포즈로 갈 때의 손목(clear_path의 wrist)"""
-        return 1
+        return HOME_WRIST
 
     def run(self):
         """끝까지 갔을 때만 True. 중간에 그만두면 False, 이상이 있으면 벌리지 않고 Stop."""
@@ -501,7 +510,10 @@ class Take(Return):
                 if not self.ready_for(move.name, move.path[0]):
                     return False
                 note = "이동: " + move.name
-                if move.straight:
+                if move.name == "뒤로 물러나기" and self.glide is not None and self.go:
+                    move = next(steps)                       # 뒤로 물러나기와 그다음 이동을 서지 않고 이어 간다
+                    self.sail(self.glide, "이동: 뒤로 물러나 " + move.name)
+                elif move.straight:
                     self.follow(move.path, note)
                 else:
                     self.joint_to(move.path[-1], note)

@@ -24,6 +24,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from rclpy.logging import get_logger
+from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation
 
 from gt_control.common import grip, posture, settings
@@ -31,16 +32,16 @@ from gt_control.pick import tool_give
 from gt_control.rack import board_take, hang, hung_find, hung_look, overview
 from gt_control.common.auto_calib import mat_to_pose
 from gt_control.rack.board_look import Look, turning
-from gt_control.rack.board_return import step_option
+from gt_control.rack.board_return import LINE, step_option
 from gt_control.rack.board_take import ARM_POST, SLIP, SPOT, body, no_window
 from gt_control.rack.hang_run import Move, hung_option, read_hung, scene_dir
 from gt_control.common.photo_eyes import NoEyes, ToolEyes
 from gt_control.common.robot import Stop
 from gt_control.ruler.ruler_hover import start
-from gt_control.common.scene_scan import QUICK
+from gt_control.common.scene_scan import QUICK, SPIN, SWEEP, reach_of
 from gt_control.common.space import between
 from gt_control.pick.tool_pick import EMPTY
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TCP_LENGTH
 
 log = get_logger("board_give")
 
@@ -69,6 +70,7 @@ def handle_up(tool):
         return item["give"] == "handle"
     return tool in HANDLE_UP
 FLIPPED = 177.5               # 뒤집은 손목의 J4. 180이면 쓰기로 한 관절 범위를 넘는다. 손은 2.5도만 기운다
+HOLD_BACK, TICK = 50.0, 0.4    # 빼낸 뒤 이만큼(mm)은 똑바로 물러나고 나서 홈포즈 쪽으로 휘기 시작한다. 이어 가는 길의 점 간격(초)
 LUMP = 8.0                    # 치수 없는 공구를 채우는 공의 반지름
 TOWARD = 20.0                 # 손잡이가 사람 쪽(+y)에서 벗어나도 되는 각도
 
@@ -187,7 +189,47 @@ def sweep(frames):
 
 def home_ends():
     """홈 자리에서 끝낼 수 있는 손 자세들. 손만 반 바퀴 돌린 것과, 손목을 뒤집은 채 온 것(아랫줄에서 온 길이 짧다)이 있다."""
-    return [np.array([*HOME[:3], j4, j5, j6], float) for j4, j5 in ((0, 90), (FLIPPED, -90), (-FLIPPED, -90)) for j6 in (0, 180, -180)]
+    wrists = ((0, 90), (FLIPPED, -90), (-FLIPPED, -90)) if HOME_WRIST > 0 else (HOME[3:5], (0, 90))
+    return [np.array([*HOME[:3], j4, j5, j6], float) for j4, j5 in wrists for j6 in (0, 180, -180)]
+
+
+def smooth(back, way, quick):
+    """뒤로 물러나는 길(back)과 이어지는 관절 이동(way)을 모퉁이만 둥글려 하나로 잇는다. (TICK초마다의 관절각, 걸리는 시간)
+
+    후크에서 HOLD_BACK까지는 물러나는 길 그대로 간다. 로봇은 점이 촘촘하면 시킨 시간보다 느려져(12-31 에뮬레이터) 점을 성기게 둔다."""
+    back, way = np.array(back), np.array(way)
+    gone = np.linalg.norm([hang.forward(q)[-1][:3, 3] - hang.forward(back[0])[-1][:3, 3] for q in back], axis=1)
+    k = min(int(np.searchsorted(gone, HOLD_BACK)), len(back) - 2)
+    m = max(1, min(len(way) - 1, int(len(way) * 0.4)))
+    t = np.linspace(0, 1, 21)[:, None]
+    bend = (1 - t) ** 2 * back[k] + 2 * t * (1 - t) * way[0] + t ** 2 * way[m]
+    path = np.vstack([back[:k], bend, way[m + 1:]])
+    path = np.vstack([between(a, b, 0.5)[:-1] for a, b in zip(path, path[1:])] + [path[-1:]])
+    step = np.maximum(np.abs(np.diff(path, axis=0)).max(1), 1e-6)                    # 걸음마다 가장 많이 도는 관절(도)
+    far = np.linalg.norm(np.diff(reach_of(path), axis=0), axis=2).max(1)
+    top = np.minimum(SPIN * min(quick / QUICK, 1.0), SWEEP * step / np.maximum(far, 1e-6))
+    slow = np.linalg.norm([hang.forward(q)[-1][:3, 3] - hang.forward(path[0])[-1][:3, 3] for q in path[1:]], axis=1) < HOLD_BACK
+    top[slow] = np.minimum(top[slow], 2 * LINE * step[slow] / np.maximum(far[slow], 1e-6))
+    v = np.r_[0.0, top, 0.0]                                                          # 걸음 경계의 속도. 빨라지고 느려지는 것도 SPIN(도/초²)까지
+    v[1:-1] = np.minimum(top, np.r_[top[1:], top[-1]])
+    v = v[:len(path)]
+    v[-1] = 0.0
+    for i in range(1, len(v)):
+        v[i] = min(v[i], np.sqrt(v[i - 1] ** 2 + 2 * SPIN * step[i - 1]))
+    for i in range(len(v) - 2, -1, -1):
+        v[i] = min(v[i], np.sqrt(v[i + 1] ** 2 + 2 * SPIN * step[i]))
+    at = np.r_[0.0, np.cumsum(2 * step / np.maximum(v[:-1] + v[1:], 1e-3))]
+    n = int(np.clip(np.ceil(at[-1] / TICK), 4, 99))
+    ticks = np.linspace(0, at[-1], n + 1)
+    points = np.stack([np.interp(ticks, at, path[:, j]) for j in range(6)], 1)
+    fast = np.linalg.norm(np.diff(reach_of(curve(points)), axis=0), axis=2).max() * 8 * n / at[-1]      # 점 사이를 잇는 곡선에서 가장 빠른 곳(mm/초)
+    return points, float(at[-1] * max(1.0, fast / SWEEP))
+
+
+def curve(points):
+    """로봇이 점 사이를 부드럽게 이을 때 지나는 길. 점들만 보면 그 사이가 빠지므로 이것으로 여유를 본다."""
+    n = len(points)
+    return CubicSpline(np.arange(n), points, bc_type="clamped")(np.linspace(0, n - 1, (n - 1) * 8 + 1))
 
 
 def same_wrist(way):
@@ -362,7 +404,7 @@ class Give(Look):
             raise Stop("사람 쪽으로 더 나갑니다.")
         if any(hang.cramped(q, width, self.rack, self.table, self.sticks, self.hung) for q in way[:inside]):
             raise Stop("이동 중 팔이나 손가락에 여유가 없습니다.")
-        self.clear_path(way[inside:], [width], self.hung, wrist=1 if way[0, 4] * way[-1, 4] > 0 else 0)
+        self.clear_path(way[inside:], [width], self.hung, wrist=same_wrist(way))
 
     def orders(self, qs):
         """찍은 뒤 홈포즈로 돌아가지 않으니, 서 있는 자리에서 다 찍고 공구 앞에 설 때까지 덜 도는 순서로 찍는다."""
@@ -374,9 +416,9 @@ class Give(Look):
         """등록한 치수대로 걸려 있다고 보고 공구 앞에 설 자리. 순서를 고를 때만 쓴다. 갈 길은 잰 뒤에 다시 계산한다."""
         at = hang.points(self.tool, self.hooks, self.rack)[-1][1] + self.rack.n * hang.AWAY
         before = self.wrist, self.camera_up
-        self.camera_up = False
+        self.camera_up = HOME_WRIST < 0
         try:
-            for self.wrist in (1, -1):                       # plan이 정하는 차례와 같다
+            for self.wrist in (HOME_WRIST, -HOME_WRIST):                       # plan이 정하는 차례와 같다
                 try:
                     q = self.front(at, self.tool, self.over_desk(SPOT[2]))
                     self.clear_path([q], [self.wide], self.hung, wrist=self.wrist)
@@ -515,6 +557,7 @@ class Give(Look):
         far = float((hang.forward(self.robot.posj())[-1][:3, 3] - F[:3, 3]) @ z)
         self.creep(-z * EASE_OFF, 5.0)
         self.felt = far - EASE_OFF
+        self.glide = None                                    # 쥔 자리가 계획과 달라졌다. 여유를 본 길이 아니므로 잇지 않고 한 번 섰다가 간다
         log.info(f"판까지 {far:.1f}mm 더 들어갔습니다. 계획보다 {self.felt:.1f}mm 깊이 잡습니다.")
 
     def creep(self, v, speed, base=None):
@@ -576,6 +619,7 @@ class Give(Look):
             else:
                 raise why
         way = self.bring(moves[-1].path[-1])
+        self.glide = self.join(moves[-1].path, way)
         way_in = self.direct(moves[0].path)
         self.leave = np.array(HOME, float) if way_in is None else self.last
         if way_in is not None:
@@ -584,6 +628,19 @@ class Give(Look):
 
     # 손목을 뒤집은 홈에서는 손을 대지 않아도 힘 센서가 옆으로 4.3N을 가리켰다(12-30 실기). 3N까지만 받으면 끝없이 기준을 못 잡는다
     calm = dict(rest=8.0, measure=2.0)
+
+    def join(self, back, way):
+        """물러나기와 홈포즈로 가기를 이은 길. 이어서 여유가 모자라면 None이고, 그때는 전처럼 한 번 섰다가 간다."""
+        if self.quick <= 1:
+            return None
+        glide = smooth(back, way, self.quick)
+        path = curve(glide[0])
+        try:
+            self.clear_path(path, [self.expected], self.others, True, wrist=same_wrist(path))
+        except Stop as e:
+            log.info(f"이어서 가기에는 여유가 모자라 한 번 섰다가 갑니다. {e}")
+            return None
+        return glide
 
     def bring(self, q):
         """q에서 홈 자리로 가져오는 길. 손잡이가 사람 쪽을 보는 손목 자세 가운데 손끝이 가장 덜 움직이는 것을 쓴다."""
@@ -610,8 +667,8 @@ class Give(Look):
             return self.moves
         self.moves, why = None, ""
         self.attach()
-        for self.wrist in (1, -1):                           # 카메라가 아래여야 홈포즈에서 손잡이가 사람 쪽을 본다
-            self.camera_up = False
+        for self.wrist in (HOME_WRIST, -HOME_WRIST):
+            self.camera_up = HOME_WRIST < 0                  # 지금 홈은 카메라가 아래여야, 새 홈은 위여야 홈포즈에서 손잡이가 사람 쪽을 본다
             try:
                 self.moves = self.plan(SPOT)
                 self.planned = True
@@ -673,7 +730,7 @@ class Give(Look):
         if np.allclose(q, HOME):
             self.ask("  공구를 빼고 손을 치운 뒤 Enter: ", "공구를 가져가세요")
             return
-        how = "손목이 제자리에서 돕니다" if q[4] > 0 else "손목을 뒤집느라 팔이 앞으로 크게 나갔다 옵니다"
+        how = "손목이 제자리에서 돕니다" if q[4] * HOME_WRIST > 0 else "손목을 뒤집느라 팔이 앞으로 크게 나갔다 옵니다"
         if self.ask(f"  공구를 빼고 떨어진 뒤 Enter = 홈포즈로({how}), q = 이대로 끝내기: ", "공구를 가져가고 떨어져 주세요") != "":
             log.info("손목을 되돌리지 않고 끝냅니다. 다음에 시작할 때 먼저 홈포즈로 돌아갑니다.")
             return

@@ -108,7 +108,7 @@ def test_꽂이에_선_것은_책상의_공구가_아님(tmp_path):
     _, K, T = shots[0]
     low = f.real.top - f.real.up * np.linspace(5, 60, 8)[:, None]
     uv = holder_take.pixels(low, K, T)
-    uv = uv[(uv[:, 1] < 715) & (uv[:, 0] > 5)]
+    uv = uv[((uv > 5) & (uv < [1275, 715])).all(1)]
     assert len(uv) >= 2 and not stand.lies(np.r_[uv + [8, 0], uv[::-1] - [8, 0]], shots[0], table)
     flat = np.array([[620, 200], [700, 200], [700, 260], [620, 260]])      # 빈 책상
     assert stand.lies(flat, shots[0], table) and stand.lies(flat, None, table)

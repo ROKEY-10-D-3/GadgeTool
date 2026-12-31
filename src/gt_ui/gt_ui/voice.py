@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 from gt_voice.advice import YES, Advisor, tool_names
 from gt_voice.agent import Agent
-from gt_voice.command import WAKE, answer, parse, side_job, stop_action, with_labels
+from gt_voice.command import WAKE, answer, guide, parse, side_job, stop_action, with_labels
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.tools import NAMES as TOOLS
 from rclpy.logging import get_logger
@@ -221,7 +221,11 @@ class Voice:
             return True
         token = self.request.set(request)
         try:
-            if job := self.side_job(text):
+            if way := guide(text):
+                self.enroll = 0.0
+                self.desk.shelf.forget()
+                self.desk.turn(how, text, "ask", way)
+            elif job := self.side_job(text):
                 self.desk.shelf.forget()
                 self.desk.say_command(how, text, *job)
             elif not self.desk.shelf.hear(how, text, self.names):

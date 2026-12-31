@@ -17,12 +17,14 @@ from scipy.spatial.transform import Rotation
 from gt_control.common import settings
 from gt_control.common.auto_calib import forward
 from gt_control.common.space import ARM, balls, body, own_gap
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH, TIP
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TCP_LENGTH, TIP
 
 log = get_logger("posture")
 
 BASE, SIDE, UPPER, FORE, WRIST = 134.5, 6.2, 411.0, 368.0, 121.0      # 두산 m0609 URDF의 치수
 LIMIT = np.array([180, 95, 135, 180, 135, 180.0])    # 쓰기로 한 관절 범위. 로봇의 실제 한계보다 좁거나 같게 둔다
+if HOME_WRIST < 0:            # 새 홈은 J4가 180도다. 거기서 양쪽으로 돌 수 있게 넓힌다. 실제 한계는 360도다
+    LIMIT[3] = 230.0
 FLOOR = 40.0                  # 팔과 카메라가 책상에서 떨어져 있어야 하는 거리(mm)
 SELF = 25.0                   # 손과 로봇 받침 사이에 남길 거리(mm)
 STRAIGHT, FLAT = 20.0, 20.0   # 팔꿈치(J3)와 손목(J5)이 0도에 이만큼 가까우면 특이 자세로 보고 쓰지 않는다
@@ -38,7 +40,7 @@ def rot(axis, deg):
 
 
 def solutions(flange):
-    """플랜지 자세(4x4)를 만드는 [(이름, 관절각)]. 관절은 -180~180도로 돌려준다."""
+    """플랜지 자세(4x4)를 만드는 [(이름, 관절각)]. 관절은 -180~180도로 돌려준다. 새 홈에서는 J4만 홈에 가까운 쪽(-130~230도)으로 준다."""
     R, w = flange[:3, :3], flange[:3, 3] - WRIST * flange[:3, 2]        # w는 손목 가운데
     out, r2 = [], w[0] ** 2 + w[1] ** 2 - SIDE ** 2
     if r2 < 0:
@@ -59,6 +61,8 @@ def solutions(flange):
             above = elbow > up * other / (reach ** 2 + up ** 2)
             for wrist, (j4, j5, j6) in (("그대로", (-a, b, -c)), ("뒤집음", (180 - a, -b, 180 - c))):
                 q = (np.array([*arm, j4, j5, j6]) + 180) % 360 - 180
+                if HOME_WRIST < 0 and q[3] < 180 - LIMIT[3] - 80:
+                    q[3] += 360
                 out.append((f"어깨 {shoulder}, 팔꿈치 {'위' if above else '아래'}, 손목 {wrist}", q))
     return out
 

@@ -37,7 +37,13 @@ warnings.filterwarnings("ignore", message="Gimbal lock")
 log = get_logger("tool_shoot")
 TOP = os.path.join(settings.DATA_DIR, "tool_photos")
 TCP_LENGTH, TIP = 208.4, 31.0  # 플랜지에서 TCP까지, TCP에서 닫힌 손끝까지(mm)
-HOME = (0, 0, 90, 0, 90, 0)     # 시작 자세(관절, 도)
+# 시작 자세(관절, 도). GT_HOME=turned로 켜면 손목을 뒤집은 새 홈을 쓴다. 손끝 자리는 같고 카메라와 J5 모터가 걸이판 쪽을 본다.
+# 아랫줄 후크로 갈 때 손목을 뒤집지 않아도 된다. 계산과 모의 시험만 했고 실제 로봇으로는 해 보지 않았다(12-31)
+HOMES = {"": (0, 0, 90, 0, 90, 0), "turned": (0, 0, 90, 180, -90, 0)}
+if os.environ.get("GT_HOME", "") not in HOMES:
+    raise SystemExit(f"GT_HOME은 비우거나 turned로 적으세요(지금 {os.environ['GT_HOME']}).")
+HOME = HOMES[os.environ.get("GT_HOME", "")]
+HOME_WRIST = 1 if HOME[4] > 0 else -1      # 홈포즈의 손목. J5가 +면 1(그대로), -면 -1(뒤집음)
 WINDOW = "tool_shoot"
 
 # ---------------------------------------------------------------- 바꿔도 되는 값

@@ -10,6 +10,7 @@ from scipy.spatial.transform import Rotation
 from gt_control.common.auto_calib import forward
 from gt_control.common.posture import floor_gap
 from gt_control.common.robot import pose_to_mat
+from gt_control.common.tool_shoot import HOME as HOME_JOINTS
 
 # ---------------------------------------------------------------- 저장한 로봇 위치
 # 관리자가 저장한 로봇 위치. 기록 폴더의 ui_points.json에 남는다.
@@ -29,7 +30,7 @@ class Points:
 
     @staticmethod
     def home():
-        return {"name": HOME, "posj": [0.0, 0.0, 90.0, 0.0, 90.0, 0.0], "posx": None, "tcp": "", "saved": "", "fixed": True}
+        return {"name": HOME, "posj": [float(v) for v in HOME_JOINTS], "posx": None, "tcp": "", "saved": "", "fixed": True}
 
     def get(self, name):
         if name == HOME:

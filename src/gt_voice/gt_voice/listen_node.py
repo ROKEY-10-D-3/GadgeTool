@@ -24,7 +24,7 @@ from gt_voice import talk, tools
 from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import SIDES, SURE, SURE_WAIT, WAKE, Result, by_color, halts, halts_mixed, parse, stop_action
+from gt_voice.command import SIDES, SURE, SURE_WAIT, WAKE, Result, by_color, guide, halts, halts_mixed, parse, stop_action
 from gt_voice.command import answer as sure_answer
 from gt_voice.ruler_voice import ANSWER, EARS_ENV, chime, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
@@ -453,6 +453,8 @@ class ListenNode(Node):
     def decide(self, text, dialog, deadline):
         result, sure = parse(text, {}), time.monotonic() < getattr(self, '_enroll', 0.0) and sure_answer(text)
         self._enroll = 0.0
+        if way := guide(text):                                 # DB가 꺼져 있어도 답한다
+            return Result(ask=way), None
         if sure:
             return Result(*sure), None
         if result.action:

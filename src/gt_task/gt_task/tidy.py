@@ -20,7 +20,7 @@ from gt_control.common.photo_eyes import NoEyes, ToolEyes
 from gt_control.common.robot import Stop
 from gt_control.common.space import between
 from gt_control.pick.tool_pick import Blocked, look_pose, to_plane
-from gt_control.common.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
+from gt_control.common.tool_shoot import HOME, HOME_WRIST, TCP_LENGTH, Web, tilt_deg
 from gt_task import stand
 from gt_task.board_cycle import Board, detect
 from gt_task import rack_words, stores
@@ -41,6 +41,8 @@ WHITE = (80, -340), (780, 320)      # 흰 판이 놓인 자리(mm, 로봇 좌표
 # 책상을 곧게 내려다보는 두 자리. 한 장에 다 담을 높이에는 팔이 닿지 않는다. 계산으로 골랐다(12-31, 실기 아직):
 # 카메라 높이 59, 60cm. 둘을 합치면 흰 판이 다 보이고 가운데 22cm가 겹친다. 걸이판 쪽을 먼저 찍는다
 DESK = np.array([[-25.66, 26.06, 24.51, -0.92, 128.83, -26.24], [-0.25, 18.23, 34.55, -1.13, 126.98, -0.94]])
+if HOME_WRIST < 0:            # 새 홈: 사진이 반 바퀴 돌아 있다. 꽂이가 지금 홈만큼 보이게 첫 자리를 꽂이 쪽으로 옮겼다. 가운데는 20cm 겹친다
+    DESK = np.array([[-12.84, 5.38, 52.85, 180.98, -122.18, -12.31], [26.49, 12.02, 42.99, 181.11, -124.76, 27.11]])
 TRIES = 4                     # 공구 하나에 써 볼 자리 수. 길 계산이 오래 걸린다
 
 

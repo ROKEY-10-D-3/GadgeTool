@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from gt_voice import talk
-from gt_voice.command import halts, parse, stop_action
+from gt_voice.command import guide, halts, parse, side_job, stop_action
 from gt_voice.listen_node import ListenNode
 from gt_voice.utterance import FRAME, StopEar
 from std_msgs.msg import String
@@ -42,6 +42,24 @@ def test_색을_붙인_몽키스패너는_한_공구():
 def test_짐작한_것은_묻기만_함(text, action, tool):
     said = talk.hear(text, ALIASES, 'hammer')
     assert (said.action, said.tool) == (action, tool) and said.ask.endswith('까요?')
+
+
+@pytest.mark.parametrize('text, part', [
+    ('자 어떻게 잡아달라고 해?', '눌러서 고정'), ('자 고정하는 법 알려줘', '눌러서 고정'), ('쇠자는 어떻게 고정해 달라고 해', '눌러서 고정'), ('몇 번에 걸라고 어떻게 말해?', '그 후크'), ('들고 있는 자는 어떻게 잡아달라고 해', '들고 있는 자 잡아'),
+    ('공구 어떻게 받아?', '당기세요'), ('망치 어떻게 달라고 해?', '당기세요'), ('새 공구 등록하는 방법 알려줘', '저장해요'), ('새 공구 어떻게 등록해', '저장해요'), ('몽키 어떻게 받아?', '당기세요'), ('정리는 어떻게 시켜?', '하나씩'),
+    ('너트 맞추는 거 어떻게 해?', '너트 구멍'), ('멈추려면 어떻게 해?', '멈춰'), ('후크 옮기면 어떻게 해야 돼?', '이대로 저장해'),
+    ('드라이버는 어떻게 꽂아 달라고 해', '드라이버 꽂아'), ('무슨 기능 있어?', '새 공구를 등록'), ('명령어 알려줘', '책상 정리해')])
+def test_쓰는_법을_물으면_움직이지_않고_알려_줌(text, part):
+    for said in (text, text.rstrip('?'), '가제툴, ' + text):               # 음성 인식은 물음표를 자주 빠뜨린다
+        assert part in parse(said, ALIASES).ask and not parse(said, {}).action and side_job(said) is None
+    reply = talk.hear(text, ALIASES)
+    assert part in reply.ask and not reply.action
+
+
+@pytest.mark.parametrize('text', ['나사 어떻게 풀어?', '망치 어떻게 생겼어?', '이거 어떻게 해?', '자 잡아줘', '망치 줘', '종이를 자르려면 어떻게 해?', '못을 어떻게 박아?',
+                                  '액자를 걸려면 어떻게 해?', '전선을 꽂으려면 어떻게 해?', '의자를 고정하려면 어떻게 해?', '액자를 잡으려면 어떻게 해?'])
+def test_쓰는_법이_아닌_말은_넘김(text):
+    assert not guide(text)
 
 
 @pytest.mark.parametrize('text', ['망치 주지 마', '망치 아직 치우지 마', '계속해', '천천히 해', '이거 들고 있어', '불 좀 비춰 줘', '너 뭐 할 수 있어?', '고마워', '그거 말고', '더 작은 거 없어?'])

@@ -573,7 +573,7 @@ def test_흰_판_어디에_있어도_위에서_다_보임(x):
 def test_건_뒤에는_손목이_덜_도는_화면_방향으로_감():
     a = arm([[2, 3]])
     a.rests = [*a.overs(a.spot), tidy.HOME]
-    q = np.array(a.rests[0]) + [0, 0, 0, 0, 0, -170.0]
+    q = np.array(a.rests[0]) + [0, 0, 0, 0, 0, -170.0 if a.rests[0][5] > -45 else 170.0]      # J6이 범위 안에 남는 쪽
     way = tidy.Tidy.way_back(a, q, 30.0, [])
     turns = [np.abs(p - q).max() for p in a.rests[:-1]]
     assert len(turns) >= 3 and np.isclose(np.abs(way[-1] - q).max(), min(turns)) and min(turns) < 100

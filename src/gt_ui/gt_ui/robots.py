@@ -7,6 +7,7 @@ from gt_control.common.auto_calib import forward
 from gt_control.common import grip
 from gt_control.common.posture import follow
 from gt_control.common.robot import PREFIX, Robot, Stop, pose_to_mat
+from gt_control.common.tool_shoot import HOME
 from scipy.spatial.transform import Rotation, Slerp
 
 from gt_ui.moves import Refused, mat_to_pose
@@ -61,7 +62,7 @@ class FakeRobot:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.path, self.begin, self.end = np.array([[0, 0, 90, 0, 90, 0.0]]), 0.0, 0.0
+        self.path, self.begin, self.end = np.array([HOME], float), 0.0, 0.0
         self.code, self.gripper = 1, FakeGripper()
 
     def posj(self):
