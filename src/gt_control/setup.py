@@ -9,7 +9,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        ('share/' + package_name + '/scene', ['../../docs/scene/scene.json', '../../docs/scene/hooks.json', '../../docs/scene/tools.json']),
+        ('share/' + package_name + '/scene', ['../../docs/scene/scene.json', '../../docs/scene/hooks.json', '../../docs/scene/tools.json', '../../docs/scene/stores.json']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

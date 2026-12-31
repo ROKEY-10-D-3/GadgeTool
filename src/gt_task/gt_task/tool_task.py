@@ -45,12 +45,12 @@ def around(state, tool):
     return list(hung.items()), unsure
 
 
-def hooks(places, tool, state=None):
+def hooks(places, tool, state=None, at=()):
     """걸 때: (목적지, 이미 걸린 공구들, 확인할 것들). 번호는 바뀔 수 있어 후크는 id로 넘긴다."""
-    numbers = places.ready(tool)
+    numbers = places.ready(tool, at) if at else places.ready(tool)
     if state is None:
         state = places.state()
-    ids = state["homes"].get(tool, [])
+    ids = list(at) or state["homes"].get(tool, [])
     by = {h["id"]: h for h in state["hooks"]}
     if not ids or set(numbers) != {by[i]["no"] for i in ids}:
         raise PlaceError("공구 자리나 후크 번호가 바뀌었습니다. 다시 확인해 주세요.")
@@ -369,7 +369,7 @@ class ToolTask:
             self.cancel.clear()
             self.halter = None
             self.state.tell("확인 중", f"{named(msg.tool or '공구', '을를')} 옮길 자리와 길을 확인하고 있어요.")
-            self.job = self.pool.submit(self.work, action, msg.tool)
+            self.job = self.pool.submit(self.work, action, msg.tool, list(getattr(msg, "hooks", ())))
 
     def halt(self):
         self.cancel.set()
@@ -471,7 +471,7 @@ class ToolTask:
         if self.cancel.is_set():
             raise Stop("시작 전에 취소했습니다.")
 
-    def work(self, action, tool):
+    def work(self, action, tool, at=()):
         spot = SPOTS.get(action)
         self.started = self.quit_early = False
         self.prefix = ""
@@ -487,7 +487,7 @@ class ToolTask:
                     if loose:                    # 사람이 놓았거나 노드를 다시 켜서 어디 있는지 모른다
                         target[2].append(f"책상의 {', '.join(NAMES.get(t, t) for t in loose)}: 놓을 자리에 없음")
                 else:
-                    target, first = hooks(places, tool, state), None
+                    target, first = hooks(places, tool, state, at), None
                 if places.state() != state:
                     raise PlaceError(CHANGED)
                 self.plan = plan_text(state, tool, target, spot, first) + ". 팔 둘레와 놓을 자리를 비워 주세요."

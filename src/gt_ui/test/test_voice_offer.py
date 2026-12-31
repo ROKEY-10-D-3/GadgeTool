@@ -287,6 +287,8 @@ def test_걸기_발행_직전_멈춤(screen):
     shelf = screen.shelf
     screen.mode = "real"
     shelf.places.ready.return_value = [4]
+    shelf.places.board.sizes = {"wrench": {"way": "hole"}}
+    shelf.places.state.return_value = {"hooks": [], "homes": {"wrench": ["r2c10-11"]}}
     stopped = shelf.stopped
 
     def pause(*args):

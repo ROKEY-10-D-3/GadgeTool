@@ -110,11 +110,38 @@ def test_DB에_별명이_없으면_기본_이름을_씀(desk, monkeypatch):
 
 
 def test_자리를_정한_뒤에_걸어_달라고_함(desk):
-    assert hear(desk, "망치 걸어놔")[1][0] == "error" and desk.sent == []
-    assert hear(desk, "망치는 23번 사이에 걸어놔")[1] == ("command", "2, 3번을 자리로 정했어요.")
+    assert hear(desk, "앞으로 망치는 3번에 걸어놔")[1] == ("command", "앞으로 망치는 2, 3번에 걸게요.")      # 걸칠 옆 후크는 스스로 찾는다
     assert desk.sent == [] and desk.shelf.now["homes"]["hammer"] == [B, C]           # 정할 때는 명령을 보내지 않는다
-    assert hear(desk, "망치 보관해")[1][1].startswith("2, 3번에 걸어 달라는")
+    assert hear(desk, "망치 보관해")[1][1].startswith("망치는 2, 3번에 걸칠게요.")
     assert desk.sent == [("return", "hammer")]
+
+
+def test_말한_번호에는_이번에만_걺(desk):
+    assert hear(desk, "망치 3번에 걸어줘")[1][1].startswith("망치는 2, 3번에 걸칠게요.")
+    assert desk.sent == [("return", "hammer", [B, C])] and "hammer" not in desk.shelf.now["homes"]
+    kind, why = hear(desk, "망치 1번에 걸어줘")[1]
+    assert kind == "error" and why == "1번은 옆에 망치를 걸칠 후크가 없어요. 2, 3번은 비어 있어요." and len(desk.sent) == 1
+
+
+def test_말한_방식이_달라도_묻지_않고_정한_방식으로_함(desk):
+    desk.shelf.home("hammer", [B, C])
+    assert hear(desk, "망치 꽂아줘")[1][1].startswith("망치는 거는 공구라 2, 3번에 걸칠게요.") and desk.sent == [("return", "hammer")]
+    kind, why = hear(desk, "드라이버 꽂아줘")[1]
+    assert kind == "error" and why == "드라이버는 꽂이에 꽂아 두는 공구인데 제가 아직 못 해요. 직접 꽂아 주세요." and len(desk.sent) == 1
+
+
+def test_자리가_없으면_빈_후크를_알리고_이번에만_걺(desk):
+    kind, said = hear(desk, "렌치 걸어줘")[1]
+    assert kind == "command" and said.startswith("렌치는 정한 자리가 없어서 비어 있는 ")
+    assert len(desk.sent[0][2]) == 1 and not desk.shelf.now["homes"]
+
+
+def test_아니라고_하면_멈추거나_자리를_바꿈(desk):
+    hear(desk, "렌치 1번에 걸어줘")
+    assert hear(desk, "아니, 2번에 걸어")[1][1].startswith("렌치는 2번에 걸어둘게요.") and desk.sent[-1] == ("return", "wrench", [B])
+    hear(desk, "아니")
+    assert desk.sent[-1] == ("cancel", "")
+    assert hear(desk, "아니") == (False, None)                    # 한 번만 멈춘다
 
 
 def test_이미_다른_공구가_있으면_보내지_않음(desk):
@@ -223,6 +250,7 @@ def test_취소한_뒤의_응은_무시함(desk):
 
 @pytest.mark.parametrize("text", ["망치 걸어 놔", "망치 줘"])
 def test_DB를_확인하는_사이에_멈추면_보내지_않음(desk, text):
+    desk.shelf.places.homes["hammer"] = [B, C]
     desk.shelf.look()
     desk.shelf.places.ready = lambda tool: desk.shelf.forget() or [2, 3]
     desk.shelf.places.take_plan = lambda tool: desk.shelf.forget() or [{"tool": tool, "from": [A]}]
@@ -557,3 +585,16 @@ def test_그사이_기록이_바뀌었으면_고치지_않음(desk):
     assert desk.shelf.now["mark"] != seen                # 바로 새 기록을 보인다
     edit(desk.shelf, {"type": "home", "tool": "wrench", "hooks": [B], "mark": desk.shelf.now["mark"]})
     assert desk.shelf.places.homes["wrench"] == [B]
+
+
+def test_되묻는_말은_대답이_아님(monkeypatch):
+    """"걸어줘?"를 "응"으로 들으면 자리를 저장하고 로봇이 움직인다."""
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from gt_ui import shelf as s
+    for text, hung in (("걸어줘?", 0), ("그래?", 0), ("걸어줘", 1)):
+        desk = SimpleNamespace(places=Mock(), now={"ok": True, "hooks": []}, last=(0.0, ""), hang=Mock(), desk=Mock(),
+                               next_turn=lambda: ((time.monotonic() + 9, "return", "hammer"), 0))
+        s.Shelf.hear(desk, "글", text, lambda: {"망치": {"hammer"}})
+        assert desk.hang.call_count == hung

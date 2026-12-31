@@ -21,6 +21,7 @@ from gt_control.space import between
 from gt_control.tool_pick import Blocked, look_pose, to_plane
 from gt_control.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
 from gt_task.board_cycle import Board, detect
+from gt_task import rack_words, stores
 from gt_task.laps import Laps, Timed
 from gt_task.places import NAMES, named
 from gt_task.no_enter import NoEnter
@@ -41,9 +42,6 @@ DESK = np.array([[-25.66, 26.06, 24.51, -0.92, 128.83, -26.24], [-0.25, 18.23, 3
 TRIES = 4                     # 공구 하나에 써 볼 자리 수. 길 계산이 오래 걸린다
 
 
-# 먼저 걸어 볼 자리. DB의 정한 자리보다 앞선다. 검은 몽키는 사람이 맞춰 둔 후크(8번)에 건다.
-# 파란 몽키는 5, 6, 8번에만 팔이 닿고 5, 6번은 서로 붙어 있어 한 곳만 쓴다. 7번에 닿는 것은 렌치뿐이다(계산)
-FIRST = {"hammer": [[3, 4]], "wrench": [[7], [8], [5], [6]], "monkey_wrench": [[8], [6]], "monkey_wrench_blue": [[6], [8]]}
 SEAT = 8.0                    # 망치는 목이 두 후크의 가운데에서 집게발 쪽으로 이만큼(mm) 가게 건다. 가운데면 머리의 홈이 후크로 미끄러진다(12-30 실기)
 CLAW = 6.0                    # 때리는 쪽과 집게발의 굵기 변화가 이만큼(mm)은 달라야 방향을 믿는다
 PRESS, EASE, DEEPER = 4.0, 6.0, 20.0    # 후크에 닿은 것으로 보는 힘(N), 내리는 속도(mm/초), 계산한 자리보다 더 내려가 볼 거리(mm). 실기에서 계산보다 6~8mm 넘게 아래에서 닿았다
@@ -404,11 +402,12 @@ def no_room(board, tool, quiet):
 
 
 def options(tool, board, scene, free, homes, quiet=False):
-    """이 공구를 걸어 볼 빈 자리들. 정한 자리, 전에 사람이 맞춰 둔 후크, 나머지 순서"""
+    """이 공구를 걸어 볼 빈 자리들. 정한 자리, 전에 사람이 맞춰 둔 후크, 나머지 순서.
+    정한 자리는 DB의 HOME이 먼저고 그다음이 stores.json의 자리다."""
     size, n = board.sizes[tool], len(board.order)
     every = [[i, i + 1] for i in range(1, n)] if size["way"] == "head" else [[i] for i in range(1, n + 1)]
     number = {i: k for k, i in enumerate(board.order, 1)}
-    home = FIRST.get(tool) or [sorted(number[i] for i in homes.get(tool, ()) if i in number)]
+    home = [sorted(number[i] for i in ids if i in number) for ids in (homes.get(tool, ()), *stores.spots(board, tool))]
     tuned = [tuned_hook(board, tool)] if tuned_hook(board, tool) else []
     if quiet and size.get("shape") in TIGHT:                    # 다른 후크에서는 사람이 1mm씩 맞춰 줘야 한다
         home, every = [], []
@@ -527,20 +526,32 @@ class Tidying:
                     self.task.note(lambda: self.places.lost(name, []), "옮기다 멈춘 것")
             return move.numbers
 
-    def run(self, only=""):
+    def run(self, only="", at=()):
         """(건 공구들, 못 건 공구 {이름: 까닭}, 걸렸는지 못 본 공구들). 끝나면 어디에 몇 초 걸렸는지 남긴다."""
         self.folder = None
         try:
             with self.laps.of("준비"):
-                return self.tidy(only)
+                return self.tidy(only, at)
         finally:
             self.close_eyes()
             log.info(self.laps.text())
             if self.folder:
                 self.laps.save(self.folder)
 
-    def tidy(self, only):
+    def asked(self, board, only, at):
+        """말로 정해 준 후크들의 번호. 걸 수 없으면 움직이기 전에 멈춘다."""
+        if not set(at) <= set(board.hooks):
+            raise Stop("말한 후크가 로봇 PC의 후크 파일에 없어요.")
+        numbers = sorted(board.order.index(i) + 1 for i in at)
+        hang_run.choose(only, numbers, self.scene)
+        if self.task.quiet and board.sizes[only].get("shape") in TIGHT and numbers != [tuned_hook(board, only)]:
+            n = tuned_hook(board, only)
+            raise Stop(f"{named(only, '은는')} " + (f"아직 {n}번에만 걸 수 있어요." if n else "걸 자리를 아직 한 번도 맞추지 않았어요."))
+        return numbers
+
+    def tidy(self, only, at=()):
         task, board = self.task, Board(self.scene)
+        asked = self.asked(board, only, at) if at else []
         homes = self.places.state()["homes"]
         folder, hung, things, unsure = self.photo("all", board)
         self.folder = folder
@@ -558,10 +569,16 @@ class Tidying:
             many = []
         failed = {n: "두 개 이상 보여요" for n in many}
         ready = [n for n in desk if board.sizes.get(n, {"way": "fork"})["way"] != "fork"]
-        failed.update({n: "아직 걸지 못하는 공구예요" for n in desk if n not in ready})
+        failed.update({n: "아직 걸지 못하는 공구예요" if stores.how(board, n) == "hook" else f"{stores.HOW[stores.how(board, n)][1]} 공구라 직접 해 주세요" for n in desk if n not in ready})
         used = {k for ks in hung.values() for k in ks} | {k for _, ks, _ in things for k in ks} | set(unsure)
         ways, full = assign(ready, board, self.scene, set(range(1, len(board.order) + 1)) - used, homes, task.quiet)
         failed.update({n: no_room(board, n, task.quiet) for n in full})
+        if asked:
+            if set(asked) & used:
+                there = next((n for n, ks in hung.items() if set(ks) & set(asked)), "")
+                self.go_home()
+                raise Stop(f"{rack_words.told(asked)}에 {named(there, '이가') if there else '다른 물건이'} 있어서 못 걸어요.")
+            ways, failed = {only: [asked]}, {}
         shapes, done = [g for *_, g in things], {}
         order, again = list(ways), set()
         for turn, name in enumerate(order, 1):                      # 옆 공구에 막힌 것은 뒤에 한 번 더 붙는다
@@ -574,7 +591,7 @@ class Tidying:
             if not places:
                 failed[name] = "걸 빈 후크가 없어요"
                 continue
-            task.state.tell("확인 중", f"{named(name, '을를')} 걸 준비를 하고 있어요.")
+            task.state.tell("확인 중", stores.words(name, places[0]))
             try:
                 coming = next(((n, desk[n]) for n in order[turn:] if n not in failed), None)
                 with self.laps.of(NAMES.get(name, name)):

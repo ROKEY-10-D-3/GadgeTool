@@ -62,8 +62,8 @@ class ShelfDesk:
     def __getattr__(self, name):
         return getattr(self.desk, name)
 
-    def send(self, action, tool):
-        if self.desk.voice.request.get(None) is None or self.desk.send(action, tool) is None:
+    def send(self, action, tool, *hooks):
+        if self.desk.voice.request.get(None) is None or self.desk.send(action, tool, *hooks) is None:
             raise PlaceError("취소해서 보내지 않았어요.")
 
 
@@ -152,13 +152,13 @@ class Desk:
             if count is not None:
                 self.answer(how, heard, action, tool, count)
 
-    def send(self, action, tool):
+    def send(self, action, tool, *hooks):
         # DB 조회는 밖에서 한다. 마지막 확인과 발행 사이에는 stop이 나갈 수 없다.
         with self.voice.keys.publishing:
             current = self.voice.keys.generation
             if action != "cancel" and self.voice.request.get(current) is not current:
                 return None
-            return self.link.send(action, tool)
+            return self.link.send(action, tool, *hooks)
 
     def check_reply(self):
         pending = self.link.pending

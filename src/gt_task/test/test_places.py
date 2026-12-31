@@ -15,10 +15,13 @@ STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 @pytest.mark.parametrize("text, want", [
-    ("망치는 23번 사이에 걸어놔", ("home", "hammer", [2, 3])), ("망치는 2, 3번 사이에 걸어 놔", ("home", "hammer", [2, 3])),
-    ("망치 2번하고 3번에 걸어줘", ("home", "hammer", [2, 3])), ("망치는 이삼번 사이에 둬", ("home", "hammer", [2, 3])),
-    ("렌치 자리는 1번이야", ("home", "wrench", [1])), ("렌치는 일번 후크에 걸어둬", ("home", "wrench", [1])),
-    ("렌치는 1번 후크", ("home", "wrench", [1])), ("몽키렌치 2번에 둬", ("home", "monkey_wrench", [2])),
+    ("망치는 23번 사이에 걸어놔", ("return", "hammer", [2, 3])), ("망치는 2, 3번 사이에 걸어 놔", ("return", "hammer", [2, 3])),
+    ("망치 2번하고 3번에 걸어줘", ("return", "hammer", [2, 3])), ("망치는 이삼번 사이에 둬", ("return", "hammer", [2, 3])),
+    ("렌치 자리는 1번이야", ("home", "wrench", [1])), ("렌치는 일번 후크에 걸어둬", ("return", "wrench", [1])),
+    ("렌치는 1번 후크", ("home", "wrench", [1])), ("몽키렌치 2번에 둬", ("return", "monkey_wrench", [2])),
+    ("망치 3번 자리에 걸어줘", ("return", "hammer", [3])), ("아니, 망치 2번에 걸어", ("return", "hammer", [2])), ("망치 3번에 꽂아줘", ("return", "hammer", [3])),
+    ("앞으로 망치는 3번에 걸어", ("home", "hammer", [3])), ("망치 자리는 3번에 걸어줘", ("home", "hammer", [3])), ("망치 자리 2번으로 정해줘", ("home", "hammer", [2])),
+    ("망치 꽂아줘", ("return", "hammer", [])), ("드라이버 끼워줘", None),
     ("망치 걸어놔", ("return", "hammer", [])), ("망치 보관해", ("return", "hammer", [])), ("망치 보관해줘", ("return", "hammer", [])),
     ("망치 좀 걸어 줘.", ("return", "hammer", [])), ("커터칼 정리해줘", ("return", "cutter", [])), ("망치 갖다 놔", ("return", "hammer", [])),
     ("망치 원래 자리에 걸어놔", ("return", "hammer", [])), ("망치를 제자리에 걸쳐둬", ("return", "hammer", []))])
@@ -27,7 +30,7 @@ def test_걸이에_관한_말(text, want):
 
 
 @pytest.mark.parametrize("text", ["망치 줘", "망치 갖다줘", "망치 가져다줘", "망치 가져다주세요", "망치 걸지 마", "망치 걸어놓지 마", "망치는 2번에 걸지 마", "멈춰", "이거 고정해줘", "",
-                                  "망치", "오늘 회의 정리해줘", "망치 2번 줘", "2번에 걸어놔"])
+                                  "망치 3번에 걸어?", "앞으로 망치는 3번에 걸어?", "망치 자리는 3번이야?", "아니, 정리해", "망치", "오늘 회의 정리해줘", "망치 2번 줘", "2번에 걸어놔"])
 def test_다른_말은_건드리지_않음(text):
     assert p.understand(text, ALIASES, {1, 2, 3}) is None
 
@@ -45,11 +48,16 @@ def test_몽키_걸기():
         kind, ask, nos = p.understand(text, aliases, {2})
         assert kind == "ask" and not nos and "검은 몽키" in ask and "파란 몽키" in ask
     assert p.understand("파란 몽키 걸어줘", aliases, {2}) == ("return", blue, [])
-    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("home", black, [2])
+    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("return", black, [2])
 
 
 def test_23번이_진짜_있으면_23번이다():
-    assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("home", "hammer", [23])
+    assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("return", "hammer", [23])
+
+
+def test_이름_없이_자리만_고쳐_말함():
+    for text in ("아니, 2번에 걸어", "2번에 걸어줘"):
+        assert p.understand(text, ALIASES, {1, 2, 3}, "hammer") == ("return", "hammer", [2])
 
 
 def test_번호는_마주_봤을_때_왼쪽부터():

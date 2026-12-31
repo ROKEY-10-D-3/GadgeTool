@@ -16,7 +16,7 @@ _SAVED = "저장(?:한|해둔|해놓은|된)?(?:거|것|상태|때)?|아까|그�
 _DIFF = re.compile(f"(?:{_SMALL}|{_SAVED}|하고|이랑|랑|과|와|상태|뭐)*(?:비교{_PLEASE}|(?:달라진|바뀐|다른)(?:거|것|데|점)(?:이|가)?(?:있어요?|뭐야|{_SEE})?"
                    f"|(?:달라졌|바뀌었|바꼈)(?:어요?|나요?|는지{_SEE}))")
 _DONE = "(?:(?:작업|일)[이은]?다?)?끝났(?:어요?|으니까?)"
-_TIDY = re.compile(f"(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
+_TIDY = re.compile(f"(?!.*가위)(?:{_SMALL}|{_SAVED}|{_DONE}|기준|배치|상태|대로|공구|전부|모두|다|싹|책상|위|제자리|원래|자리|로)*(?:정리정돈|정리){_PLEASE}")
 _WHERE = re.compile("(?:은|는|이|가|지금|좀)*(?:어딨(?:어|지|니|나|냐|노)요?|어디(?:로)?(?:갔어|갔지|갔나|뒀지)요?|(?:지금)?있(?:어요?|나요?|니)$)|(?:은|는|이|가|지금|좀)*어디(?:에|다|에다)?(?:있어|있지|있나|있니|걸려있어|걸었어|뒀어|야|있는지" + _SEE + ")요?")
 
 
@@ -330,7 +330,7 @@ def tidy_words(state, steps):
     if not steps and strange(state):
         return f"{told(strange(state))}에 모르는 물건이 있어요. 직접 확인해 주세요.", ""
     if not steps:
-        return ("모두 제자리에 있어요." if state["homes"] else "정해 둔 자리가 아직 없어요. \"망치는 2, 3번에 걸어 놔\"처럼 먼저 정해 주세요."), ""
+        return ("모두 제자리에 있어요." if state["homes"] else "정해 둔 자리가 아직 없어요. \"앞으로 망치는 3번에 걸어 놔\"처럼 먼저 정해 주세요."), ""
     no = {h["id"]: h["no"] for h in state["hooks"]}
     hard = " ".join(f"{named(s['tool'], '은는')} 직접 정리해 주세요. {s['why']}." for s in steps if s["why"])
     easy = [s for s in steps if not s["why"]]
