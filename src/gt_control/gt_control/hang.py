@@ -23,6 +23,7 @@ from gt_control.grasp import RUBBER, tip_length
 from gt_control.posture import FLOOR, LIMIT, SELF, floor_gap, follow, problem, solutions, turn
 from gt_control.space import ARM, balls, between, body, own_gap
 from gt_control.tool_shoot import HOME, TCP_LENGTH
+from gt_voice.tools import registered, removed
 
 log = get_logger("hang")
 
@@ -100,6 +101,8 @@ def load(folder):
     tools, path = sizes(folder)
     if path is None:
         raise FileNotFoundError(f"공구 치수 파일 tools.json이 없습니다: {folder}")
+    gone, new = removed(), registered()                     # 지우거나 새로 등록한 공구(gt_task.tool_store)
+    tools = {name: v for name, v in tools.items() if name not in gone} | {name: item["hang"] for name, item in new.items()}
     hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
     n = np.array(scene["rack"]["normal"], float)
     n /= np.linalg.norm(n)
