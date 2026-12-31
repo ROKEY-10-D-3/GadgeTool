@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rclpy.logging import get_logger
 
-from gt_control import settings
+from gt_control.common import settings
 from gt_task.places import NAMES, Graph, PlaceError
 from gt_voice.command import ENDS
 

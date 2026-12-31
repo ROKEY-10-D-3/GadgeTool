@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from gt_vision.coordinate_transform import Webcam, plane
-from gt_vision.webcam_tool import lying, tilt, turn_to_side
+from gt_vision.tool_outline import lying, tilt, turn_to_side
 
 EYE, K = np.array([1434.0, -10, 485]), np.array([[1450.0, 0, 642], [0, 1446, 352], [0, 0, 1]])
 

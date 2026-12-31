@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from gt_task.tool_store import BUSY, NewTool, StoreError, ToolStore, check, fill
+from gt_task.tools.tool_store import BUSY, NewTool, StoreError, ToolStore, check, fill
 from gt_voice.tool_repo import CHANGES, DB, TOOLS, RepoError, ToolRepo, set_hang
 
 BLUE = "monkey_wrench_blue"

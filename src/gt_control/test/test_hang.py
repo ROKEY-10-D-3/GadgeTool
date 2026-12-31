@@ -3,8 +3,8 @@ import os
 import numpy as np
 import pytest
 
-from gt_control import hang as h
-from gt_control.auto_calib import forward
+from gt_control.rack import hang as h
+from gt_control.common.auto_calib import forward
 
 RACK, TOOLS = h.load(os.path.join(os.path.dirname(__file__), "scene"))
 BENT = [k for k in RACK.hooks if k[2] == "bent"]

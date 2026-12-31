@@ -6,12 +6,13 @@ import numpy as np
 import pytest
 from test_board_look import CFG, SCENE, Camera, bl, result
 
-from gt_control import board_give as bg
-from gt_control import grip, hang, overview, scene_scan
-from gt_control import tool_give as tg
-from gt_control.auto_calib import mat_to_pose
-from gt_control.robot import Stop, pose_to_mat
-from gt_control.tool_shoot import HOME, TIP
+from gt_control.rack import board_give as bg
+from gt_control.common import grip, scene_scan
+from gt_control.rack import hang, overview
+from gt_control.pick import tool_give as tg
+from gt_control.common.auto_calib import mat_to_pose
+from gt_control.common.robot import Stop, pose_to_mat
+from gt_control.common.tool_shoot import HOME, TIP
 
 
 class Fake(Camera, bg.Give):
@@ -65,7 +66,7 @@ def robot(monkeypatch, tmp_path):
     p.leaned = []
     monkeypatch.setattr(bl.settings, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(scene_scan, "wait_depth", lambda rig, clock: clock())
-    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=p.measure))
+    monkeypatch.setitem(sys.modules, "gt_control.rack.hung_look", SimpleNamespace(measure=p.measure))
     return p
 
 
@@ -472,7 +473,7 @@ def test_건넨_뒤_비켰다고_해야_손목을_되돌림(answer):
 
 def test_손목을_뒤집은_홈에서는_힘이_치우쳐_있어도_기준을_잡음():
     """12-30 실기: 손을 대지 않아도 옆으로 4.3N이라 기준을 못 잡고 끝없이 기다렸다."""
-    from gt_control.pull_release import RELEASE, WAIT, Pull
+    from gt_control.pick.tool_give import RELEASE, WAIT, Pull
     rest = np.array([-1.3, -4.1, -0.2])
     for calm, ready in (({}, False), (bg.Give.calm, True)):
         pull, said = Pull(0.0, **calm), []

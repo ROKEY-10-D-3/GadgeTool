@@ -1,8 +1,10 @@
 """가상 작업장에서 꽂이를 여러 방향으로 찍어 본다."""
 import numpy as np
 
-from gt_control import hang, holder_look as hl, scene_scan as ss, space as sp
-from gt_control.hang_run import scene_dir
+from gt_control.common import scene_scan as ss, space as sp
+from gt_control.holder import holder_look as hl
+from gt_control.rack import hang
+from gt_control.rack.hang_run import scene_dir
 from test_holder_find import RACK, holder
 from test_scene_scan import BENCH, Fake, box
 

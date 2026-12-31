@@ -1,6 +1,6 @@
 """3D 화면에 그릴 로봇의 실제 겉모양. 이 PC에 설치된 두산, OnRobot 패키지의 모델 파일을 읽는다.
 
-보기만 하는 것이다. 부딪힘 검사는 gt_control.space의 공으로 한다. 패키지가 없으면 화면은 공만 그린다."""
+보기만 하는 것이다. 부딪힘 검사는 gt_control.common.space의 공으로 한다. 패키지가 없으면 화면은 공만 그린다."""
 import re
 import xml.etree.ElementTree as ET
 from functools import lru_cache
@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from gt_control import settings
-from gt_control.auto_calib import TCP_LENGTH, forward
+from gt_control.common import settings
+from gt_control.common.auto_calib import TCP_LENGTH, forward
 
 CORNER = np.dtype([("p", "<f4", 3), ("c", "u1", 3), ("part", "u1"), ("n", "i1", 4)])     # 삼각형 꼭짓점 하나. 길이는 m, n은 면의 방향
 FINE = 0.001                    # 이보다 가까운 꼭짓점은 합쳐 가볍게 한다

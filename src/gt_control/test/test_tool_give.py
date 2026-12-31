@@ -6,11 +6,11 @@ import pytest
 from test_scene_scan import BENCH
 from test_tool_pick import Sim, Slips, hammer
 
-from gt_control import tool_give as tg
-from gt_control import tool_pick as tp
-from gt_control.auto_calib import pose_to_mat
-from gt_control.robot import Stop
-from gt_control.tool_shoot import TIP
+from gt_control.pick import tool_give as tg
+from gt_control.pick import tool_pick as tp
+from gt_control.common.auto_calib import pose_to_mat
+from gt_control.common.robot import Stop
+from gt_control.common.tool_shoot import TIP
 
 
 class GiveSim(tg.Give, Sim):

@@ -101,7 +101,7 @@ DB나 서버에서 읽지 못하면 마지막으로 읽은 내용을 흐리게 �
   - 후크는 `hooks.json`과 걸이판 DB에 있는 자리를 뺀다. 등록하지 않은 후크는 물건으로 보인다.
   - 쌓인 지도는 물건을 치워도 남는다. `cloud_share`를 다시 켜면 비워진다.
 
-**구분해서** 단추는 구분한 스캔이 있을 때만 나온다. 만들려면 UI를 실행하는 PC에서 `python3 -m gt_control.scene_parts ~/gadgetool_data/scene_날짜_시각`으로 구분한 뒤 3D를 다시 연다. 실제 스캔 폴더 이름을 넣는다. `GT_DATA_DIR` 아래(기본 `~/gadgetool_data`)의 `scene_*` 중 `parts.npz`를 마지막으로 수정한 폴더에서 `parts.json`도 함께 읽는다. 점은 최대 20만 개까지 보낸다. 화면에 적힌 스캔 시각과 지금 모습은 다를 수 있고, 사람이 찍혔을 수도 있으니 공유할 때 주의한다.
+**구분해서** 단추는 구분한 스캔이 있을 때만 나온다. 만들려면 UI를 실행하는 PC에서 `python3 -m gt_control.rack.scene_parts ~/gadgetool_data/scene_날짜_시각`으로 구분한 뒤 3D를 다시 연다. 실제 스캔 폴더 이름을 넣는다. `GT_DATA_DIR` 아래(기본 `~/gadgetool_data`)의 `scene_*` 중 `parts.npz`를 마지막으로 수정한 폴더에서 `parts.json`도 함께 읽는다. 점은 최대 20만 개까지 보낸다. 화면에 적힌 스캔 시각과 지금 모습은 다를 수 있고, 사람이 찍혔을 수도 있으니 공유할 때 주의한다.
 
 3D 화면을 볼 때 알아둘 점
 

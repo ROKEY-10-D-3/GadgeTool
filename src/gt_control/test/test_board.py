@@ -3,7 +3,7 @@ import os
 import numpy as np
 import pytest
 
-from gt_control import board as bd
+from gt_control.rack import board as bd
 
 CONFIG = os.path.join(os.path.dirname(__file__), "..", "..", "gt_bringup", "config", "board.yaml")
 

@@ -65,7 +65,7 @@ robot-run ros2 run gt_control board_return run monkey_wrench 8 --hung hammer 5 6
 - 기본은 처음 Enter 뒤 묻지 않고 끼우고 놓는다.
 - `--tune`은 후크 앞에서 두 번 멈춘다. **8번이 아닌 후크에 처음 걸 때 쓴다.** 8 위, 2 아래, 4 왼쪽, 6 오른쪽으로 1mm씩 맞추고, 그냥 Enter를 누르면 다음으로 간다. `--step`도 이렇게 맞춘다.
 - 처음 자리는 첫 실기(11:47)에서 사람이 맞춘 오른쪽 4mm, 아래 2mm다. 치수 파일의 `nudge`에 있다. 11:48~11:52에 그 값 그대로 다시 걸었다. **두 번뿐이라** 늘 맞는지, 다른 후크에서도 맞는지는 모른다.
-- 거는 점은 구멍 가운데가 아니라 둥근 끝에서 6mm 안쪽이다(`tool_drop.py`). 지름 12mm인 둥근 구멍과 여유가 같다.
+- 거는 점은 구멍 가운데가 아니라 둥근 끝에서 6mm 안쪽이다(`tool_hole.py`). 지름 12mm인 둥근 구멍과 여유가 같다.
 - 거는 점에서 76mm, 손잡이 끝에서 약 89mm를 잡는다. 면적 중심(손잡이 끝에서 96mm) 가까이다.
 
 팔이 닿는 후크는 5번, 6번(망치를 3+4번으로 옮겨야 빈다), 8번(렌치를 옮겨야 빈다)이다. 1~4번과 7번은 안 된다. 홈포즈에서 든 채 출발하는 것으로 계산했고, 1~3번은 거는 점에서 60mm를 잡는 것으로만 계산했다.
@@ -166,7 +166,7 @@ robot-run ros2 run gt_control board_return run long_nose 8    # 실제 로봇이
 
 잡을 곳은 거는 점과 따로 잰다. 기울어 걸리면 두 곳이 벗어난 거리가 다르기 때문이다. 손끝이 고르게 닿는 자리를 무게중심에 가까운 순서로 놓고, 손이 들어가는 첫 자리를 잡는다. 무게중심은 `tools.json`의 `balance`와 `top`으로 알고, 없으면 사진에서 보이는 면적의 중심으로 본다. 손을 넣는 깊이는 사진으로 잰 값을 쓴다. 치우치고 기운 공구를 잡는 것은 저장한 망치 사진, 길 계산, 단위 시험으로만 확인했다.
 
-렌치처럼 구멍으로 건 공구는 `hung_find`가 깊이로 자루를 찾고 컬러로 경계를 잰다. 색과 구멍 모양은 정해 두지 않는다. 구멍 윗면은 후크 막대에 닿아 있다고 보고, 아래와 옆에서 뚫려 보이는 곳만 잰다. 고리가 닫혀 있어야 한다. **렌치 재기는 아직 안 된다.** 실제 사진에서는 고리 안쪽이 그늘져 뚫린 곳과 공구를 밝기로 가르지 못한다. 34cm 앞에서 찍은 실제 사진으로 고쳐야 한다. `python3 -m gt_control.hung_find 사진폴더 후크번호`는 등록하지 않은 공구도 자리, 기울기, 폭을 보여 준다.
+렌치처럼 구멍으로 건 공구는 `hung_find`가 깊이로 자루를 찾고 컬러로 경계를 잰다. 색과 구멍 모양은 정해 두지 않는다. 구멍 윗면은 후크 막대에 닿아 있다고 보고, 아래와 옆에서 뚫려 보이는 곳만 잰다. 고리가 닫혀 있어야 한다. **렌치 재기는 아직 안 된다.** 실제 사진에서는 고리 안쪽이 그늘져 뚫린 곳과 공구를 밝기로 가르지 못한다. 34cm 앞에서 찍은 실제 사진으로 고쳐야 한다. `python3 -m gt_control.rack.hung_find 사진폴더 후크번호`는 등록하지 않은 공구도 자리, 기울기, 폭을 보여 준다.
 
 재지 않는 `board_take`와 `tool_task`는 등록한 `grip` 자리를 잡는다.
 
@@ -240,9 +240,9 @@ bin/talk-robot                    # 노트북에서. 로봇 PC의 lan_bridge와 
 
 ```python
 from contextlib import closing
-from gt_control import settings
-from gt_control.board_take import Take
-from gt_control.hang_run import scene_dir
+from gt_control.common import settings
+from gt_control.rack.board_take import Take
+from gt_control.rack.hang_run import scene_dir
 
 with closing(Take(settings.load())) as move:
     move.setup("hammer", ["r2c13-14", "r2c15-16"], scene_dir(),
@@ -258,7 +258,7 @@ with closing(Take(settings.load())) as move:
 
 ## 팔 자세 고르기
 
-손 위치가 같아도 팔 자세는 여러 가지다. `gt_control/posture.py`가 어깨 앞뒤, 팔꿈치 위아래, 손목 뒤집기, 그리퍼 반 바퀴의 16가지를 모두 계산한다. 그래도 안 닿으면 손을 10, 20, 30도 기울여 본다. 계산과 단위 시험으로만 확인했다.
+손 위치가 같아도 팔 자세는 여러 가지다. `gt_control/common/posture.py`가 어깨 앞뒤, 팔꿈치 위아래, 손목 뒤집기, 그리퍼 반 바퀴의 16가지를 모두 계산한다. 그래도 안 닿으면 손을 10, 20, 30도 기울여 본다. 계산과 단위 시험으로만 확인했다.
 
 공구 위 10cm에서 잡을 때까지 내려가는 길 전체에서 다음 자세는 쓰지 않는다.
 

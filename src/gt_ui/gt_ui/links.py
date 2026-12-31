@@ -361,7 +361,7 @@ class RosLink(Link):
         feed = self.webcam
         if not self.lan:
             if feed.viewers and self.webcam_open is None:
-                from gt_control.webcam_stream import WebcamStream
+                from gt_control.measure.webcam_stream import WebcamStream
                 self.webcam_open = WebcamStream(lambda: feed.viewers > 0, feed.take).start()
             feed.note = self.webcam_open.note if self.webcam_open else ""
         elif feed.viewers and self.webcam_sub is None:

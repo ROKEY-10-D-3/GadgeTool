@@ -56,7 +56,7 @@ def test_망치_전달(case, monkeypatch, tmp_path):
             db.state.return_value["hooks"][0]["state"] = tt.EMPTY
         return measured
 
-    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=measure))
+    monkeypatch.setitem(sys.modules, "gt_control.rack.hung_look", SimpleNamespace(measure=measure))
     try:
         cmd = parse("망치 줘", {"망치": {"hammer"}})
         task.put(tt.VoiceCommand(action=cmd.action, tool=cmd.tool))

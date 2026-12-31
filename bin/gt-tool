@@ -5,4 +5,4 @@ root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 source "$root/env.bash"
 if [ -r "$root/.env" ]; then set -a; source "$root/.env"; set +a; fi
 export PYTHONPATH="$root/src/gt_control:$root/src/gt_vision:$root/src/gt_task:$root/src/gt_voice${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m gt_task.tool_cli "$@"
+exec python3 -m gt_task.tools.tool_cli "$@"

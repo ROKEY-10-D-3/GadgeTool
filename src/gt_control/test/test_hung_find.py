@@ -5,8 +5,8 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import hang, hung_find
-from gt_control.hung_look import measure
+from gt_control.rack import hang, hung_find
+from gt_control.rack.hung_look import measure
 
 R = hang.Rack(np.array([0., 0, -1]), np.array([1., 0, 0]), np.array([0., -1, 0]), [("가", np.zeros(3), "bent")])
 WRENCH = dict(way="hole", hole=22.6, thick=7, width=13, grip=62, down=150)

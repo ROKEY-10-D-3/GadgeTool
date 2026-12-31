@@ -56,7 +56,7 @@ source lan.bash && rviz2 -d src/gt_bringup/config/scan.rviz           # 다른 �
 
 카메라 깊이에 그때의 관절 자세와 손-카메라 캘리브레이션을 곱한 로봇 좌표다. 지도는 로봇이 멈춰 있을 때만 쌓는다. 보는 용도이고, 부딪힘 검사는 `scene_scan`이 따로 한다.
 
-저장한 스캔은 `python3 -m gt_control.cloud_view 스캔폴더`로 `cloud.html`을 만들어 브라우저에서 돌려 본다.
+저장한 스캔은 `python3 -m gt_control.common.cloud_view 스캔폴더`로 `cloud.html`을 만들어 브라우저에서 돌려 본다.
 
 ## 부딪히지 않게 하는 방법
 
@@ -93,10 +93,10 @@ source lan.bash && rviz2 -d src/gt_bringup/config/scan.rviz           # 다른 �
 
 ```bash
 source env.bash
-python3 -m gt_control.scene_parts 스캔폴더 --scene docs/scene --out 새폴더
+python3 -m gt_control.rack.scene_parts 스캔폴더 --scene docs/scene --out 새폴더
 ```
 
-다른 코드에서는 `gt_control.scene_parts.make(folder, scene="docs/scene", out=None)`을 부르면 세 파일을 쓰고 `parts.json` 내용을 돌려준다. 걸이판 위치와 구멍은 `scene` 폴더의 `scene.json`을 쓴다. 판을 옮겼으면 찍을 때와 맞는 맵을 고른다.
+다른 코드에서는 `gt_control.rack.scene_parts.make(folder, scene="docs/scene", out=None)`을 부르면 세 파일을 쓰고 `parts.json` 내용을 돌려준다. 걸이판 위치와 구멍은 `scene` 폴더의 `scene.json`을 쓴다. 판을 옮겼으면 찍을 때와 맞는 맵을 고른다.
 
 | 파일 | 내용 |
 |---|---|
@@ -121,8 +121,8 @@ python3 -m gt_control.scene_parts 스캔폴더 --scene docs/scene --out 새폴�
 
 ```bash
 robot-run ros2 run gt_control scene_scan run --area rack                  # 로봇이 움직인다
-python3 -m gt_control.holder_find 스캔폴더                                # 후보와 holder.png. 로봇은 움직이지 않는다
-python3 -m gt_control.holder_find 스캔폴더 --pick 1 --inner 60 70 --depth 95 --save
+python3 -m gt_control.holder.holder_find 스캔폴더                                # 후보와 holder.png. 로봇은 움직이지 않는다
+python3 -m gt_control.holder.holder_find 스캔폴더 --pick 1 --inner 60 70 --depth 95 --save
 ```
 
 - 꽂이가 한쪽에만 있으면 그쪽이 보이는 자세만 `--only`로 찍어도 된다. 마주 봐서 오른쪽 아래(지금 자리)는 `--area rack` 대신 `--only 11,12,13,14,15,16`이다.
@@ -135,8 +135,8 @@ python3 -m gt_control.holder_find 스캔폴더 --pick 1 --inner 60 70 --depth 95
 `holders.json`에 어림한 자리가 있으면 `holder_look`이 입구에서 40cm 떨어져 7방향으로 찍는다. 이동과 감시는 `scene_scan`과 같고, 가는 길 내내 걸이판과 후크에서 60mm, 찍는 자리는 120mm 넘게 떨어지는 길만 고른다. 바로 위에서 보는 자세는 여유가 48mm뿐이라 뺐다.
 
 ```bash
-python3 -m gt_control.holder_look check               # 로봇은 움직이지 않는다
-robot-run python3 -m gt_control.holder_look run       # 로봇이 움직인다
+python3 -m gt_control.holder.holder_look check               # 로봇은 움직이지 않는다
+robot-run python3 -m gt_control.holder.holder_look run       # 로봇이 움직인다
 ```
 
 ### 드라이버와 쇠줄을 꽂이에 넣기 (`holder_put`)
@@ -192,7 +192,7 @@ robot-run ros2 run gt_control holder_take run file
 ## 정리한 맵과 걸이판 구멍
 
 ```bash
-python3 -m gt_control.clean_map 스캔폴더 새폴더
+python3 -m gt_control.common.clean_map 스캔폴더 새폴더
 ```
 
 빈 작업장 스캔에서 책상 면, 걸이판, 그 사이 나무턱만 남긴다. 걸이판을 정면으로 편 `rack.png`, 구멍 번호를 쓴 `rack_holes.png`, 구멍마다 로봇 좌표를 넣은 `scene.json`이 나온다. 마주 봤을 때 왼쪽 위가 0행 0열이다.

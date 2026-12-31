@@ -4,7 +4,7 @@ import sys
 import numpy as np
 import pytest
 
-from gt_control.photo_eyes import NoEyes, ToolEyes
+from gt_control.common.photo_eyes import NoEyes, ToolEyes
 
 ECHO = """
 import json, struct, sys

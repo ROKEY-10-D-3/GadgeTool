@@ -8,13 +8,13 @@ from test_board_return import SimReturn
 from test_pick_pliers import AT, Dark, longnose, outline, turn
 from test_scene_scan import BENCH, TABLE
 
-from gt_control import board_return as br
-from gt_control import hang
-from gt_control.auto_calib import forward
-from gt_control.hang_run import choose, scene_dir
-from gt_control.robot import Stop
-from gt_control.tool_pick import ABOVE
-from gt_control.tool_shoot import HOME
+from gt_control.rack import board_return as br
+from gt_control.rack import hang
+from gt_control.common.auto_calib import forward
+from gt_control.rack.hang_run import choose, scene_dir
+from gt_control.common.robot import Stop
+from gt_control.pick.tool_pick import ABOVE
+from gt_control.common.tool_shoot import HOME
 
 
 class SimPliers(Dark, SimReturn):
@@ -104,6 +104,6 @@ def test_깨진_글자가_섞인_q도_멈춤(monkeypatch):
 
 
 def test_빼는_길은_아직_없어_거절():
-    from gt_control.board_take import Take
+    from gt_control.rack.board_take import Take
     with pytest.raises(Stop, match="빼는 길"):
         Take({"table_z": TABLE + 31.0}).setup("long_nose", [8], scene_dir())

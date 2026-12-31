@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from gt_control import hang
-from gt_task import tool_seed
+from gt_control.rack import hang
+from gt_task.tools import tool_seed
 from gt_vision.grasp_view import HEADED, HEIGHTS, LENGTHS
 from gt_voice import tool_repo, tools
 from gt_voice.tool_repo import CHANGES, TOOLS, RepoError, ToolRepo

@@ -6,10 +6,10 @@ from test_scene_scan import TABLE
 from test_tool_pick import SPOT
 from test_tool_tilt import TiltSim, quick  # noqa: F401
 
-from gt_control import scene_scan
-from gt_control import tool_click as tc
-from gt_control import tool_pick as tp
-from gt_control import tool_tilt as tt
+from gt_control.common import scene_scan
+from gt_control.measure import tool_click as tc
+from gt_control.pick import tool_pick as tp
+from gt_control.measure import tool_tilt as tt
 
 
 class Presses(TiltSim):

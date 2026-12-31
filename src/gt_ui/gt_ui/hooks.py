@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from gt_control import hang
+from gt_control.rack import hang
 from gt_ui.voice import TOOLS
 
 FOLDER = Path(__file__).resolve().parents[3] / "docs/scene"

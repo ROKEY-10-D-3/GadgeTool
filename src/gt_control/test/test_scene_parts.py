@@ -3,7 +3,8 @@ import json
 
 import numpy as np
 
-from gt_control import cloud_view, scene_parts as sp
+from gt_control.common import cloud_view
+from gt_control.rack import scene_parts as sp
 
 RACK = dict(point=[300, -400, 300], normal=[0, 1, 0], low=[50, -400, 50], high=[550, -400, 550])
 HOOK = ("2행 3-4열", np.array([200, -400, 450]), "bent", "hooks.json")

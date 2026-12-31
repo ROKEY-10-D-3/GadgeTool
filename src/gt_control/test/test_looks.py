@@ -4,8 +4,8 @@ import json
 import cv2
 import numpy as np
 
-from gt_control.board_give import handle_up
-from gt_control.photo_eyes import BLACK, BLUE, looks, tell_apart
+from gt_control.rack.board_give import handle_up
+from gt_control.common.photo_eyes import BLACK, BLUE, looks, tell_apart
 
 SQUARE = np.array([[100, 100], [300, 100], [300, 200], [100, 200]], float)
 

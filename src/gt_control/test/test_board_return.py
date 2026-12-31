@@ -8,12 +8,12 @@ import pytest
 from test_scene_scan import BENCH, TABLE, render
 from test_tool_pick import Sim, Slips, hammer
 
-from gt_control import board_return as br
-from gt_control import hang
-from gt_control import tool_pick as tp
-from gt_control.auto_calib import forward
-from gt_control.robot import Stop
-from gt_control.tool_shoot import HOME
+from gt_control.rack import board_return as br
+from gt_control.rack import hang
+from gt_control.pick import tool_pick as tp
+from gt_control.common.auto_calib import forward
+from gt_control.common.robot import Stop
+from gt_control.common.tool_shoot import HOME
 
 SCENE = os.path.join(os.path.dirname(__file__), "scene")
 
@@ -267,7 +267,7 @@ def test_구멍이_안_보이면_집지_않음():
 
 
 def test_배치_이름으로_1차_배치를_고름():
-    from gt_control.hang_run import scene_dir
+    from gt_control.rack.hang_run import scene_dir
     assert os.path.samefile(scene_dir("layout1"), LAYOUT1)
     f = SimReturn(world())
     f.setup("wrench", [8], scene_dir("layout1"))

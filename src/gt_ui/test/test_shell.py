@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
-from gt_control import hang
-from gt_control.space import ARM_BALLS, body
+from gt_control.rack import hang
+from gt_control.common.space import ARM_BALLS, body
 
 from gt_ui import shell
 

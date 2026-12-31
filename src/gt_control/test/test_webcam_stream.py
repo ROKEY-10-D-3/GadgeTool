@@ -3,8 +3,8 @@ import time
 
 import numpy as np
 
-from gt_control import webcam_stream
-from gt_control.robot import Stop
+from gt_control.measure import webcam_stream
+from gt_control.common.robot import Stop
 
 
 def until(check, limit=3.0):

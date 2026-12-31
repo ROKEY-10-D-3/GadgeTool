@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from gt_control import clean_map as cm
+from gt_control.common import clean_map as cm
 
 
 def test_표시가_있어도_구멍_격자를_찾음():

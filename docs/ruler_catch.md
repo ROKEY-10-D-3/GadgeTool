@@ -7,10 +7,10 @@
 ## 쓰는 법
 
 ```bash
-python3 -m gt_control.ruler_catch see              # 재기만 한다. 로봇은 움직이지 않는다
-robot-run python3 -m gt_control.ruler_catch run    # 자를 들 때마다 잡는다
-robot-run python3 -m gt_control.ruler_catch run 5  # 받침에 고정한 자. 잡고 5초 뒤 스스로 놓는다
-robot-run python3 -m gt_control.ruler_catch home   # 홈으로 보낸다
+python3 -m gt_control.ruler.ruler_catch see              # 재기만 한다. 로봇은 움직이지 않는다
+robot-run python3 -m gt_control.ruler.ruler_catch run    # 자를 들 때마다 잡는다
+robot-run python3 -m gt_control.ruler.ruler_catch run 5  # 받침에 고정한 자. 잡고 5초 뒤 스스로 놓는다
+robot-run python3 -m gt_control.ruler.ruler_catch home   # 홈으로 보낸다
 ```
 
 1. `run`은 출발 전에 한 번만 묻는다. 그 뒤로는 자가 보이면 묻지 않고 움직인다.
@@ -29,7 +29,7 @@ robot-run python3 -m gt_control.ruler_catch home   # 홈으로 보낸다
 | 파일 | 하는 일 |
 |---|---|
 | `gt_vision/ruler_air.py` | [공구 모델](tool_model.md)의 윤곽과 깊이로 잡을 자리, 방향, 손까지의 거리를 잰다. ROS 없이 돈다 |
-| `gt_control/ruler_catch.py` | 다시 재고, 다가가고, 물고, 놓는다 |
+| `gt_control/ruler/ruler_catch.py` | 다시 재고, 다가가고, 물고, 놓는다 |
 | `gt_vision/plate_look.py` | 사람이 든 판의 각도와 크기를 잰다. 재기만 하고 잡는 코드는 없다 |
 
 끝에서 잡을 거리는 `ruler_air.py`의 `END`(100mm), 힘과 속도는 `ruler_catch.py` 위쪽에 있다.

@@ -10,7 +10,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
 from gt_bringup import camera_share, cloud_share, lan_bridge
-from gt_control import auto_calib, scene_scan, settings, space, tool_shoot
+from gt_control.common import auto_calib, scene_scan, settings, space, tool_shoot
 from gt_ui.links import LAN_CAMERA, RosLink
 
 
@@ -226,7 +226,7 @@ def test_외력은_보는_쪽이_있을_때만_묻고_답이_없어도_막히지
 
 def test_웹캠은_보는_동안만_랜으로_주고받음(monkeypatch):
     from gt_bringup import camera_share
-    from gt_control import webcam_stream
+    from gt_control.measure import webcam_stream
     robot, team, laptop, made = Node(), Node(), Node(), {}
 
     class Stream:

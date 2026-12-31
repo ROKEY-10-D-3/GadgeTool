@@ -4,7 +4,7 @@ from unittest.mock import Mock, mock_open
 import numpy as np
 import pytest
 
-from gt_task import ruler_task as task, voice_ears
+from gt_task import ruler_task as task
 
 
 @pytest.mark.parametrize('stage', ['출발', '카운트', '직전', '깊이', '이동', '누름', pytest.param('힘측정뒤', id='after_force')])
@@ -66,8 +66,8 @@ def test_자_멈춤(monkeypatch, stage, action):
             node.create_subscription.call_args.args[2](SimpleNamespace(action=action))
 
     node = Mock()
-    monkeypatch.setattr(voice_ears, 'typed', Mock(side_effect=['자 잡아줘', 'q']))
-    monkeypatch.setattr(voice_ears, 'beep', accepted)
+    monkeypatch.setattr(task, 'typed', Mock(side_effect=['자 잡아줘', 'q']))
+    monkeypatch.setattr(task, 'beep', accepted)
     monkeypatch.setattr(task.rh, 'WAIT', task.rh.WAIT)
     monkeypatch.setattr(task.rl, 'Hold', Fake)
     monkeypatch.setattr(task.rl, 'open', mock_open(), raising=False)
@@ -76,7 +76,6 @@ def test_자_멈춤(monkeypatch, stage, action):
     monkeypatch.setattr(task.cv2, 'namedWindow', Mock())
     monkeypatch.setattr(task, 'COUNT', 1)
     monkeypatch.setattr(task, 'time', Mock(time=Mock(side_effect=[0, .1, 1])))
-    monkeypatch.setattr(task, 'beep', Mock())
     monkeypatch.setattr(task.sys, 'stdin', Mock(isatty=lambda: False))
     monkeypatch.setattr(task.sys, 'argv', ['ruler_task', 'run'])
     monkeypatch.setattr('builtins.input', lambda _: 'y')
@@ -91,7 +90,7 @@ def test_자_멈춤(monkeypatch, stage, action):
 
 
 def test_공구_깊이_대기_중_취소():
-    from gt_control.scene_scan import Scan
+    from gt_control.common.scene_scan import Scan
     from gt_task.tool_task import Guard
 
     class Fake(Guard, Scan):

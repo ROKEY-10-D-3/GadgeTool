@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from gt_task.grasp_adjust import Tilt
+from gt_task.register_tool import Tilt
 from gt_task.register_tool import Outcome, ToolShape, register_new_tool
 
 

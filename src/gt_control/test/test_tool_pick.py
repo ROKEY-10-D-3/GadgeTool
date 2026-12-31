@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 from test_scene_scan import BENCH, K, TABLE, X, Fake, box, render
 
-from gt_control import grip, posture
-from gt_control import tool_pick as tp
-from gt_control.auto_calib import forward, mat_to_pose
-from gt_control.grasp import CLEAR, PAD, grip_height, tip_length
-from gt_control.robot import Stop, pose_to_mat
-from gt_control.tool_shoot import Shoot
+from gt_control.common import grip, posture
+from gt_control.pick import tool_pick as tp
+from gt_control.common.auto_calib import forward, mat_to_pose
+from gt_control.common.grasp import CLEAR, PAD, grip_height, tip_length
+from gt_control.common.robot import Stop, pose_to_mat
+from gt_control.common.tool_shoot import Shoot
 
 CFG = dict(table_z=TABLE + 31, table_width=1.0)
 SPOT = np.array([370.0, 60.0])
@@ -218,7 +218,7 @@ def test_바닥_여유를_줄이면_그만큼_깊게_물고_놓쳐도_닿지_않
 @pytest.mark.parametrize("cls", ["pick", "tilt"])
 @pytest.mark.parametrize("argv, want", [([], (40, 0.5)), (["--force", "20", "--clear", "3"], (20, 3.0))])
 def test_힘과_바닥_여유가_그리퍼까지_전해짐(cls, argv, want, monkeypatch, tmp_path):
-    from gt_control import tool_tilt as tt
+    from gt_control.measure import tool_tilt as tt
     module, name = (tp, "Pick") if cls == "pick" else (tt, "Tilt")
     forces, made = [], []
 
@@ -270,7 +270,7 @@ def test_얇으면_바닥_가까이까지_내려가고_너무_얇으면_거절()
 
 @pytest.mark.parametrize("cls", ["pick", "tilt"])
 def test_헛집으면_잡음_신호가_켜져도_들지_않음(cls, monkeypatch, tmp_path):
-    from gt_control import tool_tilt as tt
+    from gt_control.measure import tool_tilt as tt
 
     class Misses:
         def move(self, width, force):
@@ -288,7 +288,7 @@ def test_헛집으면_잡음_신호가_켜져도_들지_않음(cls, monkeypatch,
 
 
 def test_손끝이_내려오는_길이는_OnRobot_도면과_같음():
-    from gt_control.robot import finger_reach
+    from gt_control.common.robot import finger_reach
     assert abs(finger_reach(0) - finger_reach(110) - (213 - 174)) < 1
 
 
@@ -435,8 +435,8 @@ def test_같은_가운데에서_돌아가면_다시_찾음(photo):
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_끝_폭이_문턱에서_흔들려도_같은_공구임(photo, reverse):
-    from gt_control.tool_balance import Balance
-    from gt_control.tool_tilt import Tilt
+    from gt_control.measure.tool_balance import Balance
+    from gt_control.measure.tool_tilt import Tilt
 
     dep, K, T, table, q = photo
     K = K.copy()
@@ -637,8 +637,8 @@ def test_팔이_움직여도_윤곽이_공구를_따라가고_오므리면_사�
 
 
 def test_팔의_케이블이_가까이_보여도_멀어지는_길은_감():
-    from gt_control.space import MARGIN, Space, between
-    from gt_control.tool_shoot import HOME
+    from gt_control.common.space import MARGIN, Space, between
+    from gt_control.common.tool_shoot import HOME
     s = Space(11.6, HOME)
     s.free[:] = True
     s.solid[:] = s.centers[..., 2] < 11.6

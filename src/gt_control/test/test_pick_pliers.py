@@ -7,8 +7,8 @@ from gt_vision.grasp import CannotGrasp
 from test_scene_scan import BENCH, K, TABLE, box, render
 from test_tool_pick import Sim
 
-from gt_control import tool_pick as tp
-from gt_control.robot import Stop
+from gt_control.pick import tool_pick as tp
+from gt_control.common.robot import Stop
 
 AT = np.array([380.0, 40.0])
 # 2026-12-29 사진에서 자로 어림한 롱노즈. 관절 아래가 (0, 0), 날이 +y. 두께는 재지 않아 12로 뒀다

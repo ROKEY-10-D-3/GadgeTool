@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control.tool_hole import THICK, NoHole, find_hole
+from gt_control.pick.tool_hole import THICK, NoHole, find_hole
 
 K = np.array([[910.0, 0, 640], [0, 910, 360], [0, 0, 1]])
 FLOOR = 12.0

@@ -21,13 +21,15 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.logging import get_logger
 from rclpy.utilities import remove_ros_args
 
-from gt_control import board_take, grip, hang, settings, tool_give
-from gt_control.board_give import Give
-from gt_control.board_return import step_option
-from gt_control.hang_run import scene_dir
-from gt_control.robot import Stop
-from gt_control.scene_scan import QUICK
-from gt_control.tool_shoot import Web
+from gt_control.common import grip, settings
+from gt_control.pick import tool_give
+from gt_control.rack import board_take, hang
+from gt_control.rack.board_give import Give
+from gt_control.rack.board_return import step_option
+from gt_control.rack.hang_run import scene_dir
+from gt_control.common.robot import Stop
+from gt_control.common.scene_scan import QUICK
+from gt_control.common.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
 from gt_task import hook_update, rack_words, stand, stores, tidy
 from gt_task.no_enter import NoEnter

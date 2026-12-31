@@ -10,14 +10,14 @@ from test_scene_scan import BENCH, TABLE, K
 from test_tool_drop import turned
 from test_tool_pick import Sim
 
-from gt_control import tool_pick
-from gt_control import board_return as br
-from gt_control import hang
-from gt_control.hang_run import scene_dir
-from gt_control.photo_eyes import BLACK, BLUE, tell_apart
-from gt_control.robot import Stop
-from gt_control.tool_ring import RISE
-from gt_control.tool_shoot import HOME
+from gt_control.pick import tool_pick
+from gt_control.rack import board_return as br
+from gt_control.rack import hang
+from gt_control.rack.hang_run import scene_dir
+from gt_control.common.photo_eyes import BLACK, BLUE, tell_apart
+from gt_control.common.robot import Stop
+from gt_control.pick.tool_ring import RISE
+from gt_control.common.tool_shoot import HOME
 
 METAL, RUBBER, WALL, DESK = (140, 145, 145), (140, 90, 10), (70, 70, 70), (200, 200, 200)
 PARTS = (-11, 14, 24, 3.5, RISE), (12, 101, 29, 0, 16), (101, 130, 19, 2, 11), (130, 195, 51, 0, 14)      # 구멍에서 (처음, 끝, 폭, 바닥, 윗면)
@@ -105,7 +105,7 @@ def test_맞춘_자리를_저장하면_다음부터_묻지_않음(tmp_path):
 
 def test_찾는_상자_밖에_있어도_화면에_다_보이면_찾는다():
     """12-30 16:39 실기: YOLO가 0.93으로 찾았는데 가운데 상자 밖으로 조금 나갔다고 멈췄다."""
-    from gt_control.tool_pick import ROI, look_pose
+    from gt_control.pick.tool_pick import ROI, look_pose
     hole = (170.0, 70.0)
     f = SimRing(hole, -90.0, answers=[""])
     f.q = look_pose()
@@ -132,7 +132,7 @@ def test_팔을_뒤로_넘기지_않고_카메라를_위로_해서_집는다(mon
 
 def test_파란색이_일부만_보여_자리가_어긋나도_구멍을_찾는다():
     """12-30 18:12 실기: 어두워 파란 고무가 일부만 보이자 구멍 자리를 8~10mm 어긋나게 짚어 놓쳤다."""
-    from gt_control.tool_ring import find_ring
+    from gt_control.pick.tool_ring import find_ring
     f = SimRing()
     bgr, _, q = f.look("")
     for off in ((0, 0), (6, -7), (-7, 6)):

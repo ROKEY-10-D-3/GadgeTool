@@ -45,7 +45,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(gt.settings, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(gt.grip, "robot_lock", nullcontext)
     monkeypatch.setattr(scene_scan, "wait_depth", lambda rig, clock: clock())
-    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=arm.measure))
+    monkeypatch.setitem(sys.modules, "gt_control.rack.hung_look", SimpleNamespace(measure=arm.measure))
     task = gt.GiveTask(node)
     task.record_db = True
     states, tell = [], task.state.tell

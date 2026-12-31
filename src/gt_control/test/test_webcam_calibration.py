@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from gt_vision.coordinate_transform import BadCalibration, Webcam, fit
 
-from gt_control import coordinate_test as ct
-from gt_control import webcam_calibration as wc
-from gt_control.auto_calib import BOARD, SQUARE
-from gt_control.robot import Stop
+from gt_control.measure import coordinate_test as ct
+from gt_control.measure import webcam_calibration as wc
+from gt_control.common.auto_calib import BOARD, SQUARE
+from gt_control.common.robot import Stop
 
 TABLE, W, H = 11.6, *wc.SIZE
 K1 = np.array([[910.0, 0, 640], [0, 910, 360], [0, 0, 1]])

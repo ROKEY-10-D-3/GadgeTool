@@ -3,7 +3,7 @@ import json
 
 import numpy as np
 
-from gt_control import holder_plan
+from gt_control.holder import holder_plan
 from gt_ui import hooks
 
 FLAT = 8.0                    # 책상 면에서 이보다 낮으면 책상으로 본다(mm). 그만큼 납작한 물건은 안 보인다

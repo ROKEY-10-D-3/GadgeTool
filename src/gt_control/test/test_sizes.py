@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gt_control import hang, hook_find
+from gt_control.rack import hang, hook_find
 
 SCENE = Path(__file__).resolve().parents[3] / "docs/scene"
 

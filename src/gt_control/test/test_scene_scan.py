@@ -11,10 +11,10 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from gt_control import scene_scan as ss
-from gt_control import space as sp
-from gt_control.auto_calib import forward
-from gt_control.robot import Stop
+from gt_control.common import scene_scan as ss
+from gt_control.common import space as sp
+from gt_control.common.auto_calib import forward
+from gt_control.common.robot import Stop
 
 K = np.array([[910.0, 0, 640], [0, 910, 360], [0, 0, 1]])
 X = np.array([[-1, 0, 0, 32.2], [0, -1, 0, 78.0], [0, 0, 1, -183.3], [0, 0, 0, 1.0]])

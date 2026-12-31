@@ -9,9 +9,10 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import board_look as bl
-from gt_control import hang, scene_scan
-from gt_control.robot import Stop
+from gt_control.rack import board_look as bl
+from gt_control.common import scene_scan
+from gt_control.rack import hang
+from gt_control.common.robot import Stop
 from test_board_take import Fake
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -77,7 +78,7 @@ def camera(monkeypatch, tmp_path):
     p.setup("hammer", [5, 6], SCENE, [("wrench", [8])])
     monkeypatch.setattr(bl.settings, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(scene_scan, "wait_depth", lambda rig, clock: clock())
-    monkeypatch.setitem(sys.modules, "gt_control.hung_look", SimpleNamespace(measure=p.measure))
+    monkeypatch.setitem(sys.modules, "gt_control.rack.hung_look", SimpleNamespace(measure=p.measure))
     return p
 
 

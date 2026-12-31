@@ -8,10 +8,10 @@ from test_scene_scan import BENCH, TABLE, box
 from test_tool_pick import Slips
 from test_tool_tilt import G, PointsSim, TiltSim, middle, quick, result, summary  # noqa: F401
 
-from gt_control import tool_pick as tp
-from gt_control import tool_tilt as tt
-from gt_control import webcam_tilt as wt
-from gt_control.robot import Stop
+from gt_control.pick import tool_pick as tp
+from gt_control.measure import tool_tilt as tt
+from gt_control.measure import webcam_tilt as wt
+from gt_control.common.robot import Stop
 
 
 class SideSim(wt.Side, TiltSim):
@@ -308,7 +308,7 @@ def test_학습_자료는_원본과_YOLO_분할_라벨로_남음(tmp_path):
 
 def test_03_흐름은_가는_길을_지켜보다_멈추지_않음():
     """2026-12-29 사용자 결정: '손이 지나갈 자리에 무언가 들어온 것 같습니다' 멈춤이 너무 예민해 03 흐름에서는 끈다. 다른 흐름은 그대로다."""
-    from gt_control import scene_scan as ss
+    from gt_control.common import scene_scan as ss
     assert ss.Scan.watch_path and not wt.SideBalance.watch_path and not wt.SideTilt.watch_path
     f = SideSim(30, 0.04)
     f.side_eye = FakeSide(f, -10.0)
@@ -320,7 +320,7 @@ def test_03_흐름은_가는_길을_지켜보다_멈추지_않음():
 
 
 def test_지도에서_보지_못한_곳은_본_물건만_볼_때_비었다고_봄():
-    from gt_control.space import Space
+    from gt_control.common.space import Space
     s = Space(TABLE, tp.HOME)
     q = tp.look_pose()
     assert s.room(q, seen_only=True)[0] > s.room(q)[0]                     # 처음에는 둘레만 비었다고 알아, 모르는 곳이 많다

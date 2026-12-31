@@ -6,7 +6,7 @@ import time
 import pytest
 from gt_ui import seen
 from gt_ui.links import FakeLink, Link
-from gt_ui.points import Points
+from gt_ui.moves import Points
 from gt_ui.robots import FakeRobot
 from gt_ui.server import Desk
 

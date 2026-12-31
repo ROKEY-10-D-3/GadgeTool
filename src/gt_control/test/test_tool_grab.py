@@ -9,11 +9,11 @@ from test_tool_pick import SPOT, Slips, hammer
 from test_tool_tilt import TiltSim, quick  # noqa: F401
 from test_webcam_tilt import FakeSide
 
-from gt_control import webcam_tilt as wt
+from gt_control.measure import webcam_tilt as wt
 
-from gt_control import tool_grab as tg
-from gt_control import tool_pick as tp
-from gt_control.robot import Stop
+from gt_control.measure import tool_grab as tg
+from gt_control.pick import tool_pick as tp
+from gt_control.common.robot import Stop
 
 # 가상 망치(test_tool_pick.hammer): 손잡이 166x24 두께 24(가운데 -12), 머리 24x70 두께 28(가운데 +83). 길이의 가운데가 SPOT이다
 AREA = (166 * 24 * -12 + 24 * 70 * 83) / (166 * 24 + 24 * 70)

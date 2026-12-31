@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from gt_control import nut_drive as nd
+from gt_control.nut import nut_drive as nd
 
 POSE = [500.0, 100.0, 250.0, 90.0, 180.0, 90.0]
 

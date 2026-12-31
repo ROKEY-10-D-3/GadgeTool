@@ -125,7 +125,7 @@ robot-run ros2 run gt_control tool_give run     # 실제 로봇이 움직인다
 
 - 힘만 보므로 당기는 것과 계속 미는 것을 구분하지 못한다. 잡지 않고 밀면 공구가 떨어진다.
 - 공구를 들고 홈포즈로 가는 동안은 카메라로 사람을 알아채지 못한다. 힘이 20N 넘게 걸리거나 공구를 놓치면 멈춘다. 다 올 때까지 가까이 가지 않는다.
-- 판단은 `pull_release.py`에 있고, 문턱은 모두 추정값이다. 실기에서는 5.0N과 9.5N에서 놓았다.
+- 판단은 `tool_give.py`에 있고, 문턱은 모두 추정값이다. 실기에서는 5.0N과 9.5N에서 놓았다.
 - Enter를 기다리는 사이 공구가 옮겨졌는지는 공구의 가운데(5mm)와 방향(5도)으로 본다. 가만히 둔 손잡이에서도 잡을 곳은 찾을 때마다 28mm까지 바뀌어 보지 않는다. 잡는 곳은 Enter를 누를 때 화면에 보이던 곳이다.
 - 툴 무게가 비었는지는 검사하지 않는다. 드라이버를 다시 켰으면 펜던트에서 TCP와 함께 확인한다.
 
@@ -205,7 +205,7 @@ robot-run ros2 run gt_control tool_balance run --tool 이름
 |---|---|
 | `gt_vision/grasp.py` | 공구 윤곽(mm)에서 손잡이 방향, 머리, 잡을 점, 폭을 계산한다 |
 | `gt_vision/grasp_view.py` | [공구 모델](tool_model.md)로 윤곽을 얻고 결과를 화면에 그린다 |
-| `gt_control/grasp.py` | 오므릴수록 내려가는 RG2 손끝을 고려해 TCP 높이를 계산한다. `tool_pick`이 쓴다 |
+| `gt_control/common/grasp.py` | 오므릴수록 내려가는 RG2 손끝을 고려해 TCP 높이를 계산한다. `tool_pick`이 쓴다 |
 
 ### 잡을 점 화면 실행
 

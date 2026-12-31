@@ -4,9 +4,9 @@ import os
 import numpy as np
 import pytest
 
-from gt_control import hang, hang_run as r
-from gt_control.auto_calib import forward
-from gt_control.robot import Stop
+from gt_control.rack import hang, hang_run as r
+from gt_control.common.auto_calib import forward
+from gt_control.common.robot import Stop
 
 SCENE = os.path.join(os.path.dirname(__file__), "scene")
 

@@ -328,7 +328,7 @@ export function three() {
     if (!now) return;
     const source = split?.at ? `스캔 ${split.at} · 작업장 밖 점은 뺐습니다 · 지금 모습과 다를 수 있습니다` : "구분한 점을 읽는 중";
     const help = split?.error ? split.error +
-      ` · python3 -m gt_control.scene_parts "${now.folder}/scene_날짜_시각"` : "";
+      ` · python3 -m gt_control.rack.scene_parts "${now.folder}/scene_날짜_시각"` : "";
     $("source").textContent = [divided ? source : now.map[mode], now.robot ? "" : "로봇 자세를 모름",
       divided ? "" : now.hooks, divided ? "" : now.practice, help].filter(Boolean).join(", ");
   }

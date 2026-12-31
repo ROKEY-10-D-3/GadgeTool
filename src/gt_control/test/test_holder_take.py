@@ -6,10 +6,11 @@ import pytest
 from test_scene_scan import BENCH, TABLE, box, render
 from test_tool_pick import Sim
 
-from gt_control import holder_plan, holder_put, holder_take, tool_give
-from gt_control.auto_calib import forward
-from gt_control.robot import Stop
-from gt_control.tool_shoot import HOME, TCP_LENGTH
+from gt_control.holder import holder_plan, holder_put, holder_take
+from gt_control.pick import tool_give
+from gt_control.common.auto_calib import forward
+from gt_control.common.robot import Stop
+from gt_control.common.tool_shoot import HOME, TCP_LENGTH
 
 SCENE = os.path.join(os.path.dirname(__file__), "../../../docs/scene")
 SLOTS = holder_plan.load(SCENE)[0]

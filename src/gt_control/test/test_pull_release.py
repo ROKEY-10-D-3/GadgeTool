@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gt_control.pull_release import RELEASE, SETTLE, STOP, WAIT, Pull
+from gt_control.pick.tool_give import RELEASE, SETTLE, STOP, WAIT, Pull
 
 REST = np.array([-0.8, -0.8, -2.6])      # 망치를 들고 가만히 있을 때의 실기 값
 FILES = Path(__file__).parents[3] / "docs/devlog/files"

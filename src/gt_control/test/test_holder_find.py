@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 import pytest
 
-from gt_control import holder_find as hf, scene_scan as ss
+from gt_control.common import scene_scan as ss
+from gt_control.holder import holder_find as hf
 from test_scene_scan import BENCH, K, TABLE, X, box, render
 
 RACK = box((592, -424, 295), (494, 12, 480), lean=12)

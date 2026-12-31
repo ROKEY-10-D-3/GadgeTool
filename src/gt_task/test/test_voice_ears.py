@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from gt_task.voice_ears import SETTLE, TopicEars
+from gt_task.ruler_task import SETTLE, TopicEars
 
 
 class Clock:

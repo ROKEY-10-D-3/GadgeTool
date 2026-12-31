@@ -8,11 +8,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from gt_control import overview as ov
-from gt_control import scene_scan
-from gt_control.posture import LIMIT
-from gt_control.robot import Stop
-from gt_control.tool_shoot import HOME, TCP_LENGTH
+from gt_control.rack import overview as ov
+from gt_control.common import scene_scan
+from gt_control.common.posture import LIMIT
+from gt_control.common.robot import Stop
+from gt_control.common.tool_shoot import HOME, TCP_LENGTH
 
 
 @pytest.fixture(autouse=True)

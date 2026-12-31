@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from gt_control import hang
+from gt_control.rack import hang
 from gt_task.places import SCENE, Board
 from gt_ui.shelf import Shelf
 from gt_voice import tools
