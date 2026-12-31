@@ -80,6 +80,8 @@ def test_진한_파랑이면_파란_몽키():
     bgr, line = np.full((720, 1280, 3), 200, np.uint8), np.array([[300, 300], [500, 300], [500, 340], [300, 340]], float)
     cv2.fillPoly(bgr, [np.int32(line)], (56, 45, 30))                       # 검은 몽키의 어두운 청록
     assert [n for n, *_ in tell_apart(bgr, [(BLACK, 0.9, line), ("hammer", 0.9, line)])] == [BLACK, "hammer"]
+    cv2.rectangle(bgr, (300, 300), (400, 340), (44, 40, 19), -1)             # 어두운 걸이판 사진의 같은 손잡이(12-31, 파란 몽키로 잘못 봄)
+    assert [n for n, *_ in tell_apart(bgr, [(BLACK, 0.9, line)])] == [BLACK]
     cv2.rectangle(bgr, (300, 300), (400, 340), (83, 60, 16), -1)
     assert [n for n, *_ in tell_apart(bgr, [(BLACK, 0.9, line), ("hammer", 0.9, line)])] == [BLUE, "hammer"]
 

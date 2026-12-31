@@ -1,6 +1,6 @@
 """걸이판에서 공구를 찾아 빼서 책상에 놓고, 다시 찾아 같은 후크에 건다."""
 import argparse
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import json
 from pathlib import Path
 import signal
@@ -50,9 +50,10 @@ class Board:
             raise Stop("촬영 때와 걸이판 지도가 다릅니다.")
 
 
-def detect(image):
+def detect(image, eyes=None):
+    """eyes를 주면 켜 둔 모델을 쓰고 끄지 않는다."""
     rows = []
-    with closing(ToolEyes()) as eyes:
+    with closing(ToolEyes()) if eyes is None else nullcontext(eyes) as eyes:
         for turned, photo in ((False, image), (True, overview.upright(image))):
             for name, score, p in eyes.see(photo):
                 if len(p) < 3:
