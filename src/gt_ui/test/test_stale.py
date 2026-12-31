@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gt_task.places import PlaceError
+from gt_task.places import SCENE, Board, PlaceError
 from gt_ui import links
 from gt_ui.server import ShelfDesk
 from gt_ui.shelf import Shelf
@@ -14,7 +14,8 @@ def test_저장_지연과_실패_뒤_DB_복구():
     link = links.RosLink(Mock())
     desk = SimpleNamespace(link=link, turn=Mock())
     db = Mock()
-    db.saved.return_value = None
+    db.saved.return_value = db.looked.return_value = db.chosen_hooks.return_value = None
+    db.board = Board(SCENE)
     db.sync.return_value = {"hooks": [{"id": "a", "no": 1, "tools": [{"tool": "hammer"}]}],
                             "homes": {}, "lying": [{"tool": "wrench", "place": "책상", "seen_at": 0}]}
     shelf = Shelf(ShelfDesk(desk), db)

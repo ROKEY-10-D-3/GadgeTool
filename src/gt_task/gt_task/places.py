@@ -22,11 +22,13 @@ from rclpy.logging import get_logger
 
 from gt_control import hang
 from gt_voice.command import distinct_names
+from gt_voice.tool_repo import snapshot
 from gt_voice.tools import NAMES
 
 log = get_logger("places")
 SCENE = os.environ.get("GT_SCENE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene")
 FULL, EMPTY, UNKNOWN = "있음", "비어 있음", "확인 못 함"
+STAND = "꽂이"                # 드라이버와 쇠줄을 꽂아 두는 곳. lies의 place로 적는다
 
 
 class PlaceError(Exception):
@@ -107,8 +109,7 @@ def understand(text, aliases, known, last=""):
 
 # 규칙 --------------------------------------------------------------------------
 def revision(folder):
-    files = [Path(folder) / "hooks.json", Path(folder) / "scene.json", hang.sizes(folder)[1]]
-    return sha256(b"\0".join(Path(f).read_bytes() for f in files if f)).hexdigest()
+    return sha256(b"\0".join([*((Path(folder) / f).read_bytes() for f in ("hooks.json", "scene.json")), hang.stamp(folder)])).hexdigest()
 
 
 def hook_id(row, cols):
@@ -179,12 +180,17 @@ class Graph:
 
     def run(self, *statements):
         body = json.dumps({"statements": [{"statement": s, "parameters": p} for s, p in statements]}).encode()
-        try:
-            with urllib.request.urlopen(urllib.request.Request(self.url, body, self.headers), timeout=3.0) as r:
-                reply = json.load(r)
-        except (OSError, ValueError) as error:
-            why = "비밀번호가 맞지 않습니다" if getattr(error, "code", 0) == 401 else "Neo4j가 켜져 있는지 확인하세요"
-            raise PlaceError(f"DB에 연결하지 못했습니다. {why}.") from error
+        for wait in (0.1, 0.3, None):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.url, body, self.headers), timeout=3.0) as r:
+                    reply = json.load(r)
+            except (OSError, ValueError) as error:
+                why = "비밀번호가 맞지 않습니다" if getattr(error, "code", 0) == 401 else "Neo4j가 켜져 있는지 확인하세요"
+                raise PlaceError(f"DB에 연결하지 못했습니다. {why}.") from error
+            # 둘이 함께 쓰다 서로 기다리면(deadlock) Neo4j가 한쪽을 통째로 물린다. 아무것도 안 써졌으므로 잠깐 뒤에 다시 보낸다
+            if wait is None or not reply["errors"] or not reply["errors"][0].get("code", "").startswith("Neo.TransientError.Transaction"):
+                break
+            time.sleep(wait)
         if reply["errors"]:
             raise PlaceError(f"DB 오류: {reply['errors'][0]['message'][:200]}")
         return [[d["row"] for d in r["data"]] for r in reply["results"]]
@@ -232,14 +238,15 @@ class Places:
         holes = [{"id": f"r{h['row']}c{h['col']}", **h} for h in b.grid]
         plugs = [{"hook": r["id"], "hole": f"r{r['row']}c{c}"} for r in rows for c in r["cols"]]
         size = {"bent": {"rod": hang.ROD, "reach": hang.REACH, "rise": hang.RISE}, "straight": {"rod": hang.ROD, "reach": hang.FLAT, "rise": 0.0}}
-        ways = [{"tool": t, "id": i, "pair": "+".join(ids), "margin": m, "way": w} for t in NAMES for ids, m, w in b.choices(t) for i in ids]
-        # 공구 치수의 원본은 tools.json이고 DB는 복사본이다. 작은 렌치(wrench_small)는 wrench에 small_hole처럼 적는다
-        sizes = [{"tool": t, "size": {**b.sizes.get(t, {}), **{f"small_{k}": v for k, v in b.sizes.get(t + "_small", {}).items()}}} for t in NAMES]
-        gone = dict.fromkeys({k for r in sizes for k in r["size"]})             # 치수 항목만 비운다. 사람이 Tool에 넣은 다른 값은 그대로 둔다
+        names = list(NAMES)
+        ways, sizes, gone = self._tool_rows(names)
+        if snapshot().source == "copy":                      # 사본은 옛것일 수 있다. 그사이 지운 공구를 되살리거나 고친 치수를 되돌리지 않는다
+            log.warning("MongoDB에 닿지 않아 후크만 맞춥니다. 공구 이름과 치수는 DB에 있는 것을 그대로 둡니다.")
+            names, sizes = [], []
         for label, key in (("Tool", "name"), ("Hook", "id"), ("Rack", "name"), ("Place", "name"), ("Hole", "id")):      # 제약은 따로 보내야 한다
             self.graph.run((f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE", {}))
         self.graph.run(
-            ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": list(NAMES)}),
+            ("UNWIND $names AS n MERGE (:Tool {name: n})", {"names": names}),
             ("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t += $gone SET t += r.size", {"rows": sizes, "gone": gone}),
             ("MERGE (r:Rack {name: 'main'}) SET r.scan = $scan, r.normal = $n, r.first_hole = 0, r += $facts",
              {"scan": b.scan, "n": b.rack.n.tolist(), "facts": b.facts}),
@@ -258,6 +265,25 @@ class Places:
             ("""UNWIND $rows AS r MATCH (t:Tool {name: r.tool}), (h:Hook {id: r.id})
                 CREATE (t)-[:CAN_HANG_ON {pair: r.pair, margin: r.margin, way: r.way}]->(h)""", {"rows": ways}))
         return self.state()
+
+    def _tool_rows(self, names):
+        """(걸 수 있는 후크들, 치수들, 먼저 비울 치수 항목). 치수의 원본은 MongoDB이고 Neo4j에는 화면에서 보려고 베껴 둔다. 작은 렌치(wrench_small)는 wrench에 small_hole처럼 적는다"""
+        b = self.board
+        ways = [{"tool": t, "id": i, "pair": "+".join(ids), "margin": m, "way": w} for t in names for ids, m, w in b.choices(t) for i in ids]
+        sizes = [{"tool": t, "size": {**b.sizes.get(t, {}), **{f"small_{k}": v for k, v in b.sizes.get(t + "_small", {}).items()}}} for t in names]
+        # 치수 항목만 비운다. 사람이 Tool에 넣은 다른 값은 그대로 둔다
+        return ways, sizes, dict.fromkeys({k for size in b.sizes.values() for k in size} | {k for r in sizes for k in r["size"]})
+
+    def sync_tool(self, tool):
+        """공구 하나의 치수와 걸 수 있는 후크만 DB에 맞춘다. 후크 목록은 바꾸지 않는다. 못 맞췄으면 까닭을 돌려준다."""
+        if {h["id"] for h in self.state()["hooks"]} != set(self.board.hooks):
+            return "이 PC의 후크 목록(hooks.json)이 DB와 달라 걸 수 있는 후크를 계산하지 않았습니다. 후크 목록을 맞춘 뒤 다시 하세요"
+        ways, sizes, gone = self._tool_rows([tool])
+        self.graph.run(("UNWIND $rows AS r MATCH (t:Tool {name: r.tool}) SET t += $gone SET t += r.size", {"rows": sizes, "gone": gone}),
+                       ("MATCH (:Tool {name: $tool})-[c:CAN_HANG_ON]->(:Hook) DELETE c", {"tool": tool}),
+                       ("""UNWIND $rows AS r MATCH (t:Tool {name: r.tool}), (h:Hook {id: r.id})
+                CREATE (t)-[:CAN_HANG_ON {pair: r.pair, margin: r.margin, way: r.way}]->(h)""", {"rows": ways}))
+        return ""
 
     def state(self):
         hooks, homes, hung, lying, blocks = self.graph.run(
@@ -340,7 +366,7 @@ class Places:
                 raise PlaceError(f"{named(tool, '은는')} 그 자리에 걸 수 없습니다. {text}.")
             taken = [t for t, h in self.state()["homes"].items() if t != tool and set(h) & set(ids)]
             if taken:
-                raise PlaceError(f"그 후크는 {NAMES[taken[0]]} 자리입니다. 먼저 {NAMES[taken[0]]} 자리를 바꿔 주세요.")
+                raise PlaceError(f"그 후크는 {NAMES.get(taken[0], taken[0])} 자리입니다. 먼저 {NAMES.get(taken[0], taken[0])} 자리를 바꿔 주세요.")
             why = text if ok is None else f"여유 ±{margin}mm"
         self.graph.run(("MATCH (t:Tool {name: $tool}) OPTIONAL MATCH (t)-[r:HOME]->() DELETE r", {"tool": tool}),
                        ("MATCH (t:Tool {name: $tool}) UNWIND $ids AS id MATCH (h:Hook {id: id}) MERGE (t)-[r:HOME]->(h) SET r.set_at = $at",
@@ -518,9 +544,9 @@ def words(state):
     no = {h["id"]: h["no"] for h in state["hooks"]}
     when = lambda t: time.strftime("%m-%d %H:%M", time.localtime(t)) if t else "확인한 적 없음"
     out = [f"{h['no']}번 {'휜' if h['kind'] == 'bent' else '곧은'} 후크({h['row']}행 {h['cols'][0]}-{h['cols'][1]}열): "
-           + (", ".join(NAMES[t["tool"]] for t in h["tools"]) or h["state"]) + f", {when(h['checked_at'])}" for h in state["hooks"]]
-    out += [f"{NAMES[t]} 자리: {', '.join(str(no[i]) for i in ids)}번" for t, ids in state["homes"].items()]
-    return out + [f"{NAMES[r['tool']]}: {r['place']}에 있음({r['by']}, {when(r['seen_at'])})" for r in state["lying"]]
+           + (", ".join(NAMES.get(t["tool"], t["tool"]) for t in h["tools"]) or h["state"]) + f", {when(h['checked_at'])}" for h in state["hooks"]]
+    out += [f"{NAMES.get(t, t)} 자리: {', '.join(str(no[i]) for i in ids)}번" for t, ids in state["homes"].items()]
+    return out + [f"{NAMES.get(r["tool"], r["tool"])}: {r['place']}에 있음({r['by']}, {when(r['seen_at'])})" for r in state["lying"]]
 
 
 def main():

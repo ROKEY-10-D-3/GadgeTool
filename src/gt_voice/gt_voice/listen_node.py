@@ -20,7 +20,7 @@ from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import String
 
 from gt_interfaces.msg import VoiceCommand
-from gt_voice import talk
+from gt_voice import talk, tools
 from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
@@ -30,6 +30,7 @@ from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
 from gt_voice.wake import BothWake, LocalEar, ModelWake, SpeechWake
 
+RENEW = 5.0  # 새로 등록한 공구가 있는지 다시 읽는 간격(초)
 # 화면의 취소와 poll이 대화를 동시에 바꾸지 않게 한다. 조회 중에는 잡지 않는다.
 _DIALOG = threading.RLock()
 
@@ -108,6 +109,7 @@ class ListenNode(Node):
         self._doing = ('', '', 0.0)  # 공구 작업의 (단계, 안내, 받은 시각)
         self.create_subscription(String, 'task_state', self.watch, 10)
         self._halted = None
+        self._closed = threading.Event()
         self._stop_ear = StopEar(self.overhear, busy=4)  # 내 대답이 두 자리를 차지해도 사람의 "멈춰"가 들어갈 자리를 남긴다
         self._camera = Camera()
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -119,6 +121,7 @@ class ListenNode(Node):
 
         from openai import OpenAI
         self._client = OpenAI(timeout=8.0, max_retries=0)  # OPENAI_API_KEY 환경 변수를 쓴다
+        threading.Thread(target=self.keep_names, daemon=True).start()
 
     def hear(self, message, info):
         if message.action not in ('stop', 'cancel'):
@@ -204,7 +207,16 @@ class ListenNode(Node):
     def save(self, msg, compressed):
         self._camera.save(msg, compressed, self.get_clock().now().nanoseconds / 1e9)
 
+    def keep_names(self):
+        """새로 등록하거나 지운 공구의 이름을 뒤에서 따라간다. MongoDB를 기다리는 동안에도 말은 계속 듣는다."""
+        while not self._closed.wait(RENEW):
+            try:
+                tools.refresh()
+            except Exception as error:
+                self.get_logger().warning(f'공구 이름을 다시 읽지 못함: {error!r}', throttle_duration_sec=60.0)
+
     def destroy_node(self):
+        self._closed.set()
         self._executor_voice.shutdown()
         if self._wake:
             self._wake.close()

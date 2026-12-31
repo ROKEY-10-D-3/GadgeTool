@@ -24,9 +24,10 @@ from gt_control.grasp import RUBBER, tip_length
 from gt_control.posture import FLOOR, LIMIT, SELF, floor_gap, follow, problem, solutions, turn
 from gt_control.space import ARM, balls, between, body, own_gap
 from gt_control.tool_shoot import HOME, TCP_LENGTH
-from gt_voice.tools import registered, removed
+from gt_voice.tools import known
 
 log = get_logger("hang")
+SIZES = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/scene/tools.json"))
 
 # 후크 치수. 자를 댄 사진 6장에서 쟀다(1mm쯤 오차). FLAT, REACH는 걸이판 면에서 잰 길이라 반달판 두께가 들어 있다.
 # 곧은 후크는 휜 후크를 꺾이기 전에서 자른 것이다. 자른 길이를 재면 고친다
@@ -77,8 +78,8 @@ class Step(NamedTuple):
     held: bool
 
 
-def sizes(folder):
-    """(공구 치수, 읽은 파일). 폴더의 tools.json, hooks.json 안의 "tools"(시험용과 옛 스캔), 위 폴더의 tools.json 차례로 찾는다. 없으면 ({}, None)"""
+def written(folder):
+    """파일에 적힌 (공구 치수, 읽은 파일). 폴더의 tools.json, hooks.json 안의 "tools"(시험용과 옛 스캔), 위 폴더의 tools.json 차례로 찾는다. 없으면 ({}, None)"""
     folder = os.path.abspath(folder)
     for where, name in ((folder, "tools.json"), (folder, "hooks.json"), (os.path.dirname(folder), "tools.json")):
         path = os.path.join(where, name)
@@ -92,6 +93,25 @@ def sizes(folder):
     return {}, None
 
 
+def sizes(folder):
+    """(공구 치수, 읽은 파일). docs/scene의 tools.json을 쓰는 폴더면 MongoDB의 값이 먼저다(docs/tool_db.md).
+    MongoDB에 아직 없는 공구만 파일의 값을 쓴다. 치수 파일을 따로 둔 연습용, 시험용 폴더는 그 파일만 본다."""
+    tools, path = written(folder)
+    if path is None or os.path.realpath(path) != SIZES:
+        return tools, path
+    gone, new = known()
+    stored = {name + end: item[key] for name, item in new.items() for key, end in (("hang", ""), ("hang_small", "_small"))      # wrench 문서에 wrench_small도 있다
+              if isinstance(item.get(key), dict) and item[key].get("way")}
+    left = {name: v for name, v in tools.items() if name.removesuffix("_small") not in gone | set(new)}
+    merged = left | stored
+    return {name: merged[name] for name in [*tools, *stored] if name in merged}, path
+
+
+def stamp(folder):
+    """쓰는 치수가 같으면 같은 값(bytes). 파일이든 MongoDB든 치수가 바뀌었는지 볼 때 쓴다."""
+    return json.dumps(sizes(folder)[0], ensure_ascii=False, sort_keys=True).encode()
+
+
 def load(folder):
     """(걸이판, 공구 치수). folder에 scene.json이 없으면 위 폴더의 것을 쓴다. docs/scene/layout1처럼 후크 배치만 따로 둔 폴더"""
     where = folder if os.path.exists(os.path.join(folder, "scene.json")) else os.path.dirname(os.path.normpath(folder))
@@ -102,8 +122,6 @@ def load(folder):
     tools, path = sizes(folder)
     if path is None:
         raise FileNotFoundError(f"공구 치수 파일 tools.json이 없습니다: {folder}")
-    gone, new = removed(), registered()                     # 지우거나 새로 등록한 공구(gt_task.tool_store)
-    tools = {name: v for name, v in tools.items() if name not in gone} | {name: item["hang"] for name, item in new.items()}
     hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
     n = np.array(scene["rack"]["normal"], float)
     n /= np.linalg.norm(n)

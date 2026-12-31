@@ -2,6 +2,7 @@
 import json
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -126,7 +127,7 @@ def test_정리가_드라이버를_못_꽂으면_쇠줄도_두고_홈으로(monk
     seen, homes = [], []
 
     class Move:
-        eyes = None
+        eyes, engaged = None, False
 
         def __init__(self, cfg):
             pass
@@ -160,6 +161,29 @@ def test_정리가_드라이버를_못_꽂으면_쇠줄도_두고_홈으로(monk
     assert done == [] and set(failed) == {"screwdriver", "file"} and seen == [["screwdriver"]] and homes == [1]
 
 
+
+@pytest.mark.parametrize("engaged, stop, wrote", [(False, False, ("lies", "screwdriver", "꽂이", "give_task")), (True, True, ("lost", "screwdriver", []))])
+def test_꽂은_것과_꽂다_멈춘_것을_DB에_적음(monkeypatch, tmp_path, engaged, stop, wrote):
+    """적지 않으면 건넬 때 적은 '작업자 손'이 꽂은 뒤에도 남는다."""
+    rows = []
+
+    def run(jobs):
+        if stop:
+            raise Stop("멈춤")
+        return True
+    move = SimpleNamespace(engaged=engaged, setup=lambda scene: None, run=run, close=lambda: None)
+    task = SimpleNamespace(check_start=lambda: None, state=SimpleNamespace(tell=lambda *_: None), using=lambda move: nullcontext(), go=True,
+                           stuck="잠김" if stop else "", cancel=threading.Event(), note=lambda write, what: write())
+    places = SimpleNamespace(lies=lambda *a: rows.append(("lies", *a)), lost=lambda *a: rows.append(("lost", *a)))
+    t = tidy.Tidying(task, {}, str(tmp_path), places)
+    t.open_eyes, t.go_home, t.opened = lambda: None, lambda: None, lambda kind: move
+    monkeypatch.setattr(stand, "slots", lambda scene: SLOTS)
+    monkeypatch.setattr(stand, "photos", lambda folder: ([], 0.0))
+    with pytest.raises(Stop) if stop else nullcontext():
+        t.stand_up(["screwdriver"], tmp_path)
+    assert rows == [wrote]
+
+
 def test_대답():
     said = tidy.report({"hammer": [3, 4]}, {"file": "이유."}, [], ["screwdriver"])
     assert "망치 걸었어요" in said and "드라이버 꽂이에 꽂았어요" in said and "쇠줄은 못 꽂았어요: 이유." in said
@@ -169,7 +193,7 @@ def test_대답():
 def test_꽂이_공구는_꽂이로_보냄(monkeypatch, action, tool, went):
     calls, told = [], []
     monkeypatch.setattr(give_task.grip, "robot_lock", lambda: threading.Lock())
-    monkeypatch.setattr(give_task, "Places", lambda: SimpleNamespace(state=dict))
+    monkeypatch.setattr(give_task, "Places", lambda: SimpleNamespace(state=dict, chosen_hooks=lambda: None))
     monkeypatch.setattr(give_task.settings, "load", dict)
     monkeypatch.setattr(give_task.tidy, "Tidying", lambda *_: SimpleNamespace(run=lambda t, at: calls.append("tidy") or ({}, {}, []), stood=["file"]))
     task = give_task.GiveTask.__new__(give_task.GiveTask)

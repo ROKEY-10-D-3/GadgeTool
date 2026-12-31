@@ -2,9 +2,12 @@
 import subprocess
 from pathlib import Path
 
+OLD = "--experimental-default-type=module"      # 새 Node에는 없는 옵션이고, 없어도 import를 알아본다
+NODE = ["node", OLD if subprocess.run(["node", OLD, "-e", ""], capture_output=True).returncode == 0 else "--input-type=module", "-e"]
+
 
 def test_board():
-    subprocess.run(["node", "--experimental-default-type=module", "-e", """
+    subprocess.run([*NODE, """
         import assert from "node:assert/strict";
         import { board } from "./board.js";
 
@@ -66,4 +69,41 @@ def test_board():
           assert.deepEqual(sent, {type: "hooks", version: "v",
             hooks: [{id: move ? "h" : null, row: 2, cols: [left, left + 1], kind: "bent"}]});
         }
+    """], cwd=Path(__file__).parents[1] / "static", check=True)
+
+
+def test_꽂이_칸의_상태와_버튼():
+    subprocess.run([*NODE, """
+        import assert from "node:assert/strict";
+        import { board, cup } from "./board.js";
+
+        const nodes = {};
+        const element = () => ({
+          children: [], classList: { toggle() {}, contains() { return false; } }, addEventListener() {},
+          replaceChildren() { this.children = []; }, append(...items) { this.children.push(...items); },
+          setAttribute() {}, toggleAttribute() {}, querySelector() {}, getBoundingClientRect() { return { top: 0 }; },
+        });
+        const get = id => nodes[id] ??= element();
+        globalThis.document = { getElementById: get, createElement: element };
+        globalThis.matchMedia = () => ({ matches: false });
+        const labels = { file: "쇠줄", screwdriver: "드라이버" }, stand = [{ no: 1, tool: "file" }, { no: 2, tool: "screwdriver" }];
+        const now = (...inside) => ({ ok: true, hooks: [], homes: {}, version: "v", stand, lying: inside.map(tool => ({ tool, place: "꽂이" })) });
+        const open = (tool, ...inside) => {
+          const said = [], rack = board(() => true, text => said.push(text));
+          rack.names(labels); rack.show(now(...inside), false); rack.pick(tool);
+          return { said, about: get("about").textContent, buttons: get("acts").children.map(b => b.textContent), acts: get("acts").children };
+        };
+
+        const inside = open("file", "file");
+        assert(!inside.buttons.includes("로봇에게 꽂아 달라고 하기"));
+        inside.acts.find(b => b.textContent === "로봇에게 가져다 달라고 하기").onclick();
+        assert.deepEqual(inside.said, ["쇠줄 가져다줘"]);
+        const blocked = open("screwdriver", "file");
+        assert(blocked.about.includes("쇠줄을 먼저 빼 주세요") && blocked.buttons.includes("꽂이에 꽂혀 있어요"));
+        assert(!open("screwdriver").about.includes("먼저"));
+        assert(open("file").about.includes("드라이버를 먼저 꽂아"));
+        assert(!open("file", "screwdriver").about.includes("먼저"));
+
+        const drawn = cup(now("file"), labels, "file");
+        assert(drawn.includes("꽂혀 있음") && drawn.includes("위치 모름") && drawn.includes('class="cell on"') && drawn.includes("tabindex"));
     """], cwd=Path(__file__).parents[1] / "static", check=True)

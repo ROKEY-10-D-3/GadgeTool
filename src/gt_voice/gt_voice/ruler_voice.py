@@ -30,7 +30,7 @@ import numpy as np
 from rclpy.logging import get_logger
 
 from gt_voice.command import WAKE
-from gt_voice.tools import data_dir
+from gt_voice.tool_repo import data_dir
 
 log = get_logger("ruler_voice")
 

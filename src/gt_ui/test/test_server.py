@@ -33,7 +33,7 @@ def graph(monkeypatch):
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     shelf = Mock(now={"ok": False}, read_at=time.monotonic())
-    shelf.hear.return_value = False
+    shelf.hear.return_value, shelf.able.return_value = False, ["hammer"]
     monkeypatch.setattr("gt_ui.server.Shelf", lambda *_: shelf)
     robot = FakeRobot()
     desk = Desk(robot, FakeLink(), "fake", Points(str(tmp_path / "p.json")), 11.6)

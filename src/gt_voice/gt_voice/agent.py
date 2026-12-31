@@ -7,7 +7,7 @@ import time
 from gt_voice.advice import CUT, CUTTING, LABELS, Seen, WAIT, YES, material_in, pick, ruler_in
 from gt_voice.command import Result
 from gt_voice.talk import tools_in
-from gt_voice.tools import NAMES as TOOL_NAMES
+from gt_voice.tools import BUILT_IN, NAMES as TOOL_NAMES, registered
 
 LIMIT = 15.0
 AGAIN = 'again'          # 명령 대신 짧은 문장을 다시 넣는 제안
@@ -23,8 +23,19 @@ present와 absent는 작업 영역의 사진이나 사용자 말로만 판단한
 책상의 공구를 모두 치우거나 정리해 달라면 tidy_desk, 걸이판을 직접 가서 보고 오라면 check_rack. 자만 hold(고정), release(놓기)할 수 있다. 둘 다 tool은 ruler다.
 '선 그을 동안 잡고 있어', '안 움직이게 해 줘'는 자 고정, '다 그었어'는 놓기다. 칼로 자를 때 자 고정은 거절한다.
 걸이판이나 후크에 무엇이 있는지 물으면 rack_state로 확인하고 ask_user로 답한다. 기록에 없으면 모른다고 한다.
-검은 몽키와 파란 몽키 말고는 공구가 종류마다 하나뿐이다. 이름을 말했으면 어떤 것인지 묻지 말고 propose로 끝낸다.
+{alike}공구가 종류마다 하나뿐이다. 이름을 말했으면 어떤 것인지 묻지 말고 propose로 끝낸다.
 부정, 잡담, 모호한 부탁, 질문은 ask_user로 끝낸다. 나머지는 propose, hang_at, tidy_desk, check_rack 가운데 하나로 끝낸다. 이유와 질문은 짧은 한국어로 쓴다."""
+
+
+def alike():
+    """종류가 같은 공구가 여럿이면 "검은 몽키, 파란 몽키 말고는 ". 등록한 공구도 넣는다."""
+    groups = {'monkey_wrench': ['monkey_wrench', 'monkey_wrench_blue']}
+    for tool, item in registered().items():
+        if tool not in BUILT_IN:
+            groups.setdefault(item.get('kind'), [item.get('kind')]).append(tool)
+    many = [[TOOL_NAMES[t] for t in tools if t in TOOL_NAMES] for tools in groups.values()]
+    names = [name for tools in many if len(tools) > 1 for name in tools]
+    return f'{", ".join(names)} 말고는 ' if names else ''
 
 
 def function(name, description, *keys):
@@ -116,7 +127,7 @@ class Agent:
                 return Result(action=action, tool='' if action in ('hold', 'release') else tool, say=say)
             return Result(ask='필요한 공구와 할 일을 말해 주세요.')
 
-        messages = [{'role': 'system', 'content': PROMPT}, {'role': 'user', 'content': text}]
+        messages = [{'role': 'system', 'content': PROMPT.replace('{alike}', alike())}, {'role': 'user', 'content': text}]
         seen, cutting = Seen(), bool(CUTTING.search(whole) or CUT_WORDS.search(whole))
         while len(calls) < 5:
             left = deadline - time.monotonic()

@@ -51,13 +51,13 @@ export function connect(path, { state, voice = () => {}, done = () => {}, refuse
 }
 
 // 카메라는 화면이 보일 때만 받는다.
-export function camera(image, empty) {
+export function camera(image, empty, path = "/camera", wanted = () => true) {
   let on = false;
   return (ready) => {
-    const want = !document.hidden && !["three", "racked"].some((name) => $("view").classList.contains(name));
+    const want = wanted() && !document.hidden && !["three", "racked"].some((name) => $("view").classList.contains(name));
     if (want !== on) {
       on = want;
-      if (on) image.src = `/camera?${Date.now()}`; else image.removeAttribute("src");
+      if (on) image.src = `${path}?${Date.now()}`; else image.removeAttribute("src");
     }
     image.hidden = !ready;
     empty.hidden = ready;

@@ -28,8 +28,8 @@ LOOKS = {BLUE: (BLACK, "blue", VIVID_BLUE)}
 
 def looks():
     """LOOKS에 새로 등록한 공구(look이 있는 것)를 더하고 지운 공구를 뺀다."""
-    from gt_voice.tools import registered, removed
-    gone, new = removed(), registered()
+    from gt_voice.tools import known
+    gone, new = known()
     out = {name: v for name, v in LOOKS.items() if name not in gone or name in new}
     for name, item in new.items():
         look = item.get("look") or {}

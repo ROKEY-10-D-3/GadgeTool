@@ -222,3 +222,34 @@ def test_외력은_보는_쪽이_있을_때만_묻고_답이_없어도_막히지
     link.watchers = 0
     ui.timers["watch_force"]()
     assert "tool_force" not in ui.subs
+
+
+def test_웹캠은_보는_동안만_랜으로_주고받음(monkeypatch):
+    from gt_bringup import camera_share
+    from gt_control import webcam_stream
+    robot, team, laptop, made = Node(), Node(), Node(), {}
+
+    class Stream:
+        def __init__(self, wanted, show, quality):
+            made.update(wanted=wanted, show=show)
+
+        def start(self):
+            return self
+    monkeypatch.setattr(webcam_stream, "WebcamStream", Stream)
+    laptop.count_publishers = lambda name: 0
+    camera_share.share_webcam(robot, team)
+    pub = team.pubs["webcam_view/compressed"]
+    link = RosLink(laptop, lan=True)
+    link.watch_webcam()
+    assert "webcam_view/compressed" not in laptop.subs and "camera_share" in link.webcam.state()["note"]
+    made["show"](b"jpeg")
+    assert not pub.publish.called and not made["wanted"]()                  # 볼 사람이 없으면 보내지 않는다
+    link.webcam.viewers = pub.get_subscription_count.return_value = 1
+    link.watch_webcam()
+    check(pub, laptop.subs["webcam_view/compressed"])
+    made["show"](b"jpeg")
+    laptop.subs["webcam_view/compressed"].callback(pub.publish.call_args.args[0])
+    assert link.webcam.jpeg == b"jpeg" and link.webcam.state() == {"ok": True, "note": ""}
+    link.webcam.viewers = 0
+    link.watch_webcam()
+    assert "webcam_view/compressed" not in laptop.subs

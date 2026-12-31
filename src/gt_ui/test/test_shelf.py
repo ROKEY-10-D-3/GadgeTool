@@ -34,7 +34,7 @@ class Memory(Places):
             raise PlaceError("DB에 연결하지 못했습니다.")
         return {"hooks": [{"id": i, "no": n, "row": self.board.hooks[i]["row"], "cols": self.board.hooks[i]["cols"], "state": FULL if any(i in h for h in self.hangs.values()) else EMPTY,
                            "tools": [{"tool": t} for t, h in self.hangs.items() if i in h]} for i, n in self.no.items()],
-                "homes": {t: list(h) for t, h in self.homes.items() if h}, "lost": [], "lying": [{"tool": t, "place": "책상", "seen_at": 0} for t in self.lying],
+                "homes": {t: list(h) for t, h in self.homes.items() if h}, "lost": [], "lying": [{"tool": t, "place": getattr(self, "spot", {}).get(t, "책상"), "seen_at": 0} for t in self.lying],
                 "blocks": list(self.pairs)}
 
     def renumber(self, hook, no):
@@ -78,9 +78,10 @@ class Memory(Places):
         self.pairs = [p for p in self.pairs if tool not in (p["front"], p["back"])]
 
     def lies(self, tool, place, by):
-        assert (place, by) == ("책상", "사람")
+        assert place in ("책상", "꽂이") and by == "사람"
         self.lost(tool, [])
         self.lying.add(tool)
+        self.spot = {**getattr(self, "spot", {}), tool: place}
 
     def empty(self, hook):
         for t in list(self.hangs):
@@ -138,6 +139,23 @@ def test_말한_방식이_달라도_묻지_않고_정한_방식으로_함(desk):
     assert kind == "error" and why == "드라이버는 꽂이에 꽂아 두는 공구인데 제가 아직 못 해요. 직접 꽂아 주세요." and len(desk.sent) == 1
 
 
+def test_꽂이에_있는_것을_적고_말함(desk, monkeypatch):
+    from gt_task import stand
+    monkeypatch.setattr(stand, "slots", lambda folder: {1: None, 2: None})
+    desk.shelf.look()
+    assert desk.shelf.now["stand"] == [{"no": 1, "tool": "file"}, {"no": 2, "tool": "screwdriver"}]
+    assert hear(desk, "꽂이에 뭐 있어?")[1][1] == "꽂이에 꽂혀 있다고 기록된 공구가 없어요."
+    assert hear(desk, "드라이버 꽂이에 꽂혀 있어")[1] == ("ask", "드라이버가 꽂이에 꽂혀 있다고 기록할까요?")
+    assert hear(desk, "응")[1] == ("command", "드라이버가 꽂이에 꽂혀 있다고 기록했어요.")
+    assert hear(desk, "드라이버 어디 있어?")[1][1].startswith("드라이버는 꽂이에 꽂혀 있어요.")
+    assert hear(desk, "꽂이에 뭐 있어?")[1][1].startswith("꽂이에 드라이버 있어요.")
+    assert "드라이버" not in hear(desk, "정리해 줘")[1][1]                      # 제자리에 있다
+    assert hear(desk, "망치 꽂이에 있어")[1] == ("error", "망치는 꽂이에 정해진 칸이 없어요.")
+    with pytest.raises(PlaceError):
+        desk.shelf.stands("hammer")
+    assert desk.sent == [] and {"hammer", "screwdriver", "file"} <= set(desk.shelf.able()) and not {"pliers", "ruler", "cutter"} & set(desk.shelf.able())
+
+
 def test_꽂이가_있으면_드라이버를_꽂고_뽑음(desk, monkeypatch):
     """꽂이 공구는 후크 기록이 없어도, 책상에 있다고 적혀 있어도 보낸다."""
     from gt_task import stand
@@ -174,7 +192,7 @@ def test_이미_다른_공구가_있으면_보내지_않음(desk):
 def test_실제_모드에서는_동작을_알림(desk):
     desk.mode = "real"
     desk.shelf.home("wrench", [A])
-    assert "tool_task가 켜져 있으면 확인 후 로봇이 움직입니다." in hear(desk, "렌치 걸어놔")[1][1]
+    assert "로봇이 움직이니 떨어져 주세요." in hear(desk, "렌치 걸어놔")[1][1]
 
 
 def test_다른_말은_넘김(desk):

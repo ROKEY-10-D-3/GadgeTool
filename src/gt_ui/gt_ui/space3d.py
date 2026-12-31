@@ -11,10 +11,11 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from gt_control import settings
+from gt_control import holder_plan, settings
 from gt_control.clean_map import DOT
 from gt_control.hook_find import HOLE
 from gt_control.space import ARM_BALLS, TOOL_BALLS, body
+from gt_task.places import NAMES, STAND
 from gt_ui import hooks, seen, shell
 from rclpy.logging import get_logger
 
@@ -221,6 +222,26 @@ def hardware(found):
     return b"".join(parts)
 
 
+def cup(slots, table):
+    """꽂이의 벽과 바닥. 기운 것은 1도 안팎이라 똑바로 세워 그린다"""
+    wall, cells = holder_plan.WALL, sorted(slots.values(), key=lambda s: s.center[0])
+    sides = [(s.center[:2] - np.array(s.inner) / 2, s.center[:2] + np.array(s.inner) / 2) for s in cells]
+    low, high = np.min([a for a, _ in sides], 0) - wall, np.max([b for _, b in sides], 0) + wall
+    top = max(s.center[2] for s in cells)
+    boxes = [((low[0], y, table), (high[0], y + wall, top)) for y in (low[1], high[1] - wall)]
+    edges = [low[0], *(v for a, b in sides for v in (a[0], b[0])), high[0]]
+    boxes += [((x, low[1] + wall, table), (X, high[1] - wall, top)) for x, X in zip(edges[::2], edges[1::2]) if X > x]
+    boxes += [((*a, table), (*b, max(table + 1, s.center[2] - s.depth))) for s, (a, b) in zip(cells, sides)]
+    return b"".join(face(shell.box(np.subtract(b, a)) + np.add(a, b) / 2, (126, 146, 176)) for a, b in boxes)
+
+
+def scanned(slots, table, saved):
+    """저장해 둔 맵에 꽂이가 찍혀 있는지. 꽂이를 달기 전에 찍은 맵일 수 있다"""
+    points = np.frombuffer(saved, ROW)["p"] * 1000
+    return all(np.sum((np.abs(points[:, :2] - s.center[:2]) < np.array(s.inner) / 2 + holder_plan.WALL).all(1)
+                      & (points[:, 2] > table + 20) & (points[:, 2] < s.center[2] + 15)) > 200 for s in slots.values())
+
+
 def sources(mode, clean, saved, camera, growing):
     if camera is not None or growing is not None:
         age = camera if camera is not None else growing
@@ -255,6 +276,7 @@ class Space3D:
         self.pose, self.shape = None, b""
         self.bent, self.skin = None, b""
         self.hooks, self.labels, self.note, self.found = b"", [], "", []
+        self.cup, self.cup_at, self.cup_seen = b"", None, False
 
     def load(self):
         """화면을 열 때마다 부른다. 맵을 바꿨으면 다시 읽는다."""
@@ -266,7 +288,20 @@ class Space3D:
         except (OSError, ValueError, KeyError, TypeError, IndexError) as why:
             self.clean = b""
             get_logger("ui_space").error(f"작업장 면을 만들지 못했습니다: {why!r}")
+        self.load_cup()
         self.load_hooks()
+
+    def load_cup(self):
+        self.cup, self.cup_at, self.cup_seen = b"", None, False
+        if not (hooks.FOLDER / "holders.json").is_file():
+            return
+        try:
+            slots = holder_plan.load(hooks.FOLDER)[0]
+            table = json.loads((hooks.FOLDER / "scene.json").read_text())["table_setting"]
+            self.cup, self.cup_seen = cup(slots, table), scanned(slots, table, self.saved)
+            self.cup_at = (np.mean([s.center for s in slots.values()], axis=0) / 1000).round(4).tolist()
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as why:
+            get_logger("ui_space").error(f"꽂이를 그리지 못했습니다: {why!r}")
 
     def load_hooks(self):
         try:
@@ -313,7 +348,10 @@ class Space3D:
         tools = seen.labels(self.desk.link.seen_tools())
         shelf = self.desk.shelf.now
         named = hooks.numbered(self.found, shelf) if shelf["ok"] else self.labels
+        if self.cup_at:
+            inside = [NAMES[r["tool"]] for r in shelf.get("lying", []) if r["place"] == STAND] if shelf["ok"] else []
+            named = named + [{"text": "꽂이" + (f" · {', '.join(inside)}" if inside else ""), "at": self.cup_at}]
         practice = "공구는 연습용" if tools and self.desk.mode == "fake" else ""
-        parts = self.saved, live, robot, self.hooks, self.shell(), self.clean, fresh
+        parts = self.saved, live, robot, self.hooks + self.cup, self.shell(), self.clean, fresh
         return parts, {"map": text, "live": bool(live or fresh), "robot": bool(robot),
-                       "hooks": self.note, "practice": practice, "labels": named + tools}
+                       "cup": {"at": self.cup_at, "corners": len(self.cup) // shell.CORNER.itemsize, "seen": self.cup_seen}, "hooks": self.note, "practice": practice, "labels": named + tools}

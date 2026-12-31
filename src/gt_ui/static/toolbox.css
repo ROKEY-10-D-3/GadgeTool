@@ -1,0 +1,37 @@
+/* 공구 값을 보고 고치는 화면. 왼쪽은 목록, 오른쪽은 고른 공구다. */
+body { display: flex; flex-direction: column; height: 100dvh; padding: 14px; gap: 12px; background: #e9eeeb; font-size: 16px; }
+header { display: flex; align-items: center; gap: 16px; } h1 { font-size: 22px; } a { color: var(--ink); font-size: 15px; }
+#where { margin-left: auto; color: var(--soft); font-size: 14px; } #where.bad { color: var(--stop); font-weight: 700; }
+#error { padding: 10px 14px; background: var(--stop); color: #fff; border-radius: 8px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 12px; }
+main > nav, #card { background: #fff; border-radius: 12px; padding: 14px; overflow: auto; }
+main > nav { display: flex; flex-direction: column; gap: 10px; }
+button { min-height: 42px; padding: 0 16px; border-radius: 8px; background: #dfe8e3; font-weight: 700; }
+.main { background: var(--ink); color: #fff; } .danger { background: none; color: var(--stop); box-shadow: inset 0 0 0 2px var(--stop); }
+input, select { min-height: 42px; width: 100%; padding: 0 10px; border: 1px solid var(--soft); border-radius: 8px; background: #fff; }
+input:invalid { border-color: var(--stop); }
+.hint, small { color: var(--soft); font-size: 14px; font-weight: 400; }
+
+#list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+#list button { width: 100%; min-height: 56px; padding: 6px 10px; display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 10px; text-align: left; background: none; }
+#list button:hover { background: var(--plate); } #list button[aria-current=true] { background: var(--ink); color: #fff; }
+#list button[aria-current=true] small { color: var(--enamel); }
+#list svg { width: 26px; height: 42px; fill: var(--dot, var(--shadow)); } #list [aria-current=true] svg { fill: var(--dot, #fff); }
+#list small { display: block; } #list .gone { opacity: .55; }
+.mark { padding: 1px 8px; border-radius: 10px; background: var(--signal); color: var(--ink); font-size: 13px; font-weight: 700; white-space: nowrap; }
+
+#card h2 { font-size: 24px; } #card h2 small { margin-left: 8px; }
+#card h3 { font-size: 16px; margin: 20px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 16px; }
+label > span { display: block; margin-bottom: 4px; font-size: 14px; font-weight: 600; }
+label .lent { color: #8a5a00; font-weight: 600; } label.changed input, label.changed select { border: 2px solid var(--ink); background: #fff8dd; }
+.colors { display: flex; flex-wrap: wrap; gap: 8px; } .colors button { display: flex; align-items: center; gap: 8px; padding: 0 12px; font-weight: 600; background: var(--plate); }
+.colors button[aria-pressed=true] { box-shadow: inset 0 0 0 3px var(--ink); } .colors i { width: 18px; height: 18px; border-radius: 50%; background: var(--dot, transparent); border: 1px solid #17332c55; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.push { margin-left: auto; }
+.box { margin: 12px 0 0; padding: 10px 14px; border-radius: 8px; background: var(--plate); } .box.warn { background: #fff3c9; } .box ul { margin: 4px 0; padding-left: 20px; }
+
+dialog { border: 0; border-radius: 12px; padding: 24px; width: min(560px, 92vw); color: var(--ink); }
+dialog::backdrop { background: rgb(23 51 44 / .6); } dialog h2 { font-size: 20px; margin-bottom: 8px; }
+dialog dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; margin: 10px 0; max-height: 40vh; overflow: auto; } dialog dd { margin: 0; font-weight: 700; text-align: right; }
+@media (max-width: 800px) { body { height: auto; } main { grid-template-columns: 1fr; } main > nav { max-height: 45vh; } }

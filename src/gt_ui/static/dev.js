@@ -1,28 +1,28 @@
-// 개발 화면. 무엇이 꺼져 있는지, 로봇이 무엇을 하는지, 걸이판 기록이 어떤지만 보여 준다.
+// 개발 화면. 무엇이 꺼져 있는지, 로봇이 무엇을 하는지, 카메라와 3D에 무엇이 보이는지 보여 준다.
 import "./examples.js";
 import { $, camera, connect, ear_text, notice } from "./common.js";
-import { PITCH, at, figure } from "./board.js";
 import { force, microphone } from "./graph.js";
 import { overlay } from "./seen.js";
+import { three } from "./view.js";
 
 const MODES = { fake: "연습용 · 로봇 연결 안 함", virtual: "가상 로봇", remote: "유선으로 로봇 PC를 보는 모드", real: "로봇 PC에서 실행" };
 const show = camera($("image"), $("empty")), mark = overlay($("image"));
-const { tools, code } = await (await fetch("/setup")).json();
+let webcam = { ok: false, note: "" }, resting = false;      // resting: 사람이 웹캠을 껐다
+const watch = camera($("webcam"), $("webcam-empty"), "/webcam", () => !resting);
+three();
+const { code } = await (await fetch("/setup")).json();
 $("code").textContent = code;
 const hear = microphone($("mic"), $("mic-note")), push = force($("push"), $("push-now"), $("push-note"));
 let mode = "";
-let drawn = "", rows = "", mic = null, health = [], heard = {}, kind = "", checked = 0;
+let rows = "", mic = null, health = [], heard = {}, kind = "";
 
 const make = (tag, text = "", look = "") => Object.assign(document.createElement(tag), { textContent: text, className: look });
-const when = (t) => new Date(t * 1000).toLocaleString("ko", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-
 const ago = (s) => s < 60 ? `${Math.floor(s)}초` : s < 3600 ? `${Math.floor(s / 60)}분` : s < 86400 ? `${Math.floor(s / 3600)}시간` : `${Math.floor(s / 86400)}일`;
 
-function old() {                            // 시간은 기록이 그대로여도 흐르므로 따로 본다
-  const age = Date.now() / 1000 - checked, bad = checked && age >= 600;
-  $("rack-old").hidden = !bad;
-  const text = bad ? `${ago(age)} 전 기록이 있어요. 시작 전에 실물과 비교하세요.` : "";
-  if ($("rack-old").textContent !== text) $("rack-old").textContent = text;
+function film() {
+  watch(webcam.ok && !resting);
+  const text = resting ? "웹캠을 껐어요" : webcam.note || "웹캠 화면을 기다리고 있어요";
+  if ($("webcam-empty").textContent !== text) $("webcam-empty").textContent = text;
 }
 
 function links() {
@@ -38,34 +38,6 @@ function links() {
     if (!h.ok && h.fix) row.append(make("code", h.fix));
     return row;
   }));
-}
-
-function rack(now) {
-  const key = JSON.stringify(now);
-  if (key === drawn) return;
-  drawn = key;
-  $("rack").toggleAttribute("hidden", !now.ok);
-  $("rack-note").classList.toggle("fine", now.ok);
-  if (!now.ok) { checked = 0; $("rack-note").textContent = now.note; $("hung").textContent = ""; return; }
-  const where = (name) => now.hooks.filter((h) => h.tools.some((t) => t.tool === name));
-  const homes = (name) => now.hooks.filter((h) => (now.homes[name] || []).includes(h.id));
-  const nos = (hooks) => hooks.map((h) => h.no).sort((a, b) => a - b).join(", ") + "번";
-  let out = '<rect class="sheet" x="-18" y="-18" width="514" height="514" rx="4"/>';
-  for (let i = 0; i < 400; i++) out += `<circle class="pin" cx="${(i % 20) * PITCH}" cy="${Math.floor(i / 20) * PITCH}" r="3"/>`;
-  for (const name of Object.keys(now.homes)) if (nos(homes(name)) !== nos(where(name))) out += figure(name, homes(name).map(at), "home");
-  const names = [...new Set(now.hooks.flatMap((h) => h.tools.map((t) => t.tool)))];
-  for (const name of names) out += figure(name, where(name).map(at), "hung");
-  for (const h of now.hooks) {
-    const [x, y] = at(h);
-    out += `<circle class="rod" cx="${x}" cy="${y}" r="5"/><circle class="badge ${h.state === "확인 못 함" ? "unknown" : ""}" cx="${x}" cy="${y - 24}" r="13"/><text x="${x}" y="${y - 18.5}">${h.no}</text>`;
-  }
-  $("rack").innerHTML = out;                // 서버가 만든 번호와 정해진 이름만 들어간다
-  const times = [...now.hooks.map((h) => h.checked_at), ...now.hooks.flatMap((h) => h.tools.map((t) => t.seen_at)), ...now.lying.map((t) => t.seen_at)].filter(Boolean);
-  const unknown = now.hooks.filter((h) => h.state === "확인 못 함" && !h.tools.length).map((h) => h.no);
-  checked = times.length ? Math.min(...times) : 0;
-  $("rack-note").textContent = (times.length ? `DB 기록 · 마지막 확인 ${when(Math.max(...times))}` : "아직 확인한 기록이 없어요.") +
-    (unknown.length ? ` · ${unknown.join(", ")}번은 확인 못 함` : "") + " · 옅은 그림은 정한 자리";
-  $("hung").textContent = [...names.map((n) => `${tools[n] || n}: ${nos(where(n))}`), ...now.lying.map((t) => `${tools[t.tool] || t.tool}: ${t.place}`)].join(" · ");
 }
 
 function add(item) {
@@ -93,7 +65,7 @@ const send = connect("/ws/user", {
     const task = now.task || (blind ? "공구 작업 상태를 받지 못해 알 수 없어요" : "하는 일이 없어요");
     if ($("task").textContent !== task) $("task").textContent = task;
     show(now.camera); mark(now.seen, now.mode === "fake");
-    rack(now.shelf); old();
+    webcam = now.webcam; film();
     const log = $("log"), low = log.scrollHeight - log.scrollTop - log.clientHeight < 40;       // 위를 읽는 중이면 그대로 둔다
     const fresh = [...now.turns, ...now.events].sort((a, b) => a.id - b.id);
     for (const item of fresh) add(item);
@@ -132,6 +104,12 @@ $("write").onsubmit = (event) => {
   $("write").classList.remove("ready");
 };
 for (const button of document.querySelectorAll("[data-say]")) button.onclick = () => write(button.dataset.say);
+$("webcam-off").onclick = () => {
+  resting = !resting;
+  $("webcam-off").textContent = resting ? "켜기" : "끄기";
+  $("webcam-off").setAttribute("aria-pressed", resting);
+  film();
+};
 $("speak").onclick = () => send({ type: "talk" });
 $("wake").onclick = () => send({ type: "wake", on: !heard.wake });
 $("mute").onclick = () => send({ type: "mute", on: !heard.muted });

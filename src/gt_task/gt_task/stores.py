@@ -1,23 +1,35 @@
 """공구마다 정한 정리 방식과, 말한 후크 번호를 실제로 걸 자리로 바꾸는 규칙(docs/places.md). 로봇은 움직이지 않는다.
 
-방식과 처음 자리는 docs/scene/stores.json에 있다. DB에 정한 자리(HOME)가 있으면 그것이 먼저다."""
+방식과 처음 자리는 docs/scene/stores.json에 있다. 등록한 공구의 방식은 MongoDB의 store가 먼저다. DB에 정한 자리(HOME)가 있으면 그것이 먼저다."""
 import json
 import os
 import re
 
+from gt_control import hang
 from gt_task.places import EMPTY, FULL, SCENE, PlaceError, named
 from gt_task.rack_words import told
+from gt_voice.tools import known
 
 HOW = {"hook": ("거는", "걸어 두는", "걸어"), "holder": ("꽂는", "꽂이에 꽂아 두는", "꽂아"), "desk": ("책상에 놓는", "책상에 놓아 두는", "놓아")}
 
 
 def load(folder=SCENE):
+    """{공구: {"how", "spots"}}. 연습용으로 stores.json을 따로 둔 폴더는 그 파일만 본다."""
+    table, path = written(folder)
+    if path and os.path.realpath(path) == os.path.join(os.path.dirname(hang.SIZES), "stores.json"):
+        gone, new = known()
+        table = {t: v for t, v in table.items() if t not in gone}
+        table |= {t: {**table.get(t, {}), "how": item["store"]} for t, item in new.items() if item.get("store") in HOW}
+    return table
+
+
+def written(folder):
     for where in (folder, SCENE):                                # 시험용과 옛 배치 폴더에는 없다
         path = os.path.join(str(where), "stores.json")
         if os.path.exists(path):
             with open(path) as f:
-                return json.load(f)
-    return {}
+                return json.load(f), path
+    return {}, None
 
 
 def table(board):
