@@ -15,10 +15,15 @@ STRAIGHT, LEFT, RIGHT = "r2c9-10", "r2c15-16", "r2c17-18"
 
 
 @pytest.mark.parametrize("text, want", [
-    ("망치는 23번 사이에 걸어놔", ("home", "hammer", [2, 3])), ("망치는 2, 3번 사이에 걸어 놔", ("home", "hammer", [2, 3])),
-    ("망치 2번하고 3번에 걸어줘", ("home", "hammer", [2, 3])), ("망치는 이삼번 사이에 둬", ("home", "hammer", [2, 3])),
-    ("렌치 자리는 1번이야", ("home", "wrench", [1])), ("렌치는 일번 후크에 걸어둬", ("home", "wrench", [1])),
-    ("렌치는 1번 후크", ("home", "wrench", [1])), ("몽키렌치 2번에 둬", ("home", "monkey_wrench", [2])),
+    ("망치는 23번 사이에 걸어놔", ("return", "hammer", [2, 3])), ("망치는 2, 3번 사이에 걸어 놔", ("return", "hammer", [2, 3])),
+    ("망치 2번하고 3번에 걸어줘", ("return", "hammer", [2, 3])), ("망치는 이삼번 사이에 둬", ("return", "hammer", [2, 3])),
+    ("렌치 자리는 1번이야", ("home", "wrench", [1])), ("렌치는 일번 후크에 걸어둬", ("return", "wrench", [1])),
+    ("렌치는 1번 후크", ("home", "wrench", [1])), ("몽키렌치 2번에 둬", ("return", "monkey_wrench", [2])),
+    ("망치 3번 자리에 걸어줘", ("return", "hammer", [3])), ("아니, 망치 2번에 걸어", ("return", "hammer", [2])), ("망치 3번에 꽂아줘", ("return", "hammer", [3])),
+    ("앞으로 망치는 3번에 걸어", ("home", "hammer", [3])), ("망치 자리는 3번에 걸어줘", ("home", "hammer", [3])), ("망치 자리 2번으로 정해줘", ("home", "hammer", [2])),
+    ("망치 걸이대에 걸어줘", ("return", "hammer", [])), ("망치 작업대에 걸어줘", ("return", "hammer", [])), ("망치 걸이대 3번에 걸어줘", ("return", "hammer", [3])),
+    ("작업판에 망치 걸어줘", ("return", "hammer", [])), ("망치 작업대에 갖다 놔", None), ("망치 걸이대에 걸지 마", None),
+    ("망치 꽂아줘", ("return", "hammer", [])), ("드라이버 끼워줘", None),
     ("망치 걸어놔", ("return", "hammer", [])), ("망치 보관해", ("return", "hammer", [])), ("망치 보관해줘", ("return", "hammer", [])),
     ("망치 좀 걸어 줘.", ("return", "hammer", [])), ("커터칼 정리해줘", ("return", "cutter", [])), ("망치 갖다 놔", ("return", "hammer", [])),
     ("망치 원래 자리에 걸어놔", ("return", "hammer", [])), ("망치를 제자리에 걸쳐둬", ("return", "hammer", []))])
@@ -27,7 +32,7 @@ def test_걸이에_관한_말(text, want):
 
 
 @pytest.mark.parametrize("text", ["망치 줘", "망치 갖다줘", "망치 가져다줘", "망치 가져다주세요", "망치 걸지 마", "망치 걸어놓지 마", "망치는 2번에 걸지 마", "멈춰", "이거 고정해줘", "",
-                                  "망치", "오늘 회의 정리해줘", "망치 2번 줘", "2번에 걸어놔"])
+                                  "망치 3번에 걸어?", "앞으로 망치는 3번에 걸어?", "망치 자리는 3번이야?", "아니, 정리해", "망치", "오늘 회의 정리해줘", "망치 2번 줘", "2번에 걸어놔"])
 def test_다른_말은_건드리지_않음(text):
     assert p.understand(text, ALIASES, {1, 2, 3}) is None
 
@@ -45,11 +50,16 @@ def test_몽키_걸기():
         kind, ask, nos = p.understand(text, aliases, {2})
         assert kind == "ask" and not nos and "검은 몽키" in ask and "파란 몽키" in ask
     assert p.understand("파란 몽키 걸어줘", aliases, {2}) == ("return", blue, [])
-    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("home", black, [2])
+    assert p.understand("검은 몽키 2번에 걸어줘", aliases, {2}) == ("return", black, [2])
 
 
 def test_23번이_진짜_있으면_23번이다():
-    assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("home", "hammer", [23])
+    assert p.understand("망치 23번에 걸어놔", ALIASES, {2, 3, 23}) == ("return", "hammer", [23])
+
+
+def test_이름_없이_자리만_고쳐_말함():
+    for text in ("아니, 2번에 걸어", "2번에 걸어줘"):
+        assert p.understand(text, ALIASES, {1, 2, 3}, "hammer") == ("return", "hammer", [2])
 
 
 def test_번호는_마주_봤을_때_왼쪽부터():
@@ -249,13 +259,13 @@ def test_가려진_망치와_빈_후크(rack):
 
 
 def test_책상에서_겹치고_경로가_갈림(rack):
-    rack.graph.run.return_value = [[["wrench", "hammer"], ["scissors", "hammer"], ["saw", "scissors"], ["saw", "wrench"]]]
-    rack.state()["lying"] = [{"tool": t, "place": "책상", "seen_at": 999} for t in ("hammer", "wrench", "scissors", "saw")]
+    rack.graph.run.return_value = [[["wrench", "hammer"], ["square", "hammer"], ["saw", "square"], ["saw", "wrench"]]]
+    rack.state()["lying"] = [{"tool": t, "place": "책상", "seen_at": 999} for t in ("hammer", "wrench", "square", "saw")]
     plan = rack.take_plan("hammer")
     names = [s["tool"] for s in plan]
-    assert names[0] == "saw" and names[-1] == "hammer" and set(names[1:3]) == {"wrench", "scissors"}
-    assert plan[names.index("scissors")] == {"tool": "scissors", "from": [], "to": "table"}
-    assert p.NAMES["scissors"] == "가위" and BOARD.fit("scissors", [LEFT])[0] is None
+    assert names[0] == "saw" and names[-1] == "hammer" and set(names[1:3]) == {"wrench", "square"}
+    assert plan[names.index("square")] == {"tool": "square", "from": [], "to": "table"}
+    assert p.NAMES["square"] == "직각자" and BOARD.fit("square", [LEFT])[0] is None
 
 
 @pytest.mark.parametrize("pairs, why", [
@@ -374,3 +384,17 @@ def test_후크_자리를_맞바꿀_때_번호와_노드가_따라감():
     assert move["moves"] == [{"src": LEFT, "dest": RIGHT}, {"src": RIGHT, "dest": LEFT}]
     hooks, = [args["rows"] for query, args in queries if "SET h.no = r.no" in query]
     assert {h["id"]: h["no"] for h in hooks} == {STRAIGHT: 1, LEFT: 3, RIGHT: 2}
+
+
+def test_후크_하나에_거는_공구를_두_곳에_적지_않음():
+    from unittest.mock import Mock
+    from gt_task.places import Board, PlaceError, Places
+    graph, board = Mock(), Board()
+    rack = object.__new__(Places)
+    rack.graph, rack.board, rack.state = graph, board, lambda: {"hooks": []}
+    with pytest.raises(PlaceError, match="검은 몽키는 후크 하나"):
+        rack.hung("monkey_wrench", board.order[2:4], "사람")
+    assert not graph.run.called
+    rack.hung("hammer", board.order[2:4], "사람")
+    rack.hung("monkey_wrench", board.order[2:3], "사람")
+    assert graph.run.call_count == 2

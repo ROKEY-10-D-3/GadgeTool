@@ -94,12 +94,12 @@ class FakeLink(Link):
         super().__init__()
         self.turn = 0
 
-    def send(self, action, tool):
+    def send(self, action, tool, hooks=()):
         self.turn += 1
         if action.startswith("deliver"):
             threading.Thread(target=self.play, args=(self.turn,), daemon=True).start()
         else:
-            self.task = {"cancel": "취소함", "stop": "멈춤", "hold": "자를 누르는 중", "release": "자를 놓음",
+            self.task = {"cancel": "취소함", "stop": "멈춤", "check": "걸이판을 보는 시늉", "hold": "자를 누르는 중", "release": "자를 놓음",
                          "return": f"{TOOLS.get(tool, tool)} 거는 시늉"}[action]
         return 1
 
@@ -219,7 +219,7 @@ class RosLink(Link):
     def sent(self, action, tool, before):
         if action in ("stop", "cancel"):
             self.reply = object()
-        elif action in ("deliver", "deliver_left", "deliver_right", "return"):
+        elif action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
             self.pending.append((time.monotonic(), before, action, tool))
 
     def task_state(self):
@@ -242,14 +242,14 @@ class RosLink(Link):
         why = "기록을 확인해야 해서" if kind == "잠김" else "공구를 옮기는 중이라"
         return why + " 지금 위치를 확신할 수 없어요."
 
-    def send(self, action, tool):
+    def send(self, action, tool, hooks=()):
         """명령을 보내고, 받을 노드가 몇 개인지 돌려준다."""
         count = self.listeners()
         command = (action, tool)
         self.mine.append(command)
         before = self.reply
         try:
-            self.pub.publish(self.kind(action=action, tool=tool))
+            self.pub.publish(self.kind(action=action, tool=tool, **({'hooks': list(hooks)} if hooks else {})))
         except Exception:
             # 보내지 못한 명령 때문에 다른 화면의 멈춤을 메아리로 보지 않는다.
             try:
@@ -269,7 +269,7 @@ class RosLink(Link):
             return True
         if not self.bridge():
             return False
-        if action in ("deliver", "deliver_left", "deliver_right", "return"):
+        if action in ("deliver", "deliver_left", "deliver_right", "return", "check"):
             return time.monotonic() - self.tasks.get("tool_task", (-9.0,))[0] < 3
         return True if action in ("stop", "cancel") else None      # ruler_task는 상태를 보내지 않는다
 

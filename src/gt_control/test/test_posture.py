@@ -1,17 +1,23 @@
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from gt_control import posture as p
-from gt_control.auto_calib import forward
-from gt_control.space import joints
+from gt_control.auto_calib import LINKS, forward
 from gt_control.tool_shoot import HOME
 
 TABLE = 11.6
 
 
-def test_빠른_계산이_원래_계산과_같음():
+def test_관절_계산이_URDF를_그대로_이은_것과_같음():
     for q in np.random.default_rng(0).uniform(-180, 180, (50, 6)):
-        assert np.allclose(joints(q), forward(q), atol=1e-9)
+        T = np.eye(4)
+        for (xyz, rpy), a, got in zip(LINKS, q, forward(q)):
+            L = np.eye(4)
+            L[:3, :3] = (Rotation.from_euler("xyz", rpy, degrees=True) * Rotation.from_euler("z", a, degrees=True)).as_matrix()
+            L[:3, 3] = xyz
+            T = T @ L
+            assert np.allclose(got, T, atol=1e-9)
 
 
 def test_여덟_자세가_모두_같은_손_위치를_만듦():

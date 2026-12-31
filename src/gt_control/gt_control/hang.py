@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import numpy as np
 from rclpy.logging import get_logger
+from scipy.spatial.distance import cdist
 from scipy.spatial.transform import Rotation
 
 from gt_control.auto_calib import forward
@@ -23,6 +24,7 @@ from gt_control.grasp import RUBBER, tip_length
 from gt_control.posture import FLOOR, LIMIT, SELF, floor_gap, follow, problem, solutions, turn
 from gt_control.space import ARM, balls, between, body, own_gap
 from gt_control.tool_shoot import HOME, TCP_LENGTH
+from gt_voice.tools import registered, removed
 
 log = get_logger("hang")
 
@@ -100,6 +102,8 @@ def load(folder):
     tools, path = sizes(folder)
     if path is None:
         raise FileNotFoundError(f"공구 치수 파일 tools.json이 없습니다: {folder}")
+    gone, new = removed(), registered()                     # 지우거나 새로 등록한 공구(gt_task.tool_store)
+    tools = {name: v for name, v in tools.items() if name not in gone} | {name: item["hang"] for name, item in new.items()}
     hole = {(h["row"], h["col"]): np.array(h["xyz"], float) for h in scene["holes"]["list"]}
     n = np.array(scene["rack"]["normal"], float)
     n /= np.linalg.norm(n)
@@ -312,7 +316,7 @@ def gap(q, rack, sticks, others=()):
     """손과 팔이 걸이판(끝없는 면으로 봄)과 후크, 걸려 있는 공구들에서 떨어진 거리"""
     c, r = body(q, PARTS)
     board = ((c - rack.hooks[0][1]) @ rack.n - r).min()
-    return float(min(board, *[(np.linalg.norm(c[:, None] - Q[None], axis=2) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
+    return float(min(board, *[(cdist(c, Q) - r[:, None]).min() - w for Q, w in [(sticks, 0.0), *others]]))
 
 
 def fingers(q, wide):
@@ -327,7 +331,7 @@ def finger_gap(q, wide, rack, sticks, others=()):
     """두 손가락이 (걸이판, 후크와 걸려 있는 공구들)에서 떨어진 거리"""
     P = fingers(q, wide)
     board = float(((P - rack.hooks[0][1]) @ rack.n).min() - FINGER)
-    near = [np.inf] + [float(np.linalg.norm(P[:, None] - Q[None], axis=2).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
+    near = [np.inf] + [float(cdist(P, Q).min() - FINGER - r) for Q, r in [(sticks, ROD / 2), *others] if len(Q)]
     return board, min(near)
 
 

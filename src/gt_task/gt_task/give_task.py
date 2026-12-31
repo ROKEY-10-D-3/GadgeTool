@@ -1,4 +1,4 @@
-"""말이나 글로 받은 공구를 걸이판에서 찾아 빼서, 홈포즈에서 사람이 당기면 놓는다. '정리해'라고 하면 책상의 공구를 다 건다. 실제 로봇이 움직인다.
+"""말이나 글로 받은 공구를 걸이판에서 찾아 빼서, 홈포즈에서 사람이 당기면 놓는다. '정리해'라고 하면 책상의 공구를 다 걸고, 드라이버와 쇠줄은 꽂이에 꽂는다. 실제 로봇이 움직인다.
 
 tool_task 대신 켠다. 둘을 같이 켜면 로봇이 명령을 두 번 받는다. 로봇 잠금은 작업할 때 스스로 잡으니 robot-run을 붙이지 않는다.
 무엇을 줄지는 Neo4j의 별명과 작업으로 정하고, 어디 있는지는 사진으로 찾는다. DB는 읽기만 하고, --record를 붙여야 자리를 적는다.
@@ -27,10 +27,12 @@ from gt_control.board_return import step_option
 from gt_control.hang_run import scene_dir
 from gt_control.robot import Stop
 from gt_control.scene_scan import QUICK
+from gt_control.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
-from gt_task import rack_words, tidy
+from gt_task import rack_words, stand, stores, tidy
 from gt_task.no_enter import NoEnter
-from gt_task.places import EMPTY, NAMES, PlaceError, Places, named, understand
+from gt_task.places import EMPTY, NAMES, SCENE, Board, PlaceError, Places, named, understand
+from gt_task.runs import RunLog
 from gt_task.tool_task import SPOTS, ToolTask
 from gt_voice.command import parse
 from gt_voice.tool_db import ToolDB, ToolDBError
@@ -38,6 +40,10 @@ from gt_voice.tool_db import ToolDB, ToolDBError
 log = get_logger("give_task")
 HAND = "작업자 손"
 RESET = "공구를 빼고 팔을 홈포즈로 옮긴 뒤 give_task를 다시 켜세요."
+
+
+class Refused(Stop):
+    """알아들었지만 할 수 없는 말. 다른 뜻으로 다시 풀지 않는다."""
 
 
 class VoiceGive(NoEnter, Give):
@@ -80,12 +86,58 @@ class GiveTask(ToolTask):
     """명령을 받고 멈추는 일은 ToolTask의 것을 쓰고, 옮기는 일만 바꾼다."""
     tug, quiet = tool_give.PULL, False
     quick = 1.0
+    takes = "return", "check"
+    doing, ended, later = ("", []), False, None      # 거는 공구와 자리, 다 마쳤는지, 멈춘 뒤에 할 명령
     record_db = False         # 팀이 함께 쓰는 DB라 켜기 전에는 읽기만 한다
+
+    def __init__(self, *args):
+        self.turn = threading.RLock()        # 멈춤, 종료, 새 명령과 resume이 엇갈려 멈춘 작업이 되살아나지 않게 한다
+        super().__init__(*args)
 
     def put(self, msg):
         if msg.action == "tidy":                                 # 이름 없는 return은 책상의 것을 다 걸라는 뜻이다
             msg = VoiceCommand(action="return", tool="")
-        super().put(msg)
+        with self.turn:
+            busy = self.job and not self.job.done()
+            if msg.action in ("stop", "cancel"):
+                self.later = None
+            elif not busy:
+                self.doing = "", []
+            elif msg.action == "return" and msg.hooks and msg.tool == self.doing[0]:
+                self.switch(msg)
+                return
+            super().put(msg)
+
+    def switch(self, msg):
+        """거는 중에 "아니, 5번에 걸어"라고 했다. 집기 전이면 멈추고 다시 시작한다. 집은 뒤에는 멈추면 잠기므로 하던 대로 한다."""
+        if self.cancel.is_set():                                 # 이미 멈추는 중이다. 자리를 바꾸려고 멈췄을 때만 새 자리로 고친다
+            self.state.notice(stopping=True)
+            if self.later:
+                self.later = msg
+            else:
+                log.warning("멈추는 중이라 자리를 바꾸지 않습니다. 멈춘 뒤에 다시 말해 주세요.")
+            return
+        with self.lock:
+            held = self.move is not None and self.move.engaged
+        if held or list(msg.hooks) == self.doing[1]:
+            self.state.notice()
+            log.warning("이미 공구를 집어 자리를 바꾸지 않습니다." if held else "이미 그 자리에 걸고 있습니다.")
+            return
+        self.later = msg
+        self.halt()
+        self.state.notice(stopping=True)
+        self.job.add_done_callback(self.resume)
+
+    def resume(self, _):
+        with self.turn:
+            msg, self.later = self.later, None
+            if msg and not self.stuck and not self.ended:
+                super().put(msg)
+
+    def close(self):
+        with self.turn:
+            self.later = None
+        super().close()                      # resume이 turn을 기다릴 수 있어 놓고 나서 작업이 끝나기를 기다린다
 
     @contextmanager
     def using(self, move):
@@ -106,23 +158,33 @@ class GiveTask(ToolTask):
             elif move.unanswered():
                 self.locked("로봇이 멈춤 명령에 답하지 않았어요.")
 
-    def work(self, action, tool):
+    def work(self, action, tool, at=()):
         self.started, self.prefix, name = False, "", NAMES.get(tool, tool)
+        self.doing, self.ended = (tool, list(at)) if action not in SPOTS else ("", []), False
         try:
             scene, away = scene_dir(), action not in SPOTS
-            if (tool or not away) and hang.load(scene)[1].get(tool, {"way": "fork"})["way"] == "fork":      # 치수가 없거나 빼는 길이 없다
-                raise Stop(f"{named(tool or '공구', '은는')} 아직 {'걸지' if away else '걸이판에서 빼지'} 못해요.")
+            upright = stores.stands(scene, tool)                 # 후크가 아니라 꽂이에 두는 공구
+            if not upright and (tool or not away) and hang.load(scene)[1].get(tool, {"way": "fork"})["way"] == "fork":      # 치수가 없거나 빼는 길이 없다
+                raise Stop(stores.refusal(tidy.Board(scene), tool) if away else f"{named(tool or '공구', '은는')} 아직 걸이판에서 빼지 못해요.")
             with grip.robot_lock():
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 places.state()                                   # DB에 못 적을 상태면 움직이기 전에 안다
-                if away:
-                    said = tidy.Tidying(self, cfg, scene, places).run(tool)
-                    log.info(f"건 것 {said[0]}, 못 건 것 {said[1]}, 확인 못 한 것 {said[2]}")
+                if action == "check":
+                    self.state.tell("확인 중", "걸이판을 보러 갈 준비를 하고 있어요.")
+                    said = tidy.Tidying(self, cfg, scene, places).check()
+                    log.info(said)
+                elif away:
+                    work = tidy.Tidying(self, cfg, scene, places)
+                    said = *work.run(tool, at), work.stood
+                    self.ended = True
+                    log.info(f"건 것 {said[0]}, 못 한 것 {said[1]}, 확인 못 한 것 {said[2]}, 꽂은 것 {said[3]}")
+                elif upright:
+                    self.pull(places, cfg, tool, scene)
                 else:
                     self.give(places, cfg, tool, scene)
             if not self.stuck:
-                self.result("완료", tidy.report(*said) if away else f"{named(tool, '을를')} 건넸어요.")
+                self.result("완료", said if action == "check" else tidy.report(*said) if away else f"{named(tool, '을를')} 건넸어요.")
         except (PlaceError, Stop, grip.GripError) as why:
             log.warning(f"{name} {action} 중단: {why}")
             if self.cancel.is_set():
@@ -151,9 +213,34 @@ class GiveTask(ToolTask):
                         raise Stop("터미널에서 그만뒀습니다.")
             finally:
                 if move.where == HAND:          # 뒤에 멈췄어도 건넨 것은 건넨 것이다
+                    self.moved(tool, ids, HAND)
                     self.note(lambda: places.lies(tool, HAND, "give_task", left=EMPTY), "건넨 것")
                 elif move.engaged and move.where == "손":
                     self.note(lambda: places.lost(tool, ids), "공구를 쥔 채 멈춘 것")
+
+    def pull(self, places, cfg, tool, scene):
+        """꽂이에서 뽑아 건넨다. 자리는 공구마다 정해져 있고, 이름은 사진으로 확인하지 않는다."""
+        with closing(stand.VoicePull(cfg)) as move:
+            move.tell, move.cancel, move.confirm = self.state.tell, self.cancel, self.confirm
+            move.go, move.quiet, move.quick, move.pull = self.go, self.quiet, self.quick, self.tug
+            move.home_first = True
+            move.setup(scene)
+            if board_take.no_window():
+                move.web = Web(move.ros.node)
+            try:
+                with self.using(move):
+                    if move.run(tool) is not True:
+                        raise Stop("터미널에서 그만뒀습니다.")
+            finally:
+                if move.gave:                   # 뒤에 멈췄어도 건넨 것은 건넨 것이다
+                    self.moved(tool, "꽂이", HAND)
+                    self.note(lambda: places.lies(tool, HAND, "give_task", left=EMPTY), "건넨 것")
+                elif move.engaged:
+                    self.note(lambda: places.lost(tool, []), "공구를 쥔 채 멈춘 것")
+
+    def moved(self, *args):
+        if self.state.runs:
+            self.state.runs.moved(*args)
 
     def locked(self, why):
         """공구를 쥐었거나 후크 사이에서 멈췄다. 사람이 풀 때까지 새 명령을 받지 않는다."""
@@ -174,21 +261,26 @@ class GiveTask(ToolTask):
 NOISE = re.compile("쉿|쉬|자|어+|음+|응|네|야|저기|그럼|이제|삐+")      # 마이크가 말 앞에 붙여 적는 소리
 
 
-def heard(text):
-    """글 한 줄을 명령으로 바꾼다. 되물어야 하면 Stop"""
+def heard(text, recent="", tell=lambda words: None):
+    """글 한 줄을 명령으로 바꾼다. 되물어야 하면 Stop. recent는 방금 걸라고 한 공구, tell은 어디에 걸지 알리는 말을 받는다"""
     *before, last = [p for p in (re.sub(r"[\W_]", "", part) for part in re.split(r"[.,!?]", text)) if p] or [""]
     # "쉿! 정리해"처럼 앞에 붙은 감탄사는 버린다. 아는 말만 버려야 "아니, 정리해"나 "망치, 정리해"가 전부 걸기로 바뀌지 않는다
     whole = "".join([p for p in before if not NOISE.fullmatch(p)] + [last])
+    asks = "?" if re.search(r"[?？][\W_]*$", text) else ""        # "정리해?"는 묻는 말이다
+    if rack_words.checking(whole + asks):
+        log.info(f"\"{text}\" → 걸이판 보고 오기")
+        return VoiceCommand(action="check", tool="")
     desk = whole.replace("바닥", "책상")                         # 공구가 놓인 데를 바닥이라고도 부른다
-    if rack_words._TIDY.fullmatch(desk) or rack_words._CLEAR.fullmatch(desk):
+    if not asks and len(desk) <= 40 and (rack_words._TIDY.fullmatch(desk) or rack_words._CLEAR.fullmatch(desk)):
         log.info(f"\"{text}\" → 책상의 공구 다 걸기")
         return VoiceCommand(action="tidy", tool="")
     try:
         aliases = ToolDB().tool_aliases()
-        away = understand(text, aliases, set(range(1, 9)))
+        away = understand(text, aliases, set(range(1, 9)), recent)
         if away and away[0] == "return":
-            log.info(f"\"{text}\" → 걸기, {NAMES.get(away[1], away[1])}")
-            return VoiceCommand(action="return", tool=away[1])
+            return hang_there(text, *away[1:], tell)
+        if away and away[0] == "home":
+            raise Refused("자리를 정하는 말은 사용자 화면에서 해 주세요.")
         if away and away[0] == "ask":
             raise Stop(away[1])
         said = parse(text, aliases)
@@ -198,6 +290,32 @@ def heard(text):
         raise Stop(said.ask or "못 알아들었습니다.")
     log.info(f"\"{text}\" → {said.action}, {NAMES.get(said.tool, said.tool)}")
     return VoiceCommand(action=said.action, tool=said.tool or "")
+
+
+def hang_there(text, tool, nos, tell=lambda words: None):
+    """번호를 말했으면 걸 후크까지 정해 보낸다. 비었는지는 기록이 아니라 로봇이 찍은 사진으로 본다."""
+    board = Board(SCENE)
+    if not nos or stores.upright(board, tool):
+        why = stores.refusal(board, tool)
+        if why:
+            raise Refused(why)
+        words = stores.words(tool, [], stores.said(text), stores.how(board, tool))
+        log.info(f"\"{text}\" → {words}")
+        tell(words)
+        return VoiceCommand(action="return", tool=tool)
+    try:
+        places = Places()
+        state, board = places.state(), places.board
+        why = stores.refusal(board, tool)
+        if why:
+            raise Refused(why)
+        ids = stores.widen(state, board, tool, nos)
+        words = stores.words(tool, stores.numbers(state, ids), stores.said(text))
+        log.info(f"\"{text}\" → {words}")
+        tell(words)
+        return VoiceCommand(action="return", tool=tool, hooks=ids)
+    except PlaceError as why:
+        raise Refused(str(why)) from why
 
 
 def quick(text):
@@ -230,7 +348,7 @@ def main():
     step_option(parser)
     parser.add_argument("--say", metavar="말", help='이 말 하나만 하고 끝낸다. 예: "망치 줘"')
     parser.add_argument("--tug", type=tool_give.parse_pull, default=tool_give.PULL, help="놓을 때까지 당기는 힘(N)")
-    parser.add_argument("--ask", action="store_true", help="움직이기 전에 Enter로 확인받는다. 없으면 말하고 3초 뒤에 움직인다")
+    parser.add_argument("--ask", action="store_true", help="움직이기 전에 Enter로 확인받는다. 없으면 알리고 바로 움직인다")
     parser.add_argument("--quick", type=quick, default=QUICK, metavar="배", help="빈 곳을 크게 돌 때의 속도(1~2.5배, 처음 값 2.5). 집기와 걸기는 그대로다")
     parser.add_argument("--record", action="store_true", help="찾은 자리와 옮긴 결과를 Neo4j에 적는다. 없으면 읽기만 한다")
     args = parser.parse_args(remove_ros_args()[1:])
@@ -240,11 +358,16 @@ def main():
         node = rclpy.create_node("give_task", context=context)
         task = GiveTask(node, args.step)
         task.record_db, task.quick = args.record, args.quick
+        task.state.runs = RunLog("give_task")
         task.tug, task.quiet = args.tug, not (args.ask or args.step)
         executor.add_node(node)
         done = threading.Event()
+
+        def end(*_):
+            task.later = None                                    # close()까지 가는 사이에 새 자리로 다시 시작하지 않는다
+            done.set()
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, lambda *_: done.set())
+            signal.signal(sig, end)
         try:
             busy = False
             if "tool_task" in node.get_node_names():

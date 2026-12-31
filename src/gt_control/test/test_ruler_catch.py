@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 from gt_vision.ruler_air import BLANK, Air, AirError
 
+from gt_control.auto_calib import forward
 from gt_control import auto_calib as ac
 from gt_control import ruler_catch as rc
 from gt_control import settings
 from gt_control.posture import problem
 from gt_control.robot import Stop, pose_to_mat
-from gt_control.space import joints
 
 HOME = np.array([0, 0, 90, 0, 90, 0.0])
 CFG = settings.load()
@@ -26,8 +26,8 @@ def way(yaw, slope):
 
 def test_ready_is_far_and_sees_ruler_area():
     assert rc.path(HOME, rc.READY, TABLE) is not None
-    C = joints(rc.READY)[-1] @ rc.OFF @ X
-    tip = (joints(rc.READY)[-1] @ [0, 0, ac.TCP_LENGTH + rc.TIP, 1])[:3]
+    C = forward(rc.READY)[-1] @ rc.OFF @ X
+    tip = (forward(rc.READY)[-1] @ [0, 0, ac.TCP_LENGTH + rc.TIP, 1])[:3]
     for x, y in SPOTS:
         p = np.array([x, y, TABLE + 200])
         for along in (FLAT, way(90, 45), UPRIGHT):
@@ -43,7 +43,7 @@ def test_plan_reaches_end_with_fingers_across(yaw, slope):
     hand = c - along * 140 + np.random.default_rng(0).uniform(-40, 40, (200, 3))
     start = rc.READY
     q, down, goal = rc.plan(grip, along, hand, start, TABLE, WIDTH, X)
-    for one, back in ((joints(q)[-1], rc.ABOVE), (joints(down[-1])[-1], -rc.DEEP)):
+    for one, back in ((forward(q)[-1], rc.ABOVE), (forward(down[-1])[-1], -rc.DEEP)):
         tip = (one @ [0, 0, ac.TCP_LENGTH + rc.tip_length(rc.RULER, WIDTH), 1])[:3]
         assert np.linalg.norm(tip + one[:3, 2] * back - grip) < 1
         assert abs(one[:3, 0] @ along) < 0.02                 # 손가락은 자를 가로질러 오므린다
@@ -74,7 +74,7 @@ class Fake:
         return self.q.copy()
 
     def posx(self):
-        return ac.mat_to_pose(joints(self.q)[-1] @ rc.OFF, [0] * 6)
+        return ac.mat_to_pose(forward(self.q)[-1] @ rc.OFF, [0] * 6)
 
     def push(self):
         return np.array([0, 0, 30.0 if self.touch and self.did and self.did[-1][0] == self.touch else 0])
@@ -91,7 +91,7 @@ class Fake:
 
     def start_line(self, pose, v, turn=20):
         self.did.append(("line", v))
-        a, b = joints(self.q)[-1], pose_to_mat(pose) @ np.linalg.inv(rc.OFF)
+        a, b = forward(self.q)[-1], pose_to_mat(pose) @ np.linalg.inv(rc.OFF)
         assert np.allclose(a[:3, :3], b[:3, :3], atol=1e-3)     # 마지막 접근에서는 손을 돌리지 않는다
         self.q = rc.follow(self.q, [a + (b - a) * k for k in np.linspace(0.05, 1, 20)])[-1]
 
@@ -294,13 +294,13 @@ def outline(C, c, along):
 @pytest.mark.parametrize("yaw,slope", [(90, 0), (0, 0), (45, 0), (90, 40), (0, 80)])
 def test_beside_keeps_ruler_in_picture(x, y, yaw, slope):
     c, along = np.array([x, y, TABLE + 230.0]), way(yaw, slope)
-    C = joints(rc.READY)[-1] @ rc.OFF @ X
+    C = forward(rc.READY)[-1] @ rc.OFF @ X
     o = outline(C, c, along)
     hand = c - along * 140 + np.random.default_rng(0).uniform(-40, 40, (100, 3))
     q = rc.beside(o, C, K, X, rc.READY, TABLE, hand)
     assert q is not None and np.abs(q - rc.READY).max() <= rc.TURN
     assert rc.path(rc.READY, q, TABLE, hand) is not None
-    D = joints(q)[-1] @ rc.OFF @ X
+    D = forward(q)[-1] @ rc.OFF @ X
     assert abs(np.linalg.norm(D[:3, 3] - C[:3, 3]) - rc.ASIDE) < 1
     before, now = outline(C, c, along), outline(D, c, along)
     assert np.linalg.norm(before.mean(0) - now.mean(0)) < 130   # 화면에서 많이 벗어나지 않는다
@@ -312,13 +312,13 @@ def shiny(monkeypatch, sees=True):
     ruler, along = np.array([500, 0, TABLE + 200.0]), np.array([0, 1.0, 0])
     c.K, c.yolo = K, None
     c.fresh = lambda: (np.zeros((720, 1280, 3), np.uint8), np.zeros((720, 1280)))
-    c.rulers = lambda img: [outline(joints(f.q)[-1] @ rc.OFF @ X, ruler, along)]
+    c.rulers = lambda img: [outline(forward(f.q)[-1] @ rc.OFF @ X, ruler, along)]
     used = []
 
     def look(o, depth, k, away=None, table=None, old=None, known=None):
         if known is None or not sees:
             raise AirError(BLANK)
-        C = joints(f.q)[-1] @ rc.OFF @ X
+        C = forward(f.q)[-1] @ rc.OFF @ X
         used.append(np.linalg.norm(np.cross(np.array(known) @ C[:3, :3].T + C[:3, 3] - ruler, along), axis=1).max())
         to = lambda p: C[:3, :3].T @ (p - C[:3, 3])
         return Air(to(ruler + along * 64), C[:3, :3].T @ along, None, 200.0, np.array([to(ruler - along * 164)] * 9), 0.1)
@@ -327,7 +327,7 @@ def shiny(monkeypatch, sees=True):
     real = rc.cross
 
     def cross(o, depth, k, before, move):                      # 지금 남은 깊이 대신 자의 참 거리를 넣는다
-        C = joints(f.q)[-1] @ rc.OFF @ X
+        C = forward(f.q)[-1] @ rc.OFF @ X
         z = ((ruler - C[:3, 3]) @ C[:3, :3])[2]
         return real(o, np.full((720, 1280), z), k, before, move)
     monkeypatch.setattr(rc, "cross", cross)

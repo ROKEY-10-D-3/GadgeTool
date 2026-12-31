@@ -110,7 +110,7 @@ class Take(Return):
         self.cfg, self.table = cfg, cfg["table_z"] - TIP       # check는 로봇에 연결하지 않는다
         self.shift, self.hard = shift, hard
 
-    wrist = 1
+    wrist, camera_up = 1, False
     shift_limit = SHIFT_LIMIT
     straight_out = False      # 걸 때 기울여 끼운 공구도 똑바로 뺀다
     recenter = False          # 든 다음 두 후크 가운데로 옮겨서 뺀다. 밀려 걸려 여유가 없는 공구도 뺄 수 있다
@@ -242,6 +242,22 @@ class Take(Return):
                 return width
         raise Stop("끝까지 벌려도 놓은 공구와 손가락 사이에 여유가 없습니다.")
 
+    def hand_turn(self, yaw):
+        return yaw + (-90 if self.camera_up else 90)
+
+    def over_desk(self, yaw):
+        """공구를 yaw로 놓으러 갈 때 거치는 작업 공간 가운데의 관절각"""
+        a = np.radians(yaw)
+        return pose(posture.tool_pose(*(MIDDLE[:2] - self.tool["grip"] * np.array([np.cos(a), np.sin(a)])), self.hand_turn(yaw), MIDDLE[2]))
+
+    def front(self, at, tool, middle):
+        """걸린 공구를 잡으러 들어가기 전에 설 자리. middle은 손목을 어느 쪽으로 돌릴지 정하는 작업 공간 가운데의 관절각"""
+        F, _ = hang.hand(at, tool, self.rack, 0, self.camera_up)
+        F[:3, :3] = self.turned @ F[:3, :3]                  # 손끝을 지나는 축으로 도니 손끝 자리는 그대로다
+        q = pose(F, self.wrist)
+        q[5] = middle[5] + posture.turn(middle, q)[5]
+        return q
+
     def plan(self, spot):
         # 책상에서의 거는 점을 손잡이 위치로 바꾼다. 손끝은 오므린 폭에 따라 길이가 다르다.
         x, y, yaw = spot
@@ -249,9 +265,9 @@ class Take(Return):
         xy = [x, y] - self.tool["grip"] * np.array([np.cos(a), np.sin(a)])
         lying = {**self.tool, "deep": min(self.tool["deep"], max(self.tool["thick"], self.tool.get("handle", 0)) / 2)}      # 깊이 문 공구는 손끝이 책상에 닿지 않게 그만큼 위에서 놓는다
         z = self.table + DROP + self.tool["thick"] / 2 + hang.reach(lying) - TCP_LENGTH - TIP
-        turn = yaw + (-90 if self.camera_up else 90)
+        turn = self.hand_turn(yaw)
         F = posture.tool_pose(*xy, turn, z + ABOVE)
-        middle = pose(posture.tool_pose(*(xy - [x, y] + MIDDLE[:2]), turn, MIDDLE[2]))
+        middle = self.over_desk(yaw)
         toward = line(middle, [F[:3, 3]])                    # 사람 쪽으로는 손 방향을 바꾸지 않고 천천히 곧게 간다
         above = toward[-1]
         down = line(above, [F[:3, 3] - [0, 0, ABOVE]])
@@ -268,10 +284,7 @@ class Take(Return):
         grip_at, *pull = [hang.hand(p, there, self.rack, 0, self.camera_up)[0][:3, 3] for _, p in reversed(points)]
         self.pull = np.array([grip_at, *pull]) - TCP_LENGTH * self.rack.n
         away = self.rack.n * hang.AWAY
-        front, _ = hang.hand(points[-1][1] + away, there, self.rack, 0, self.camera_up)
-        front[:3, :3] = self.turned @ front[:3, :3]          # 손끝을 지나는 축으로 도니 손끝 자리는 그대로다
-        q = pose(front, self.wrist)
-        q[5] = middle[5] + posture.turn(middle, q)[5]
+        q = self.front(points[-1][1] + away, there, middle)
         enter = line(q, [grip_at])
         lift = line(enter[-1], pull[:1])
         out = line(lift[-1], pull[1:])
@@ -456,6 +469,10 @@ class Take(Return):
             self.clear_path(path, [self.held, self.expected], self.others, True, wrist=self.wrist)
             self.follow(path, "이동: 빼낸 자리 바로잡기")
 
+    def wrist_on(self, way):
+        """시작하기 전에 홈포즈로 갈 때의 손목(clear_path의 wrist)"""
+        return 1
+
     def run(self):
         """끝까지 갔을 때만 True. 중간에 그만두면 False, 이상이 있으면 벌리지 않고 Stop."""
         if self.held is not None:
@@ -464,7 +481,7 @@ class Take(Return):
         try:
             back = self.begin()
             width = self.empty_hand()
-            self.clear_path(back, [width], self.hung)
+            self.clear_path(back, [width], self.hung, wrist=self.wrist_on(back))
             if not self.ready_for("둘레를 비우고 홈포즈로", back[0]):
                 return False
             self.robot.set_mode(1)

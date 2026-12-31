@@ -5,10 +5,10 @@ import re
 import threading
 import time
 
-from gt_task import hook_update, rack_words
-from gt_task.places import NAMES, SCENE, Board, PlaceError, named, revision, understand
+from gt_task import hook_update, rack_words, stores
+from gt_task.places import NAMES, SCENE, Board, NoRecord, PlaceError, named, revision, understand
 from gt_task.rack_words import told
-from gt_voice.command import parse
+from gt_voice.command import WAKE, parse
 
 WAIT = 20.0                   # 물은 뒤 이 시간(초) 안의 대답만 받는다. gt_voice.advice와 같다
 PLAIN = {"응", "네", "넵", "예", "어", "그래", "그래요", "맞아", "맞아요", "좋아", "좋아요", "오케이", "부탁해", "해줘"}
@@ -48,6 +48,7 @@ class Shelf:
         self.pending_edit = None
         self.questions = threading.Lock()
         self.asked = None                                    # (언제까지, 질문 종류, 확인할 내용)
+        self.last = (0.0, "")                                # 방금 걸라고 보낸 것 (언제까지, 공구). "아니"로 고칠 수 있다
         self.hanging, self.paths, self.busy = {}, {}, False
         self.stops = 0                                       # 새 말이나 취소가 끼어들면 앞의 확인은 버린다
         self.read_at = time.monotonic()                      # DB 확인을 마지막으로 끝낸 시각
@@ -204,10 +205,11 @@ class Shelf:
         """걸이에 관한 말이면 처리하고 True. names는 {별명: 공구 집합}을 주는 함수"""
         if self.places is None:
             return False
+        text = WAKE.sub("", text).strip() or text                # "하이 가제툴, 정리해 줘"
         asked, stops = self.next_turn()
         state = self.now
         whole = re.sub(r"[\W_]", "", text)
-        if asked and time.monotonic() < asked[0] and whole in YES | NO:
+        if asked and time.monotonic() < asked[0] and whole in YES | NO and (whole in NO or not re.search("[?？]", text)):
             _, kind, what = asked
             if whole in NO or kind not in ("return", "place") and whole not in PLAIN:
                 self.desk.turn(how, text, "ask", "그대로 둘게요.")
@@ -222,6 +224,11 @@ class Shelf:
             else:
                 self.record(how, text, stops, *what)
             return True
+        last = self.last[1] if time.monotonic() < self.last[0] else ""
+        if last and not asked and whole in NO:
+            self.last = (0.0, "")
+            self.desk.say_command(how, text, "cancel", "")
+            return True
         aliases = names()
         got = rack_words.understand(text, aliases, {h["no"] for h in state.get("hooks", [])})
         if got:
@@ -230,7 +237,7 @@ class Shelf:
             else:
                 self.whole(how, text, stops, *got)
             return True
-        got = understand(text, aliases, {h["no"] for h in state.get("hooks", [])})
+        got = understand(text, aliases, {h["no"] for h in state.get("hooks", [])}, last)
         if got is None:
             if not state["ok"]:
                 return False
@@ -246,11 +253,11 @@ class Shelf:
             self.desk.turn(how, text, "ask", tool)
             return True
         if kind == "return":
-            self.hang(how, text, tool, stops)
+            self.hang(how, text, tool, stops, nos)
             return True
         try:
-            self.home(tool, self.places.ids(nos))
-            self.desk.turn(how, text, "command", f"{told(self.names(tool))}을 자리로 정했어요.", kind, tool)
+            self.home(tool, stores.widen(state, self.places.board, tool, nos))
+            self.desk.turn(how, text, "command", f"앞으로 {named(tool, '은는')} {told(self.names(tool))}에 걸게요.", kind, tool)
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), kind, tool)
         return True
@@ -285,11 +292,18 @@ class Shelf:
     def deliver(self, how, text, stops, action, tool, confirmed=None):
         """사람이 알려 준 순서와 지금 걸린 곳으로 계산한 가림을 함께 본다."""
         try:
-            plan = self.places.take_plan(tool)
+            if stores.upright(self.places.board, tool):      # 정해진 칸에서 뽑으므로 걸이판 기록을 보지 않는다
+                return self.search(how, text, stops, action, tool)
+            try:
+                plan = self.places.take_plan(tool)
+            except NoRecord:
+                return self.search(how, text, stops, action, tool, "위치 기록이 없어")
             state = self.places.state()
             if self.stopped(how, text, stops):
                 return True
             if not plan[-1]["from"]:
+                if plan[-1].get("recheck"):                  # 책상에서 본 지 오래됐다. 그새 걸었을 수 있다
+                    return self.search(how, text, stops, action, tool, "책상에 있던 것이 오래된 기록이라")
                 raise PlaceError(f"{named(tool, '은는')} 이미 책상에 있어요.")
             hung = rack_words.hanging(state)
             fronts = {step["tool"] for step in plan[:-1]}
@@ -326,18 +340,50 @@ class Shelf:
             self.desk.turn(how, text, "error", str(why), "", tool)
         return True
 
-    def hang(self, how, text, tool, stops):
-        """정해 둔 자리에 걸라는 명령을 보낸다. 실제로 움직이는 것은 tool_task다."""
+    def search(self, how, text, stops, action, tool, why=""):
+        """기록으로는 어디 있는지 모른다. 로봇에 보내 걸이판에서 찾거나 꽂이에서 뽑게 한다. 찾지 않는 tool_task는 까닭을 말하고 거절한다."""
+        upright = stores.upright(self.places.board, tool)
+        if not upright and self.places.board.sizes.get(tool, {"way": "fork"})["way"] == "fork":
+            raise PlaceError(f"{named(tool, '은는')} 아직 걸이판에서 빼지 못해요.")
+        if self.stopped(how, text, stops):
+            return True
+        self.desk.link.send(action, tool)                    # 그 사이 취소했으면 PlaceError
+        link = getattr(self.desk, "desk", self.desk).link
+        ready = getattr(link, "ready", None)
+        off = ready and ready(action) is False or getattr(link, "listeners", lambda: 1)() == 0
+        later = " 연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
+            " 그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if off else ""
+        self.desk.turn(how, text, "command", (f"꽂이에서 {named(tool, '을를')} 뽑아 올게요." if upright else f"{why} 걸이판에서 {named(tool, '을를')} 찾아볼게요.") + later, action, tool)
+        return True
+
+    def hang(self, how, text, tool, stops, nos=()):
+        """걸라는 명령을 보낸다. 말한 번호(nos)는 이번에만 쓴다. 실제로 움직이는 것은 로봇 쪽 작업 노드다."""
         try:
-            nos = self.places.ready(tool)
+            state, board, at = self.places.state(), self.places.board, []
+            why = stores.refusal(board, tool)
+            if why:
+                raise PlaceError(why)
+            upright = stores.upright(board, tool)
+            new = not upright and not nos and not state["homes"].get(tool) and tool not in rack_words.hanging(state)
+            if upright:
+                nos = []                                     # 말한 번호가 있어도 정해진 칸에 꽂는다
+            elif nos:
+                at = stores.place(state, board, tool, nos)
+            elif new:
+                at = next(iter(stores.free(state, board, tool)), None)
+                if not at:
+                    raise PlaceError(f"{named(tool, '은는')} 정한 자리가 없고, 걸 수 있는 빈 후크도 없어요.")
+            if not upright:
+                nos = stores.numbers(state, at) if at else self.places.ready(tool)
             if self.stopped(how, text, stops):
                 return
-            self.desk.link.send("return", tool)
+            self.desk.link.send("return", tool, *([at] if at else []))
+            self.last = time.monotonic() + WAIT, tool
             desk = getattr(self.desk, "desk", self.desk)
             ready = getattr(desk.link, "ready", None)
             later = "연습용이라 로봇은 움직이지 않아요." if self.desk.mode == "fake" else \
                 "그런데 작업 노드의 상태가 오지 않아요. 꺼져 있으면 로봇은 움직이지 않아요." if ready and ready("return") is False else "tool_task가 켜져 있으면 확인 후 로봇이 움직입니다."
-            self.desk.turn(how, text, "command", f"{told(nos)}에 걸어 달라는 말로 이해했어요. {later}", "return", tool)
+            self.desk.turn(how, text, "command", f"{stores.words(tool, nos, stores.said(text), stores.how(board, tool), new)} {later}", "return", tool)
             self.desk.say("info", f"{how}: {text} -> return {tool} {nos}")
         except PlaceError as why:
             self.desk.turn(how, text, "error", str(why), "return", tool)
@@ -399,7 +445,10 @@ class Shelf:
             turn(how, text, "ask", note)
             return
         try:
-            if kind == "save":
+            if kind == "check":
+                if not self.stopped(how, text, stops):
+                    self.desk.say_command(how, text, "check", "")
+            elif kind == "save":
                 self.change(self.places.save, "사람")
                 answer = note or (rack_words.everything(self.now) if self.now["ok"] else self.now["note"])
                 answer = "지금 상태를 저장했어요. " + answer

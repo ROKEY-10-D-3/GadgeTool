@@ -79,7 +79,7 @@ def test_단계가_바뀔_때만_걸린_시간과_함께_알림(link):
 
 
 def test_실패는_다음_완료까지_남김():
-    desk = SimpleNamespace(say=Mock(), failed=None)
+    desk = SimpleNamespace(say=Mock(), failed=None, voice=SimpleNamespace(speaker=None))
     Desk.task_news(desk, "중단", "막혔어요.", "이동 중", 12.4)
     assert desk.failed["text"] == "막혔어요." and desk.say.call_args.args == ("warn", "공구 작업 중단: 막혔어요. (앞 단계 '이동 중' 12초)")
     Desk.task_news(desk, "대기", "기다려요.", "중단", 10)

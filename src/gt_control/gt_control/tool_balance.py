@@ -255,6 +255,7 @@ class Balance(Tilt):
     side_eye = None           # 웹캠을 쓰면 webcam_tilt의 Side가 채운다
     capture_later = True      # 웹캠 화면은 판단까지 적어서 남긴다(Side.save_captures)
     axis = middle = goal = verdict = next = first = None
+    dropped = False           # 방금 놓쳤다. begin이 되돌린다
     now_doing = ""            # 화면에 보여 주는 지금 하는 일
     wide_side = 1             # 화살표 쪽이 넓으면 1, 반대쪽이 넓으면 -1
     moved_by = 0.0            # 지금 본 윤곽의 가운데가, 처음 본 윤곽의 가운데에서 화살표 쪽으로 떨어진 거리(mm)

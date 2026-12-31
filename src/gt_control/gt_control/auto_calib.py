@@ -83,16 +83,20 @@ LINKS = [((0, 0, 134.5), (0, 0, 0)), ((0, 6.2, 0), (0, -90, -90)), ((411, 0, 0),
          ((0, -368, 0), (90, 0, 0)), ((0, 0, 0), (-90, 0, 0)), ((0, -121, 0), (90, 0, 0))]
 
 
+FIXED = np.tile(np.eye(4), (6, 1, 1))
+FIXED[:, :3, :3] = Rotation.from_euler("xyz", [rpy for _, rpy in LINKS], degrees=True).as_matrix()
+FIXED[:, :3, 3] = [xyz for xyz, _ in LINKS]
+
+
 def forward(q):
-    """관절각(도) -> 관절마다의 4x4 여섯 개. 마지막이 플랜지."""
-    T, out = np.eye(4), []
-    for (xyz, rpy), a in zip(LINKS, q):
-        L = np.eye(4)
-        L[:3, :3] = Rotation.from_euler("xyz", rpy, degrees=True).as_matrix() @ \
-            Rotation.from_euler("z", a, degrees=True).as_matrix()
-        L[:3, 3] = xyz
-        T = T @ L
-        out.append(T)
+    """관절각(도) -> 관절마다의 4x4 여섯 개. 마지막이 플랜지. 길마다 수천 번 부른다."""
+    c, s = np.cos(np.radians(q)), np.sin(np.radians(q))
+    T, out = np.eye(4), np.empty((6, 4, 4))
+    for k in range(6):
+        A = T @ FIXED[k]
+        T = A.copy()
+        T[:, 0], T[:, 1] = A[:, 0] * c[k] + A[:, 1] * s[k], A[:, 1] * c[k] - A[:, 0] * s[k]
+        out[k] = T
     return out
 
 

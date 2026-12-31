@@ -18,6 +18,7 @@ import json
 import signal
 import time
 from functools import partial
+from itertools import permutations
 from pathlib import Path
 
 import cv2
@@ -27,7 +28,7 @@ from scipy.spatial.transform import Rotation
 
 from gt_control import board_take, grip, hang, hung_find, hung_look, overview, posture, settings, tool_give
 from gt_control.auto_calib import mat_to_pose
-from gt_control.board_look import Look
+from gt_control.board_look import Look, turning
 from gt_control.board_return import step_option
 from gt_control.board_take import ARM_POST, SLIP, SPOT, body, no_window
 from gt_control.hang_run import Move, hung_option, read_hung, scene_dir
@@ -55,6 +56,15 @@ LEDGE, REGRIP = 1.2, 2.0      # 이보다 넓게 잡히면 고무 턱에 걸친 
 ROD_BLUR = 5.0                # 깊이 사진에서 후크 막대가 번지는 폭과 지도 오차
 LEANS, TIGHT = (30.0, 25.0, 20.0), 1.2       # 휜 후크에서 뺄 때 기울이는 각도와, 점을 건너뛰어도 남겨야 하는 틈
 HANDLE_UP = ("monkey_wrench", "monkey_wrench_blue")  # 손잡이 끝이 후크에 걸리는 공구. 나머지는 후크 반대쪽을 사람에게 준다
+
+
+def handle_up(tool):
+    """손잡이 끝이 후크에 걸리는 공구인지. 새로 등록한 공구는 공구 파일의 give(handle/head)를 따른다"""
+    from gt_voice.tools import registered
+    item = registered().get(tool)
+    if item and item.get("give") in ("handle", "head"):
+        return item["give"] == "handle"
+    return tool in HANDLE_UP
 FLIPPED = 177.5               # 뒤집은 손목의 J4. 180이면 쓰기로 한 관절 범위를 넘는다. 손은 2.5도만 기운다
 LUMP = 8.0                    # 치수 없는 공구를 채우는 공의 반지름
 TOWARD = 20.0                 # 손잡이가 사람 쪽(+y)에서 벗어나도 되는 각도
@@ -250,7 +260,7 @@ class Give(Look):
                 self.hung.insert(0, t)
 
     def setup(self, name, *args, **kw):
-        self.tool_name = name
+        self.tool_name, self.planned = name, False
         super().setup(name, *args, **kw)
         self.attach()
 
@@ -341,8 +351,32 @@ class Give(Look):
             raise Stop("이동 중 팔이나 손가락에 여유가 없습니다.")
         self.clear_path(way[inside:], [width], self.hung, wrist=1 if way[0, 4] * way[-1, 4] > 0 else 0)
 
+    def orders(self, qs):
+        """찍은 뒤 홈포즈로 돌아가지 않으니, 서 있는 자리에서 다 찍고 공구 앞에 설 때까지 덜 도는 순서로 찍는다."""
+        start = HOME if self.stand_at is None else self.stand_at
+        ends = self.before_tool() or [HOME]
+        return sorted(((min(turning([start, *way, end]) for end in ends), list(way)) for way in permutations(qs)), key=lambda o: o[0])
+
+    def before_tool(self):
+        """등록한 치수대로 걸려 있다고 보고 공구 앞에 설 자리. 순서를 고를 때만 쓴다. 갈 길은 잰 뒤에 다시 계산한다."""
+        at = hang.points(self.tool, self.hooks, self.rack)[-1][1] + self.rack.n * hang.AWAY
+        before = self.wrist, self.camera_up
+        self.camera_up = False
+        try:
+            for self.wrist in (1, -1):                       # plan이 정하는 차례와 같다
+                try:
+                    q = self.front(at, self.tool, self.over_desk(SPOT[2]))
+                    self.clear_path([q], [self.wide], self.hung, wrist=self.wrist)
+                    return [q]
+                except Stop:
+                    continue
+            return []
+        finally:
+            self.wrist, self.camera_up = before
+
     def views(self, width):
         """마지막 사진을 찍은 뒤 홈포즈로 돌아가지 않는다. 그 자리에서 재고 바로 공구로 간다."""
+        self.planned = False                                 # 찍는 자리가 바뀌면 빼러 가는 길도 다시 계산한다
         first, *paths, home = super().views(width)
         if self.stand_at is not None:                         # 전체를 찍은 자리에서 바로 간다. 막히면 홈포즈를 거친다
             way = between(self.stand_at, first[-1])
@@ -388,6 +422,10 @@ class Give(Look):
         if self.measured:
             return between(self.last, self.leave)
         return super().begin() if self.stand_at is None else between(self.stand_at, self.stand_at)
+
+    def wrist_on(self, way):
+        """아랫줄 공구는 손목을 뒤집고 찍는다. 거기서 바로 못 가면 손목을 되돌리며 홈포즈로 간다."""
+        return same_wrist(way)
 
     def direct(self, go):
         """찍은 자리에서 손가락을 벌리고 공구 앞으로 바로 가는 길. 막히면 None."""
@@ -536,7 +574,7 @@ class Give(Look):
 
     def bring(self, q):
         """q에서 홈 자리로 가져오는 길. 손잡이가 사람 쪽을 보는 손목 자세 가운데 손끝이 가장 덜 움직이는 것을 쓴다."""
-        side, ways, why = 1 if self.tool_name in HANDLE_UP else -1, [], "홈포즈에서 손잡이가 사람 쪽을 보지 않습니다."
+        side, ways, why = 1 if handle_up(self.tool_name) else -1, [], "홈포즈에서 손잡이가 사람 쪽을 보지 않습니다."
         for end in home_ends():
             if side * self.carried(end)[1, 1] < np.cos(np.radians(TOWARD)):
                 continue
@@ -555,12 +593,15 @@ class Give(Look):
         raise Stop(why)
 
     def check(self):
+        if self.planned:                                     # 잡을 곳을 고르며 이미 계산했다. 그 뒤로 바뀐 것이 없다
+            return self.moves
         self.moves, why = None, ""
         self.attach()
         for self.wrist in (1, -1):                           # 카메라가 아래여야 홈포즈에서 손잡이가 사람 쪽을 본다
             self.camera_up = False
             try:
                 self.moves = self.plan(SPOT)
+                self.planned = True
                 return self.moves
             except Stop as e:
                 why = e

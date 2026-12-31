@@ -4,9 +4,8 @@
 얇은 고리처럼 깊이에 안 잡히는 것이 있으므로, 부딪힘 검사에는 항상 여유(MARGIN)를 둔다."""
 import numpy as np
 from scipy.ndimage import distance_transform_edt
-from scipy.spatial.transform import Rotation
 
-from gt_control.auto_calib import LINKS
+from gt_control.auto_calib import forward
 
 CELL = 20.0
 LOW, HIGH = np.array([-500.0, -900, -100]), np.array([1100.0, 700, 1100])
@@ -41,26 +40,9 @@ def balls(parts):
 ARM_BALLS, TOOL_BALLS = balls(ARM), balls(TOOL)
 
 
-FIXED = np.tile(np.eye(4), (6, 1, 1))
-FIXED[:, :3, :3] = Rotation.from_euler("xyz", [rpy for _, rpy in LINKS], degrees=True).as_matrix()
-FIXED[:, :3, 3] = [xyz for xyz, _ in LINKS]
-
-
-def joints(q):
-    """auto_calib.forward와 같은 값(관절마다의 4x4)을 빠르게 구한다. 길마다 수백 번 부른다."""
-    c, s = np.cos(np.radians(q)), np.sin(np.radians(q))
-    T, out = np.eye(4), np.empty((6, 4, 4))
-    for k in range(6):
-        A = T @ FIXED[k]
-        T = A.copy()
-        T[:, 0], T[:, 1] = A[:, 0] * c[k] + A[:, 1] * s[k], A[:, 1] * c[k] - A[:, 0] * s[k]
-        out[k] = T
-    return out
-
-
 def body(q, which):
     """관절각 q에서 공들의 중심(로봇 좌표)과 반지름"""
-    F = joints(q)
+    F = forward(q)
     joint, local, r = which
     return np.einsum("nij,nj->ni", F[joint, :3, :3], local) + F[joint, :3, 3], r
 

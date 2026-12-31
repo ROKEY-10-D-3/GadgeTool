@@ -115,8 +115,8 @@ def hear(text, aliases, last='', doing=''):
     def give(tool, note='', again=False):
         return Reply(f'{note}{call(tool)}{" 다시" if again else ""} 드릴까요?', 'deliver', tool)
 
-    def away(tool, note=''):
-        return Reply(f'{note}{eul(call(tool))} 걸어 둘까요?', 'return', tool)
+    def away(tool, note='', put='걸어 둘까요?'):
+        return Reply(f'{note}{eul(call(tool))} {put}', 'return', tool)
 
     if not found:
         if KEEP.fullmatch(rest):
@@ -135,7 +135,7 @@ def hear(text, aliases, last='', doing=''):
         if GIVE_AGAIN.fullmatch(rest):
             return give(last, again=True) if last else Reply(ASK_NAME)
         if PUT_AWAY.fullmatch(rest) or PEN.fullmatch(rest):
-            return away(last, '꽂는 곳은 아직 없어요. ' if PEN.fullmatch(rest) else '') if last else Reply(ASK_NAME)
+            return away(last, put='제자리에 둘까요?' if PEN.fullmatch(rest) else '걸어 둘까요?') if last else Reply(ASK_NAME)
         return None
 
     if KEEP.fullmatch(rest.replace('@', '', 1)) and len(found) == 1 and len(found[0]) > 1:
@@ -166,7 +166,7 @@ def hear(text, aliases, last='', doing=''):
     if re.search('지마|지말|안줘|않', said):
         return None
     if PEN_ONE.fullmatch(said):
-        return away(tool, '꽂는 곳은 아직 없어요. ')
+        return away(tool, put='제자리에 둘까요?')
     if NAME_ONLY.fullmatch(said):
         return give(tool)
     if AWAY_ONE.fullmatch(said):

@@ -33,6 +33,7 @@ def question(text, note):
 
 class TaskState:
     def __init__(self, node):
+        self.runs = None                                         # gt_task.runs.RunLog. 있으면 단계마다 시간을 적는다
         self.lock = threading.Lock()
         self.changed = threading.Event()
         self.closed = False
@@ -51,6 +52,8 @@ class TaskState:
         with self.lock:
             if self.kind == "잠김":
                 return
+            if self.runs:
+                self.runs.step(kind, text)
             self.kind, self.text = kind, text
             self.until = time.monotonic() + SECONDS[kind] if kind in SECONDS else 0
             if self.until or kind == "잠김":

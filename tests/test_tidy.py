@@ -1,6 +1,8 @@
 """'정리해': 책상 공구를 빈 후크에 나눠 거는 판단과 순서. 집고 거는 동작은 가상 작업장(test_board_return)을 쓴다."""
 import json
 import sys
+import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +30,7 @@ finally:
     sys.path.pop(0)
 SCENE = str(SCENE)
 CLAW_SIDE = tidy.claw_side
-HAMMER = ["r2c8-9", "r2c10-11"]           # 3, 4번. DB에 다른 자리가 적혀 있어도 여기부터 건다
+HAMMER = ["r2c8-9", "r2c10-11"]           # 3, 4번. DB에 다른 자리가 없으면 여기부터 건다
 
 
 def square(x, y, r=60):
@@ -95,7 +97,7 @@ def test_정한_자리와_맞춰_둔_후크를_먼저_쓰고_겹치지_않음():
     assert ways["hammer"][0] == [3, 4] and not full
     assert ways["wrench"][0] == [7]
     assert ways["monkey_wrench"][:2] == [[8], [6]]                                # 맞춰 둔 8번이 먼저
-    assert tidy.options("hammer", board, SCENE, set(range(1, 9)), {"hammer": ["r2c13-14", "r2c15-16"]})[0] == [3, 4]      # DB보다 먼저
+    assert tidy.options("hammer", board, SCENE, set(range(1, 9)), {"hammer": ["r2c13-14", "r2c15-16"]})[:2] == [[5, 6], [3, 4]]      # DB가 먼저
     first = [k for w in ways.values() for k in w[0]]
     assert len(first) == len(set(first))
     ways, full = tidy.assign(names, board, SCENE, {2, 4}, {})             # 이웃한 빈 후크가 없다
@@ -128,7 +130,7 @@ def test_말만으로_할_때_몽키는_맞춰_둔_후크에만_걺():
 
 def test_마이크로_들은_정리해만_따로_보냄():
     from gt_task import give_voice as gv
-    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock())
+    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock(), speaker=Mock())
     assert gv.GiveVoice.event(p, "text", "하이 가제툴, 정리해 줘") is True
     assert p._publisher.publish.call_args.args[0].action == "tidy"
     assert gv.GiveVoice.event(p, "waiting") is None and p._publisher.publish.call_count == 1
@@ -173,7 +175,7 @@ def job(monkeypatch):
         w.task.put(tt.VoiceCommand(action=action, tool=tool))
         w.task.job.result(30)
         return states[-1]
-    w.say = say
+    w.say, w.states = say, states
     yield w
     w.task.close()
 
@@ -211,6 +213,204 @@ def test_하나만_걸기와_책상에_없을_때(job):
     assert [n for n, _ in job.hung] == ["wrench"]
     assert job.say("return", "monkey_wrench")[0] == "중단" or "찾지 못했어요" in job.say("return", "monkey_wrench")[1]
     assert job.say("return", "pliers")[0] == "거절" and len(job.hung) == 1
+
+
+def test_말한_후크에만_걺(job):
+    def say(hooks, tool="wrench"):
+        job.task.put(tt.VoiceCommand(action="return", tool=tool, hooks=hooks))
+        job.task.job.result(30)
+        return job.states[-1]
+    assert say(["r2c13-14"])[0] == "완료" and job.hung == [("wrench", [5])]
+    assert ("확인 중", "렌치는 5번에 걸어둘게요.") in job.states
+    kind, why = say(["r11c13-14"])                               # 사진에 검은 몽키가 있다
+    assert kind != "완료" and why == "8번에 검은 몽키가 있어서 못 걸어요." and job.home == 1 and len(job.hung) == 1
+    photos, job.task.quiet = len(job.photos), True               # 말로만 시킬 때의 제한이다
+    assert say(["r2c13-14"], "monkey_wrench") == ("거절", "검은 몽키는 아직 8번에만 걸 수 있어요.")
+    assert say(["r2c5-6", "r2c8-9"], "hammer")[0] == say(["없음"])[0] == "거절" and len(job.photos) == photos      # 움직이기 전에 안다
+
+
+def looked(job, monkeypatch, known, things=(), unsure=(), homes=None):
+    """걸이판 사진에서 이렇게 보였을 때의 (상태, 말)"""
+    board = Board(SCENE)
+    job.db.state.return_value = {"hooks": [{"id": i, "no": n, "state": "비어 있음", "tools": [], "checked_at": 1} for n, i in enumerate(board.order, 1)],
+                                 "homes": homes or {}, "lying": []}
+
+    def photo(self, area, board, plan=""):
+        job.photos.append(area)
+        return "", known, [(t, ks, None) for t, ks in things], list(unsure)
+    monkeypatch.setattr(tidy.Tidying, "photo", photo)
+    return job.say("check")
+
+
+def test_걸이판을_보고_와서_지금_걸린_곳만_적음(job, monkeypatch):
+    kind, text = looked(job, monkeypatch, {"hammer": [3, 4], "wrench": [7]}, [("pliers", [8])], [1], {"hammer": ["r2c13-14", "r2c15-16"]})
+    assert kind == "완료" and job.photos == ["rack"] and not job.hung
+    seen = job.db.record.call_args.args[0]
+    order = Board(SCENE).order
+    assert seen["tools"] == {"hammer": order[2:4], "wrench": [order[6]], "pliers": [order[7]]}
+    assert [seen["hooks"][i] for i in order] == ["확인 못 함", "비어 있음", "있음", "있음", "비어 있음", "비어 있음", "있음", "있음"]
+    assert "망치는 3, 4번" in text and "정한 자리가 5, 6번인데 지금 3, 4번" in text and "이대로 저장해" in text
+    assert {c[0] for c in job.db.method_calls} == {"state", "record"}                  # 정한 자리는 건드리지 않는다
+
+
+def test_본_것을_못_적으면_말해_줌(job, monkeypatch):
+    job.db.record.side_effect = tidy.PlaceError("더 새로운 기록")
+    kind, text = looked(job, monkeypatch, {"hammer": [3, 4]}, homes={"hammer": ["r2c13-14", "r2c15-16"]})
+    assert kind == "완료" and "기록하지는 않았어요" in text and "이대로 저장해" not in text
+    job.task.record_db, job.db.record.side_effect = False, None
+    job.db.record.reset_mock()
+    assert "기록하지는 않았어요" in looked(job, monkeypatch, {"hammer": [3, 4]})[1] and not job.db.record.called
+
+
+def test_확실하지_않은_것은_확인_못_함(job):
+    board = Board(SCENE)
+    seen, notes = tidy.saw(board, {"wrench": [7]}, [("hammer", [3], None), ("wrench", [8], None), ("mystery", [1], None), ("pliers", [], None)], [2])
+    assert not seen["tools"] and len(notes) == 3                  # 렌치가 두 곳이면 어느 쪽인지 모른다
+    assert [seen["hooks"][i] for i in board.order] == ["있음", "확인 못 함", "확인 못 함", "비어 있음", "비어 있음", "비어 있음", "확인 못 함", "확인 못 함"]
+    seen, _ = tidy.saw(board, {"hammer": [3, 4]}, [("wrench", [4], None)], [])          # 겹쳐 보인 후크
+    assert not seen["tools"] and [seen["hooks"][i] for i in board.order[2:4]] == ["확인 못 함"] * 2
+
+
+def test_보러_가는_중에_멈추면_아무것도_적지_않음(job, monkeypatch):
+    def photo(self, *a):
+        job.task.cancel.set()
+        raise gt.Stop("정지 요청으로 중단했습니다.")
+    looked(job, monkeypatch, {})
+    job.db.record.reset_mock()
+    monkeypatch.setattr(tidy.Tidying, "photo", photo)
+    assert job.say("check")[0] == "취소" and not job.db.record.called
+    monkeypatch.setattr(tidy.Tidying, "photo", lambda self, *a: job.task.cancel.set() or ("", {}, [], []))      # 사진에서 찾는 동안 멈춤
+    assert job.say("check")[0] == "취소" and not job.db.record.called
+
+
+@pytest.mark.parametrize("text", ["걸이대 확인해?!", "작업대 정리해?", "공구판" * 30 + "끝"])
+def test_묻거나_긴_말로는_움직이지_않음(text, monkeypatch):
+    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}}))
+    with pytest.raises(gt.Stop):
+        gt.heard(text)
+
+
+@pytest.mark.parametrize("text, action", [("걸이대 확인해 봐", "check"), ("자, 작업판 스캔해 줘", "check"), ("거치대 보고 와", "check"), ("작업대 정리해", "tidy")])
+def test_걸이판을_보라는_말(text, action):
+    assert gt.heard(text).action == action
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_거는_중에_자리를_고쳐_말함(job, monkeypatch, held):
+    """집기 전이면 멈추고 새 자리로, 집은 뒤면 하던 대로 한다."""
+    real = tidy.Tidying.hang_one
+
+    def hang_one(self, name, spot, places, *rest):
+        if places[0] == [5]:
+            job.task.move = SimpleNamespace(engaged=held, halt=lambda: None)
+            job.task.put(tt.VoiceCommand(action="return", tool="wrench", hooks=["r2c15-16"]))
+            job.task.move = None
+            if job.task.cancel.is_set():
+                raise gt.Stop("정지 요청으로 중단했습니다.")
+        return real(self, name, spot, places, *rest)
+    monkeypatch.setattr(tidy.Tidying, "hang_one", hang_one)
+    job.task.put(tt.VoiceCommand(action="return", tool="wrench", hooks=["r2c13-14"]))
+    first = job.task.job
+    first.result(30)
+    for _ in range(100):
+        if held or job.task.job is not first:
+            break
+        time.sleep(0.02)
+    job.task.job.result(30)
+    assert job.hung == [("wrench", [5] if held else [6])] and not job.task.stuck and job.states[-1][0] == "완료"
+
+
+@pytest.mark.parametrize("order", [("switch", "stop"), ("stop", "switch"), ("switch", "close"), ("switch", "back")])
+def test_멈춘_작업이_저절로_다시_시작되지_않음(job, monkeypatch, order):
+    """자리를 바꾸려고 멈추는 사이에 온 멈춤과 종료가 이긴다. 마지막에 말한 자리는 처음 자리여도 따른다."""
+    put = lambda action, *hooks: job.task.put(tt.VoiceCommand(action=action, tool="wrench" if hooks else "", hooks=list(hooks)))
+    does = {"switch": lambda: put("return", "r2c15-16"), "stop": lambda: put("stop"), "back": lambda: put("return", "r2c13-14"),
+            "close": lambda: threading.Thread(target=job.task.close).start() or time.sleep(0.2)}
+    real, tried = tidy.Tidying.hang_one, []
+
+    def hang_one(self, name, spot, places, *rest):
+        tried.append(places[0])
+        if len(tried) == 1:
+            for what in order:
+                does[what]()
+            raise gt.Stop("정지 요청으로 중단했습니다.")
+        return real(self, name, spot, places, *rest)
+    monkeypatch.setattr(tidy.Tidying, "hang_one", hang_one)
+    put("return", "r2c13-14")
+    job.task.job.result(30)
+    time.sleep(0.3)
+    job.task.job.result(30)
+    assert tried == ([[5], [5]] if order[1] == "back" else [[5]])
+
+
+def test_꺼낸_뒤에_온_멈춤도_새_작업을_멈춤(job, monkeypatch):
+    """resume이 할 일을 꺼낸 바로 뒤의 멈춤은 새 작업이 시작된 다음에 처리돼 그 작업을 멈춘다."""
+    task, stops = job.task, []
+    real = tt.ToolTask.put
+
+    def put(self, msg):
+        if msg.action == "return":
+            stops.append(threading.Thread(target=lambda: task.put(tt.VoiceCommand(action="stop"))))
+            stops[0].start()
+            time.sleep(0.2)
+        real(self, msg)
+    monkeypatch.setattr(tt.ToolTask, "put", put)
+    release = threading.Event()
+    monkeypatch.setattr(task, "work", lambda *a: release.wait(5))
+    task.later = tt.VoiceCommand(action="return", tool="wrench", hooks=["r2c13-14"])
+    task.resume(None)
+    stops[0].join(5)
+    assert task.cancel.is_set() and not task.job.done()
+    release.set()
+    task.job.result(5)
+
+
+def test_마이크로_아니라고_하면_취소(monkeypatch):
+    from gt_task import give_voice as gv
+    p = SimpleNamespace(_publisher=Mock(), get_logger=Mock(), bar=Mock(), speaker=Mock())
+    recent = []
+
+    def heard(text, last="", tell=None):
+        recent.append(last)
+        if text == "망치 걸어줘":
+            tell("망치는 걸어둘게요.")
+        return tt.VoiceCommand(action="return" if "걸어" in text else "stop", tool="hammer")
+    monkeypatch.setattr(gv, "heard", heard)
+    sent = lambda: p._publisher.publish.call_args.args[0].action
+    say = lambda text: gv.GiveVoice.event(p, "text", text)
+    assert say("망치 걸어줘") and sent() == "return" and p.speaker.say.call_args.args == ("망치는 걸어둘게요.",)
+    assert say("아니") and sent() == "cancel"
+    say("5번에 걸어")
+    assert recent[-1] == ""                                      # 취소한 공구는 잊는다
+    say("아니, 5번에 걸어")
+    assert recent[-1] == "hammer"
+    p.last = time.monotonic() - 1, "hammer"
+    say("5번에 걸어")
+    assert recent[-1] == ""
+
+
+def test_가위_정리해는_전부_정리가_아님():
+    from gt_task import rack_words
+    assert not rack_words._TIDY.fullmatch("가위정리해") and not rack_words._TIDY.fullmatch("이제가위정리해") and rack_words._TIDY.fullmatch("책상위정리해")
+
+
+def test_글로_말한_번호를_후크로_바꿈(monkeypatch):
+    from gt_task.places import Board as Rack
+    rack = Rack(SCENE)
+    rows = [{"id": i, "no": n, "state": "확인 못 함", "tools": []} for n, i in enumerate(rack.order, 1)]
+    monkeypatch.setattr(gt, "ToolDB", lambda: SimpleNamespace(tool_aliases=lambda: {"망치": {"hammer"}, "렌치": {"wrench"}, "드라이버": {"screwdriver"}, "커터칼": {"cutter"}}))
+    monkeypatch.setattr(gt, "Places", lambda: SimpleNamespace(board=rack, state=lambda: {"hooks": rows, "homes": {}}))
+    pairs = {n: [rack.order.index(i) + 1 for i in gt.heard(f"망치 {n}번에 걸어줘").hooks] for n in range(1, 7)}
+    assert pairs == {1: [1, 2], 2: [1, 2], 3: [3, 4], 4: [3, 4], 5: [5, 6], 6: [5, 6]}
+    assert gt.heard("아니, 5번에 걸어", "wrench").hooks == ["r2c13-14"]
+    for text, why in (("망치 7번에 걸어줘", "옆에 망치를 걸칠"), ("망치 2, 3번에 걸어줘", "걸 수 없어요"), ("커터칼 꽂아줘", "직접 꽂아"), ("앞으로 망치는 3번에 걸어", "화면")):
+        with pytest.raises(gt.Refused, match=why):
+            gt.heard(text)
+    for text, said in (("드라이버 꽂아줘", "드라이버는 꽂이에 꽂아둘게요."), ("드라이버 꽂이에 꽂아줘", "드라이버는 꽂이에 꽂아둘게요."),
+                       ("드라이버 2번에 걸어줘", "드라이버는 꽂는 공구라 꽂이에 꽂아둘게요.")):
+        told = []
+        got = gt.heard(text, tell=told.append)                    # 꽂이의 칸은 정해져 있어 후크 번호는 보내지 않는다
+        assert (got.action, got.tool, list(got.hooks), told) == ("return", "screwdriver", [], [said])
 
 
 def test_걸_것이_없으면_그대로_알려_줌(job):
@@ -589,6 +789,7 @@ class Eye(tidy.Look, Camera):
     """걸이판과 책상을 찍는 팔. 길은 진짜로 계산하고 이동은 적기만 한다."""
     begun = told = quiet = True
     ask = tidy.Look.ask
+    check_empty = lambda self: None                              # 그대로 두면 유선랜의 진짜 그리퍼에 접속한다
 
     def __init__(self):
         Camera.__init__(self)

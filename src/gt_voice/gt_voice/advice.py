@@ -9,7 +9,7 @@ import re
 import time
 from typing import NamedTuple
 
-from gt_voice.command import ALIASES, Result, distinct_name
+from gt_voice.command import ALIASES, Result, by_color, distinct_name
 from gt_voice.tool_db import ToolDBError
 from gt_voice.tools import NAMES as TOOLS
 
@@ -152,7 +152,7 @@ class Advisor:
                     return self.recommend(*job, ruler_in(whole))
             if kind == 'choice':
                 options = known.pop('options')
-                matches = NAMES.get(whole, set())
+                matches = NAMES.get(whole) or {by_color(text, options)}
                 chosen = [t for t, nos in options.items() if t in matches
                           or any(whole in (f'{n}번', f'{n}번거') for n in nos)]
                 if len(chosen) == 1:

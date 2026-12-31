@@ -23,13 +23,16 @@ STICKS, DIFF = 18.0, 22.0     # 이만큼 튀어나오거나, 판과 밝기가 �
 DIRTY, SEEN = 0.06, 0.6       # 그런 칸이 이 비율보다 많으면 비지 않았다. 칸의 이만큼은 보여야 판단한다
 
 
-def find(folder, target, model="tools10_s.pt"):
+NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
+
+
+def find(folder, target, model="tools12_s17.pt"):
     from ultralytics import YOLO
     net, out = YOLO(model), {}
     with open(os.path.join(folder, "views.json")) as f:
         names = [v["name"] for v in json.load(f)["views"]]
     for name in names:
-        r = net.predict(cv2.imread(os.path.join(folder, name + ".png")), conf=WEAK, imgsz=640, retina_masks=True, verbose=False)[0]
+        r = net.predict(cv2.imread(os.path.join(folder, name + ".png")), conf=WEAK, classes=[i for i, n in net.names.items() if n not in NOT_TOOLS], imgsz=640, retina_masks=True, verbose=False)[0]
         rows = zip(r.boxes.cls, r.boxes.conf, r.masks.xy) if r.masks is not None else ()
         out[name] = [{"name": net.names[int(c)], "conf": round(float(s), 3), "outline": np.round(m).astype(int).tolist()} for c, s, m in rows if len(m) > 2]
     os.makedirs(target, exist_ok=True)
