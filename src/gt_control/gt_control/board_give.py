@@ -172,7 +172,7 @@ def same_wrist(way):
     return 0 if way[0, 4] * way[-1, 4] < 0 else 1 if way[-1, 4] > 0 else -1
 
 
-def spot_tools(folder, board, name, rows=None):
+def spot_tools(folder, board, name, rows=None, eyes=None):
     """걸이판 사진 한 장에서 (name이 걸린 번호, [(다른 공구, 번호)], [(치수 없는 것, 번호, 자리)], 비었는지 모르는 후크).
     hung_where.find와 같은 판정을 쓰되, 상관없는 후크 하나를 모르겠다고 멈추지 않고 사람에게 묻게 돌려준다."""
     from gt_task.board_cycle import detect
@@ -186,7 +186,7 @@ def spot_tools(folder, board, name, rows=None):
     hooks = {n: axes @ (board.hooks[i]["shape"][1] - origin) for n, i in enumerate(board.order, 1)}
     holes = (np.asarray(board.holes).reshape(-1, 3) - origin) @ axes.T
     mine, known, things, used = set(), {}, {}, set()
-    for d in sorted(detect(image) if rows is None else rows, key=lambda d: -d["conf"]):
+    for d in sorted(detect(image, eyes) if rows is None else rows, key=lambda d: -d["conf"]):
         if d["conf"] < SURE:
             continue
         mask = np.zeros(depth.shape, np.uint8)
