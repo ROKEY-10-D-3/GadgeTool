@@ -508,6 +508,26 @@ def test_파란_몽키는_고무보다_안쪽에_있는_쇠_목까지_들어가_
     assert 1.5 < (tip - p.hooks[0][1]) @ p.rack.n < 4         # 5mm에서는 17.9mm로 물고도 빼다가 빠졌다(17:49). 판 앞면은 사진으로 2.0~2.8mm다
 
 
+def test_파란_몽키만_뺄_때도_끝까지_오므림(monkeypatch):
+    monkeypatch.setattr(bg.board_take, "FRONT", np.inf)
+    for name, hook, close in (("monkey_wrench_blue", 6, 0.0), ("monkey_wrench", 8, 16.0)):
+        p = bg.Give(CFG)
+        p.setup(name, [hook], SCENE)
+        p.check()
+        assert p.moves[1].width == pytest.approx(close)
+
+
+@pytest.mark.parametrize("width, back", [(0.3, True), (10.9, False)])
+def test_손가락끼리_맞닿아_잡음_신호가_켜져도_헛잡은_것으로_봄(robot, monkeypatch, width, back):
+    """끝까지 닫히면 빈손도 '잡음'이다. 무언가 어설프게 물었으면(10.9mm) 벌리지 않고 멈춘다."""
+    real, missed = type(robot).fingers, []
+    monkeypatch.setattr(type(robot), "fingers", lambda self, w: (width, True) if w < self.expected else real(self, w))
+    robot.missed = missed.append
+    with pytest.raises(Stop, match="잡은 폭이 다릅니다"):
+        robot.run()
+    assert bool(missed) == back and robot.held is None
+
+
 @pytest.mark.parametrize("got", [False, True])
 def test_헛잡으면_벌리고_들어온_길로_빠짐(monkeypatch, got):
     p, way, went = bg.Give(CFG), np.arange(12.0).reshape(2, 6), []

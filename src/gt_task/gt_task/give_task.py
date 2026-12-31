@@ -1,4 +1,4 @@
-"""말이나 글로 받은 공구를 걸이판에서 찾아 빼서, 홈포즈에서 사람이 당기면 놓는다. '정리해'라고 하면 책상의 공구를 다 건다. 실제 로봇이 움직인다.
+"""말이나 글로 받은 공구를 걸이판에서 찾아 빼서, 홈포즈에서 사람이 당기면 놓는다. '정리해'라고 하면 책상의 공구를 다 걸고, 드라이버와 쇠줄은 꽂이에 꽂는다. 실제 로봇이 움직인다.
 
 tool_task 대신 켠다. 둘을 같이 켜면 로봇이 명령을 두 번 받는다. 로봇 잠금은 작업할 때 스스로 잡으니 robot-run을 붙이지 않는다.
 무엇을 줄지는 Neo4j의 별명과 작업으로 정하고, 어디 있는지는 사진으로 찾는다. DB는 읽기만 하고, --record를 붙여야 자리를 적는다.
@@ -27,8 +27,9 @@ from gt_control.board_return import step_option
 from gt_control.hang_run import scene_dir
 from gt_control.robot import Stop
 from gt_control.scene_scan import QUICK
+from gt_control.tool_shoot import Web
 from gt_interfaces.msg import VoiceCommand
-from gt_task import rack_words, tidy
+from gt_task import rack_words, stand, tidy
 from gt_task.no_enter import NoEnter
 from gt_task.places import EMPTY, NAMES, PlaceError, Places, named, understand
 from gt_task.runs import RunLog
@@ -111,15 +112,19 @@ class GiveTask(ToolTask):
         self.started, self.prefix, name = False, "", NAMES.get(tool, tool)
         try:
             scene, away = scene_dir(), action not in SPOTS
-            if (tool or not away) and hang.load(scene)[1].get(tool, {"way": "fork"})["way"] == "fork":      # 치수가 없거나 빼는 길이 없다
+            upright = tool in stand.PLACE and stand.slots(scene) is not None      # 후크가 아니라 꽂이에 두는 공구
+            if not upright and (tool or not away) and hang.load(scene)[1].get(tool, {"way": "fork"})["way"] == "fork":      # 치수가 없거나 빼는 길이 없다
                 raise Stop(f"{named(tool or '공구', '은는')} 아직 {'걸지' if away else '걸이판에서 빼지'} 못해요.")
             with grip.robot_lock():
                 self.check_start()
                 places, cfg = Places(), settings.load()
                 places.state()                                   # DB에 못 적을 상태면 움직이기 전에 안다
                 if away:
-                    said = tidy.Tidying(self, cfg, scene, places).run(tool)
-                    log.info(f"건 것 {said[0]}, 못 건 것 {said[1]}, 확인 못 한 것 {said[2]}")
+                    work = tidy.Tidying(self, cfg, scene, places)
+                    said = *work.run(tool), work.stood
+                    log.info(f"건 것 {said[0]}, 못 한 것 {said[1]}, 확인 못 한 것 {said[2]}, 꽂은 것 {said[3]}")
+                elif upright:
+                    self.pull(places, cfg, tool, scene)
                 else:
                     self.give(places, cfg, tool, scene)
             if not self.stuck:
@@ -156,6 +161,26 @@ class GiveTask(ToolTask):
                     self.note(lambda: places.lies(tool, HAND, "give_task", left=EMPTY), "건넨 것")
                 elif move.engaged and move.where == "손":
                     self.note(lambda: places.lost(tool, ids), "공구를 쥔 채 멈춘 것")
+
+    def pull(self, places, cfg, tool, scene):
+        """꽂이에서 뽑아 건넨다. 자리는 공구마다 정해져 있고, 이름은 사진으로 확인하지 않는다."""
+        with closing(stand.VoicePull(cfg)) as move:
+            move.tell, move.cancel, move.confirm = self.state.tell, self.cancel, self.confirm
+            move.go, move.quiet, move.quick, move.pull = self.go, self.quiet, self.quick, self.tug
+            move.home_first = True
+            move.setup(scene)
+            if board_take.no_window():
+                move.web = Web(move.ros.node)
+            try:
+                with self.using(move):
+                    if move.run(tool) is not True:
+                        raise Stop("터미널에서 그만뒀습니다.")
+            finally:
+                if move.gave:                   # 뒤에 멈췄어도 건넨 것은 건넨 것이다
+                    self.moved(tool, "꽂이", HAND)
+                    self.note(lambda: places.lies(tool, HAND, "give_task", left=EMPTY), "건넨 것")
+                elif move.engaged:
+                    self.note(lambda: places.lost(tool, []), "공구를 쥔 채 멈춘 것")
 
     def moved(self, *args):
         if self.state.runs:

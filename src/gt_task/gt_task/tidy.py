@@ -1,4 +1,5 @@
-"""책상의 공구를 알아서 다 건다: 책상과 걸이판을 찍고, 공구마다 빈 후크를 정하고, 하나씩 걸고, 다시 찍어 걸렸는지 본다.
+"""책상의 공구를 알아서 다 건다: 걸이판과 책상을 찍고, 공구마다 빈 후크를 정하고, 하나씩 걸고, 다시 찍어 걸렸는지 본다.
+공구 사이에는 홈포즈를 거치지 않는다. 걸고 나면 바로 다음 공구 위로, 마지막에는 바로 걸이판 앞으로 간다.
 
 집고 거는 일은 board_return의 것이다. 여기서는 무엇을 어디에 걸지만 정한다."""
 import json
@@ -10,15 +11,18 @@ import cv2
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_control import board_take, hang, hang_run, overview, posture
-from gt_control.auto_calib import forward
+from gt_control import board_take, grip, hang, hang_run, overview, posture, settings
+from gt_control.auto_calib import forward, joints_for
 from gt_control.board_give import spot_tools
 from gt_control.board_return import TIGHT
-from gt_control.photo_eyes import NoEyes
+from gt_control.photo_eyes import NoEyes, ToolEyes
 from gt_control.robot import Stop
-from gt_control.tool_pick import Blocked
-from gt_control.tool_shoot import Web
+from gt_control.space import between
+from gt_control.tool_pick import Blocked, look_pose, to_plane
+from gt_control.tool_shoot import HOME, TCP_LENGTH, Web, tilt_deg
+from gt_task import stand
 from gt_task.board_cycle import Board, detect
+from gt_task.laps import Laps, Timed
 from gt_task.places import NAMES, named
 from gt_task.no_enter import NoEnter
 from gt_task.tool_task import VoiceReturn
@@ -29,6 +33,12 @@ PAD = 60                      # 찾을 상자는 공구 윤곽보다 사방으�
 SLACK = 15                    # 잡을 점이 윤곽에서 이만큼(픽셀)까지는 벗어나도 그 공구로 본다
 OVERLAP = 0.5                 # 두 윤곽이 이만큼 겹치면 같은 물건을 두 번 본 것이다
 EDGE = 3                      # 사진 끝에서 이만큼(픽셀) 안에 닿으면 잘린 것이다
+CELL = 2.0                    # 두 사진의 공구가 같은 것인지 볼 때 책상을 나누는 칸(mm)
+THICK = 10.0                  # 치수가 없는 공구의 두께로 치는 값(mm)
+WHITE = (80, -340), (780, 320)      # 흰 판이 놓인 자리(mm, 로봇 좌표). 12-28 스캔의 밝기로 어림했다. 같은 공구가 둘일 때 판 밖의 것을 빼는 데만 쓴다
+# 책상을 곧게 내려다보는 두 자리. 한 장에 다 담을 높이에는 팔이 닿지 않는다. 계산으로 골랐다(12-31, 실기 아직):
+# 카메라 높이 59, 60cm. 둘을 합치면 흰 판이 다 보이고 가운데 22cm가 겹친다. 걸이판 쪽을 먼저 찍는다
+DESK = np.array([[-25.66, 26.06, 24.51, -0.92, 128.83, -26.24], [-0.25, 18.23, 34.55, -1.13, 126.98, -0.94]])
 TRIES = 4                     # 공구 하나에 써 볼 자리 수. 길 계산이 오래 걸린다
 
 
@@ -89,7 +99,7 @@ def head_side(dark, scale):
     return 0 if abs(turn) < CLAW else 1 if turn > 0 else -1
 
 
-class Look(NoEnter, overview.Overview):
+class Look(Timed, NoEnter, overview.Overview):
     """책상과 걸이판 사진. 처음 한 번만 묻는다."""
     begun, home_first = False, True
     watch_path = False                                      # 길은 늘 비워 둔다(12-30 사용자 결정)
@@ -99,11 +109,147 @@ class Look(NoEnter, overview.Overview):
             return ""
         return super().ask(text, note)
 
+    def at_rack(self):
+        return bool(np.abs(self.robot.posj() - overview.RACK).max() <= 0.5)
 
-class Tidy(NoEnter, VoiceReturn):
+    def check(self, area="all"):
+        """all은 홈포즈 → 걸이판 → 책상 두 자리로 가고, 거기서 바로 공구로 가도록 홈포즈로 돌아오지 않는다."""
+        if area == "rack" and self.at_rack():                    # 마지막 공구를 걸고 바로 왔다
+            self.check_empty()
+            self.max_tilt = 85
+            back = self.begin([])
+            overview.check_hooks(self.camera(self.shots[0][2]), self.K, self.shots[0][0].shape)
+            return [("홈포즈", back)]
+        if area != "all":
+            return super().check(area)
+        steps, here = super().check("rack")[:-1], overview.RACK      # 끝의 홈포즈는 뺀다
+        for k, q in enumerate(DESK, 1):
+            path = between(here, q)
+            if not self.space.clear(path):
+                raise Stop(f"책상 {k}까지의 길이 비어 있는지 확인할 수 없습니다.")
+            steps.append((f"책상 {k}", path))
+            here = q
+        return steps
+
+    def run(self, area="all"):
+        if area == "rack" and self.at_rack():
+            (_, back), = self.check(area)                        # 길을 보려고 찍은 첫 장이 곧 걸이판 사진이다
+            self.folder = str(Path(settings.DATA_DIR) / time.strftime("overview_%m%d_%H%M%S"))
+            Path(self.folder).mkdir()
+            self.save(self.folder)
+            self.robot.set_mode(1)
+            self.travel(back, "이동: 홈포즈")
+            return self.folder
+        folder = super().run(area)
+        if folder and area == "all":                             # 사진을 읽는 쪽은 마지막이 걸이판인 것으로 안다
+            path = Path(folder) / "views.json"
+            data = json.loads(path.read_text())
+            data["views"] = data["views"][1:] + data["views"][:1]
+            path.write_text(json.dumps(data, indent=1))
+        return folder
+
+
+class Tidy(Timed, NoEnter, VoiceReturn):
     """책상의 여러 공구 가운데 outline의 것을 집어, places에서 길이 나오는 첫 자리에 건다."""
-    outline, places, args, things, numbers = None, (), (), (), None
+    outline, places, args, things, numbers = None, (), (), (), None      # outline은 화면 픽셀. 찍은 자리마다 place가 다시 구한다
+    spot, coming = None, None                                     # 책상 사진에서 본 이 공구의 윤곽(mm)과 다음 공구의 (이름, 윤곽). coming이 None이면 걸이판 앞으로 간다
     home_first = True
+
+    def steady(self, name):
+        """구멍이 작은데 가까이서 다시 보지 않는 공구(검은 몽키). 맞춰 둔 nudge가 look_pose에서 본 값이라, 보는 자리와 방향을 바꾸면 카메라 보정 오차만큼 어긋난다."""
+        tool = hang.load(self.args[0])[1].get(name, {})
+        return tool.get("shape") in TIGHT and not tool.get("nudge_close")
+
+    def overs(self, spot, steady=False):
+        """spot 바로 위에서 look_pose와 같은 높이로 곧게 내려다보는 관절각들. 화면이 90도씩 돌아간 것도 넣어, 손목이 덜 도는 것을 고르게 한다.
+        팔이 안 닿으면 윤곽이 다 보이는 데까지만 옮긴다. steady면 화면을 돌리지 않고, 다 보이기만 하면 늘 보던 look_pose에서 본다."""
+        look = self.camera(look_pose())
+        if steady and self.inside(self.project(look, spot)).all():
+            return [look_pose()]
+        hand, at, middle = np.eye(4), self.look_at(look)[:2], (np.min(spot[:, :2], 0) + np.max(spot[:, :2], 0)) / 2
+        hand[2, 3] = TCP_LENGTH
+        for part in np.linspace(1, 0, 11):
+            T = look.copy()
+            T[:2, 3] += (middle - at) * part
+            if not self.inside(self.project(T, spot)).all():
+                break
+            out = []
+            for roll in (0,) if steady else (0, 90, -90, 180):
+                C = T.copy()
+                C[:3, :3] = T[:3, :3] @ posture.rot("z", roll)
+                if not self.inside(self.project(C, spot)).all():
+                    continue
+                q = joints_for(C @ np.linalg.inv(self.X) @ np.linalg.inv(hand), np.array(HOME, float))
+                if q is None or posture.problem(hang.wrap(q), self.table):
+                    continue
+                out += [p for p in (q + [0, 0, 0, 0, 0, k] for k in (0, 360, -360)) if (np.abs(p) <= hang.RANGE - hang.ROOM).all()]
+            if out:
+                return out
+        out = [q.copy() for q in DESK if self.inside(self.project(self.camera(q), spot)).all()]
+        if out:                                                  # 흰 판 끝은 책상을 찍은 자리에서 본다
+            return out
+        raise Stop("공구를 위에서 볼 자리가 없습니다. 공구를 책상 가운데 쪽으로 옮겨 주세요.")
+
+    def place(self, q):
+        """책상 사진에서 본 자리를 지금 화면의 픽셀로 바꾼다."""
+        self.outline = self.project(self.camera(q), self.spot)
+        self.roi = box(self.outline)
+
+    def next_stops(self):
+        """걸고 나서 갈 자리들. 바로 가는 길이 막히면 홈포즈로 간다."""
+        try:
+            return [*([overview.RACK] if self.coming is None else self.overs(self.coming[1], self.steady(self.coming[0]))), HOME]
+        except Stop:
+            return [HOME]
+
+    def way_back(self, q, wide, hung, rests=None):
+        """덜 도는 자리부터 본다. 홈포즈는 늘 마지막이다."""
+        if rests is None:
+            rests = [*sorted(self.rests[:-1], key=lambda p: np.abs(p - q).max()), HOME]
+        return super().way_back(q, wide, hung, rests)
+
+    def close(self):
+        self.eyes = None                                         # 모델은 Tidying이 켜고 끈다
+        super().close()
+
+    def run(self):
+        """홈포즈를 거치지 않고 지금 자리에서 바로 공구 위로 가서 한 장 찍고 집는다. 걸고 나면 next_stops로 간다."""
+        self.connect_gripper()
+        width, pose = self.empty_hand(), self.robot.posx()
+        if tilt_deg(pose) > self.max_tilt or self.height(pose) < 100:
+            self.go_home(width)
+        with self.laps("길 계산"):
+            views, self.rests = self.overs(self.spot, self.steady(self.name)), self.next_stops()
+        back = self.begin()
+        views.sort(key=lambda p: np.abs(p - back[0]).max())
+        if not self.ready_for("공구 위로", back[0]):
+            return False
+        self.robot.set_mode(1)
+        if np.abs(self.robot.posj() - views[0]).max() <= 0.5:    # 앞 공구를 걸고 바로 왔다. 방금 찍은 첫 장을 쓴다
+            _, dep, q = self.shots[0]
+        else:
+            view = next((p for p in views if self.open_way(between(back[0], p))), None)
+            if view is None:
+                self.travel(back, "이동: 홈포즈로")
+                view = min(views, key=lambda p: np.abs(p - HOME).max())
+            self.back_to(view, "이동: 공구 위로")
+            _, dep, q = self.look("공구 찾는 중")
+        self.place(q)
+        if not self.search(dep, q):
+            return False
+        self.pick_up()
+        self.hang_up()
+        return True
+
+    def search(self, dep, q):
+        """책상 사진에서 이미 찾은 공구라, 바로 위에서 찍은 한 장이 그 자리와 맞으면(mine) 집는다.
+        가까이서 다시 봐야 하는 공구와 사람이 확인하는 때는 원래대로 두 번 본다."""
+        if self.tool.get("nudge_close") or not self.go or self.hole and self.eyes is None:
+            return super().search(dep, q)
+        self.aim(dep, q)
+        if self.hole and self.eyes is None:                      # 찾는 사이 YOLO가 꺼졌다
+            return super().search(dep, q)
+        return True
 
     def settle(self, held, down):
         """망치를 사람이 걸어 둔 것처럼 집게발 쪽으로 치우쳐 건다. 때리는 쪽의 넓은 데가 후크 위에 온다."""
@@ -186,36 +332,60 @@ class Tidy(NoEnter, VoiceReturn):
             raise Stop("잡을 곳이 다른 물건 위에 있습니다. 공구 사이를 벌려 주세요.")
 
 
-def desk_tools(folder, rows=None):
-    """책상 사진에서 ({공구: 윤곽}, 두 개 이상 보인 공구들)"""
-    view = json.loads((Path(folder) / "views.json").read_text())["views"][0]
-    image = cv2.imread(str(Path(folder) / f"{view['name']}.png"))
-    if image is None:
-        raise Stop("책상 사진을 읽지 못했습니다.")
+def desk_tools(folder, sizes=(), rows=None, eyes=None):
+    """책상 사진들에서 ({공구: 윤곽}, 두 개 이상 보인 공구들). 윤곽은 공구 윗면에서의 로봇 좌표(mm, 점마다 x, y, z)다.
+    rows는 사진마다 찾은 것들. 겹치는 자리의 공구는 두 사진에 다 나오므로 책상 위의 자리로 하나인지 가린다."""
+    data, things = json.loads((Path(folder) / "views.json").read_text()), []
+    shots = stand.photos(folder)[0]
+    for k, view in enumerate(data["views"][:-1]):                # 마지막은 걸이판이다
+        image = cv2.imread(str(Path(folder) / f"{view['name']}.png"))
+        if image is None:
+            raise Stop("책상 사진을 읽지 못했습니다.")
+        for d in detect(image, eyes) if rows is None else rows[k]:
+            if d["conf"] < SURE or len(d["outline"]) < 3:
+                continue
+            p, name = np.array(d["outline"], float), d["name"].removesuffix("(바로)")
+            if name in stand.PLACE and not stand.lies(p, shots[k], data["table"]):
+                log.info(f"{name}는 이미 꽂이에 서 있습니다.")
+                continue
+            high = data["table"] + (sizes[name]["thick"] if name in sizes else THICK)
+            cut = bool((p.min(0) < EDGE).any() or (p.max(0) > np.array(image.shape[1::-1]) - 1 - EDGE).any())
+            flat = to_plane(p, np.array(data["K"]), np.array(view["camera"]), high)
+            things.append(dict(name=name, conf=d["conf"], cut=cut, photo=k, line=np.c_[flat, np.full(len(flat), high)]))
+    if not things:
+        return {}, []
+    low = np.min([t["line"].min(0)[:2] for t in things], 0)
+    size = np.ceil((np.max([t["line"].max(0)[:2] for t in things], 0) - low) / CELL).astype(int) + 2
+    kept = []
+    for t in sorted(things, key=lambda t: (t["cut"], -t["conf"])):      # 다 보인 것이 먼저, 그다음 확실한 것
+        mask = np.zeros(size[::-1], np.uint8)
+        cv2.fillPoly(mask, [np.int32(np.rint((t["line"][:, :2] - low) / CELL))], 1)
+        t["mask"] = mask.astype(bool)
+        if not mask.any():
+            continue
+        same = next((o for o in kept if (t["mask"] & o["mask"]).sum() > OVERLAP * min(t["mask"].sum(), o["mask"].sum())), None)
+        if same is None:
+            kept.append(t)
+        elif same["cut"] and same["name"] == t["name"] and same["photo"] != t["photo"]:
+            both = np.r_[same["line"], t["line"]]                # 두 사진에서 서로 다른 끝이 잘렸으면 이어 붙인다
+            same["line"] = both[cv2.convexHull(np.float32(both[:, :2]), returnPoints=False)[:, 0]]
+            same["cut"] = False
+    found, many = {}, []
+    for name in dict.fromkeys(t["name"] for t in kept):
+        mine = [t for t in kept if t["name"] == name]
+        whole = [t for t in mine if not t["cut"]]
+        if len(whole) > 1:                                       # 흰 판 밖에 둔 것은 정리할 공구가 아니다
+            whole = [t for t in whole if on_white(t["line"])] or whole
+        if len(whole) > 1:
+            many.append(name)
+        else:
+            found[name] = (whole or mine)[0]["line"]
+    return found, sorted(many)
 
-    def area(p):
-        mask = np.zeros(image.shape[:2], np.uint8)
-        cv2.fillPoly(mask, [np.int32(p)], 1)
-        return mask.astype(bool)
 
-    def cut(p):
-        """사진 가장자리에 잘린 것. 책상 밖에 놓인 물건이라 집을 수 없다"""
-        return bool((np.min(p, 0) < EDGE).any() or (np.max(p, 0) > np.array(image.shape[1::-1]) - 1 - EDGE).any())
-    seen, found, many = [], {}, set()
-    for d in sorted(detect(image) if rows is None else rows, key=lambda d: -d["conf"]):
-        if d["conf"] < SURE:
-            continue
-        mask, name = area(d["outline"]), d["name"].removesuffix("(바로)")
-        if not mask.any() or any((mask & m).sum() > OVERLAP * min(mask.sum(), m.sum()) for m in seen):
-            continue                                             # 바로 본 사진과 돌려 본 사진에서 두 번 나온다
-        seen.append(mask)
-        if name in found and cut(d["outline"]):
-            continue
-        if name in found and not cut(found[name]):
-            many.add(name)
-            continue
-        found[name] = d["outline"]
-    return {n: p for n, p in found.items() if n not in many}, sorted(many)
+def on_white(line):
+    middle = (line[:, :2].min(0) + line[:, :2].max(0)) / 2
+    return bool((middle > WHITE[0]).all() and (middle < WHITE[1]).all())
 
 
 def box(outline, shape=(720, 1280)):
@@ -276,9 +446,10 @@ class Tidying:
 
     def __init__(self, task, cfg, scene, places):
         self.task, self.cfg, self.scene, self.places, self.begun = task, cfg, scene, places, False
+        self.eyes, self.laps, self.stood = None, Laps(), []
 
     def connect(self, move):
-        move.tell, move.cancel = self.task.state.tell, self.task.cancel
+        move.tell, move.cancel, move.laps = self.task.state.tell, self.task.cancel, self.laps
         move.confirm, move.begun = self.task.confirm, self.begun
         move.quick = self.task.quick
         move.quiet, move.told = self.task.quiet, self.begun      # 알리는 것도 처음 한 번만
@@ -286,11 +457,40 @@ class Tidying:
             move.web = Web(move.ros.node)
         return move
 
+    def open_eyes(self):
+        """모델은 한 번만 켜서 끝까지 쓴다. 중간에 꺼졌으면 다시 켠다."""
+        if self.eyes is None:
+            with self.laps("인식"):
+                try:
+                    self.eyes = ToolEyes()
+                except NoEyes as e:
+                    raise Stop(f"공구를 알아보는 모델을 쓸 수 없습니다. {e}") from e
+        return self.eyes
+
+    def blind(self, e):
+        """사진은 찍었는데 모델이 꺼졌다. 빈손이고 로봇은 멀쩡하니 책상 위에 세워 두지 않고 홈포즈로 보낸다."""
+        self.close_eyes()
+        try:
+            self.go_home()
+        except (Stop, grip.GripError) as why:
+            log.warning(f"홈포즈로 돌아가지 못했습니다. {why}")
+        return Stop(f"공구를 알아보는 모델을 쓸 수 없습니다. {e}")
+
+    def close_eyes(self):
+        if self.eyes:
+            self.eyes.close()
+        self.eyes = None
+
+    def opened(self, kind):
+        """로봇과 카메라에 연결한 move"""
+        with self.laps("연결"):
+            return self.connect(kind(self.cfg))
+
     def photo(self, area, board):
         """(사진 폴더, 걸린 공구 {이름: 번호}, 치수 없는 것들, 모르는 후크)"""
-        with closing(Look(self.cfg)) as look:
-            self.connect(look)
-            look.plan_text = "책상과 걸이판을 찍고, 책상의 공구를 하나씩 빈 후크에 겁니다. 로봇이 멈출 때까지 가까이 오지 마세요."
+        self.open_eyes()                                         # 팔이 움직이기 전에 모델이 켜지는지부터 본다
+        with closing(self.opened(Look)) as look:
+            look.plan_text = "걸이판과 책상을 찍고, 책상의 공구를 하나씩 빈 후크에 겁니다. 로봇이 멈출 때까지 가까이 오지 마세요."
             with self.task.using(look):
                 folder = look.run(area)
             if not folder:
@@ -298,53 +498,108 @@ class Tidying:
         self.begun = True
         self.task.state.tell("확인 중", "사진에서 공구를 찾고 있어요.")
         try:
-            _, known, things, unsure = spot_tools(Path(folder), board, None)
+            with self.laps("인식"):
+                _, known, things, unsure = spot_tools(Path(folder), board, None, eyes=self.eyes)
         except NoEyes as e:
-            raise Stop(f"공구를 알아보는 모델을 쓸 수 없습니다. {e}") from e
+            raise self.blind(e) from e
         log.info(f"걸이판: {dict(known)}, 치수 없는 것 {[t[:2] for t in things]}, 모르는 후크 {unsure}")
         return Path(folder), dict(known), things, unsure
 
-    def hang_one(self, name, outline, places, hung, things):
-        """걸고 돌아온 번호들. 쥐거나 걸다가 멈추면 task가 잠긴다."""
-        with closing(Tidy(self.cfg)) as move:
-            self.connect(move)
-            move.name, move.outline, move.places, move.things = name, outline, places, things
+    def go_home(self):
+        """걸 것이 없으면 책상 위에 서 있는 팔을 홈포즈로 돌려놓는다."""
+        with closing(self.opened(Look)) as look:
+            with self.task.using(look):
+                look.check_empty()
+                look.go_home()
+
+    def hang_one(self, name, spot, places, hung, things, after=None):
+        """건 번호들. after는 다음 공구의 (이름, 윤곽)으로, 걸고 나서 그 위로 간다. 쥐거나 걸다가 멈추면 task가 잠긴다."""
+        eyes = self.open_eyes()
+        with closing(self.opened(Tidy)) as move:
+            move.eyes = eyes
+            move.name, move.spot, move.coming, move.places, move.things = name, spot, after, places, things
             move.args = self.scene, list(hung.items())
-            move.go, move.roi, move.widen = self.task.go, box(outline), False
+            move.go, move.widen = self.task.go, False
             move.setup(name, places[0], *move.args)
             try:
                 with self.task.using(move):
                     if move.run() is not True:
                         raise Stop("터미널에서 그만뒀습니다.")
             finally:
+                if move.eyes is None:                            # 쓰다가 꺼졌다. 다음 공구 때 다시 켠다
+                    self.eyes = None
                 if move.engaged:
                     self.task.note(lambda: self.places.lost(name, []), "옮기다 멈춘 것")
             return move.numbers
 
+    def stand_up(self, names, folder):
+        """드라이버와 쇠줄을 꽂이에 꽂는다. (꽂은 것들, {못 꽂은 것: 까닭}). 들거나 꽂다가 멈추면 task가 잠긴다."""
+        cells = stand.slots(self.scene)
+        todo, failed = stand.order(names, stand.filled(stand.photos(folder)[0], cells))
+        done = []
+        for name in todo:
+            self.task.check_start()
+            self.task.state.tell("확인 중", f"{named(name, '을를')} 꽂이에 넣을 준비를 하고 있어요.")
+            eyes = self.open_eyes()
+            with self.laps.of(NAMES.get(name, name)), closing(self.opened(stand.VoicePut)) as move:
+                move.eyes, move.go, move.home_first = eyes, self.task.go, True
+                move.setup(self.scene)
+                try:
+                    with self.task.using(move):
+                        if move.run([name]) is not True:
+                            raise Stop("터미널에서 그만뒀습니다.")
+                    done.append(name)
+                except Stop as why:
+                    if self.task.stuck or self.task.cancel.is_set() or "그만뒀" in str(why):
+                        raise
+                    log.warning(f"{name}는 꽂지 않고 건너뜁니다. {why}")      # 쥐기 전에 멈춘 것이다
+                    failed[name] = str(why)
+            if name in failed:
+                self.go_home()                                   # 공구를 찾던 자리에 서 있다
+                if name == "screwdriver" and "file" in todo:     # 쇠줄을 먼저 꽂으면 드라이버를 꽂을 자리가 없다
+                    failed["file"] = "드라이버를 먼저 꽂아야 해요"
+                    break
+        return done, failed
+
     def run(self, only=""):
-        """(건 공구들, 못 건 공구 {이름: 까닭}, 걸렸는지 못 본 공구들)"""
+        """(건 공구들, 못 건 공구 {이름: 까닭}, 걸렸는지 못 본 공구들). 꽂이에 꽂은 것은 stood에 남긴다. 끝나면 어디에 몇 초 걸렸는지 남긴다."""
+        self.folder = None
+        try:
+            with self.laps.of("준비"):
+                return self.tidy(only)
+        finally:
+            self.close_eyes()
+            log.info(self.laps.text())
+            if self.folder:
+                self.laps.save(self.folder)
+
+    def tidy(self, only):
         task, board = self.task, Board(self.scene)
         homes = self.places.state()["homes"]
         folder, hung, things, unsure = self.photo("all", board)
+        self.folder = folder
         try:
-            desk, many = desk_tools(folder)
+            with self.laps("인식"):
+                desk, many = desk_tools(folder, board.sizes, eyes=self.eyes)
         except NoEyes as e:
-            raise Stop(f"공구를 알아보는 모델을 쓸 수 없습니다. {e}") from e
+            raise self.blind(e) from e
         log.info(f"책상: {', '.join(desk) or '없음'}" + (f", 두 개 이상 {many}" if many else ""))
         if only:
             if only not in desk:
+                self.go_home()
                 raise Stop(f"책상에서 {named(only, '을를')} 하나만 찾지 못했어요.")
             desk = {only: desk[only]}
             many = []
+        upright = [n for n in desk if n in stand.PLACE] if stand.slots(self.scene) else []
         failed = {n: "두 개 이상 보여요" for n in many}
-        ready = [n for n in desk if board.sizes.get(n, {"way": "fork"})["way"] != "fork"]
-        failed.update({n: "아직 걸지 못하는 공구예요" for n in desk if n not in ready})
+        ready = [n for n in desk if n not in upright and board.sizes.get(n, {"way": "fork"})["way"] != "fork"]
+        failed.update({n: "아직 걸지 못하는 공구예요" for n in desk if n not in ready and n not in upright})
         used = {k for ks in hung.values() for k in ks} | {k for _, ks, _ in things for k in ks} | set(unsure)
         ways, full = assign(ready, board, self.scene, set(range(1, len(board.order) + 1)) - used, homes, task.quiet)
         failed.update({n: no_room(board, n, task.quiet) for n in full})
         shapes, done = [g for *_, g in things], {}
         order, again = list(ways), set()
-        for name in order:                                          # 옆 공구에 막힌 것은 뒤에 한 번 더 붙는다
+        for turn, name in enumerate(order, 1):                      # 옆 공구에 막힌 것은 뒤에 한 번 더 붙는다
             places = ways[name]
             taken = {k for ks in done.values() for k in ks}
             later = [n for n in ways if n != name and n not in done and n not in failed]
@@ -356,7 +611,9 @@ class Tidying:
                 continue
             task.state.tell("확인 중", f"{named(name, '을를')} 걸 준비를 하고 있어요.")
             try:
-                done[name] = self.hang_one(name, desk[name], places, {**hung, **done}, shapes)
+                coming = next(((n, desk[n]) for n in order[turn:] if n not in failed), None)
+                with self.laps.of(NAMES.get(name, name)):
+                    done[name] = self.hang_one(name, desk[name], places, {**hung, **done}, shapes, coming)
             except Stop as why:
                 if task.stuck or task.cancel.is_set() or "그만뒀" in str(why):
                     raise
@@ -372,15 +629,23 @@ class Tidying:
             ids = [board.order[k - 1] for k in done[name]]
             task.note(lambda: self.places.hung_unseen(name, ids, "give_task"), "건 자리")
         unseen = list(done)
+        if not done:
+            self.go_home()
         if done:
             task.state.tell("확인 중", "잘 걸렸는지 다시 보고 있어요.")
             task.check_start()
-            _, now, *_ = self.photo("rack", board)
+            with self.laps.of("확인"):
+                _, now, *_ = self.photo("rack", board)
             unseen = [n for n, ks in done.items() if set(now.get(n, ())) != set(ks)]
             for name, ks in done.items():
                 if name not in unseen:
                     ids = [board.order[k - 1] for k in ks]
                     task.note(lambda: self.places.hung(name, ids, "give_task"), "걸린 것")
+        if upright:
+            self.stood, missed = self.stand_up(upright, folder)
+            failed.update(missed)
+        for name in self.stood:
+            task.moved(name, "책상", "꽂이", True, "잘 꽂혔는지는 못 봄")
         for name, ks in done.items():
             task.moved(name, "책상", [board.order[k - 1] for k in ks], name not in unseen, "걸렸는지 못 봄" if name in unseen else "")
         for name, why in failed.items():
@@ -388,11 +653,13 @@ class Tidying:
         return done, failed, unseen
 
 
-def report(done, failed, unseen):
+def report(done, failed, unseen, stood=()):
     """사람에게 할 말"""
     ko = lambda ns: ", ".join(NAMES.get(n, n) for n in ns)
     said = [f"{ko(n for n in done if n not in unseen)} 걸었어요."] if set(done) - set(unseen) else []
+    if stood:
+        said.append(f"{ko(stood)} 꽂이에 꽂았어요. 잘 꽂혔는지 봐 주세요.")
     if unseen:
         said.append(f"{named(unseen[-1], '은는') if len(unseen) == 1 else ko(unseen) + '는'} 걸렸는지 확인하지 못했어요. 봐 주세요.")
-    said += [f"{named(n, '은는')} 못 걸었어요: {why.rstrip('.')}." for n, why in failed.items()]
+    said += [f"{named(n, '은는')} 못 {'꽂았' if n in stand.PLACE else '걸었'}어요: {why.rstrip('.')}." for n, why in failed.items()]
     return " ".join(said) or "책상에서 걸 공구를 찾지 못했어요."

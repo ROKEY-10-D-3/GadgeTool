@@ -86,6 +86,7 @@ class Return(Pick):
     confirm = True
     plan_text = ""
     seen = False              # 걸린 것을 사람이 보고 Enter를 눌렀는지
+    rests = (HOME,)           # 걸고 나서 갈 자리들. 앞의 것부터 길을 본다
 
     def ready_for(self, name, q, prompt=None):
         if not self.begun and self.plan_text:
@@ -340,10 +341,20 @@ class Return(Pick):
         up["hold"][1, 3] += self.high                          # --up만큼 높이 들어가서 놓는다
         return self.whole(up, held, above, down, camera_up)
 
-    def way_back(self, q, wide, hung):
-        """걸고 빠진 자리 q에서 홈포즈까지의 관절각들. 여유가 모자라면 None"""
-        back = between(q, HOME)
-        return None if any(hang.cramped(p, wide, self.rack, self.table, hang.rods(self.rack), hung) for p in back) else back
+    def way_back(self, q, wide, hung, rests=None):
+        """걸고 빠진 자리 q에서 rests 가운데 길이 나오는 첫 자리까지의 관절각들. 모두 여유가 모자라면 None"""
+        rods = hang.rods(self.rack)
+        for rest in self.rests if rests is None else rests:
+            back = between(q, rest)
+            if not any(hang.cramped(p, wide, self.rack, self.table, rods, hung) for p in back):
+                return back
+        return None
+
+    def leave_rack(self, q):
+        """걸고 빠진 자리 q에서 계산해 둔 자리로 간다."""
+        name = "홈포즈로" if np.allclose(self.back[-1], HOME) else "다음 볼 자리로"
+        self.step(name, q)
+        self.joint_to(self.back[-1], "이동: " + name)
 
     def roomy(self, tool, steps, above, flip):
         """계획은 머리가 up만큼 낮다고 보고 세웠다. 실제 공구의 자리로도 걸이판, 후크, 책상에서 떨어져 있는지 본다."""
@@ -462,8 +473,7 @@ class Return(Pick):
                 self.open_up(back[0] if len(back) else last[0])
                 if len(back):
                     self.follow(back, "이동: 빈손으로 올라가기")
-        self.step("홈포즈로", self.back[0])
-        self.joint_to(self.back[-1], "이동: 홈포즈로")
+        self.leave_rack(self.back[0])
 
     def open_up(self, q):
         """후크에 얹은 공구를 놓는다."""
@@ -512,8 +522,7 @@ class Return(Pick):
         self.follow(low, "이동: 내려 걸기", SLOW)
         self.open_up(line[away - 1])
         self.follow(line[away - 1:], "이동: 뒤로 빠지기")
-        self.step("홈포즈로", line[-1])
-        self.joint_to(self.back[-1], "이동: 홈포즈로")
+        self.leave_rack(line[-1])
 
     def tune(self, todo, line, k, off, where):
         """todo[k]에서 멈춰 서서 사람이 적는 대로 1mm씩 옮긴다. (옮긴 거리의 합, 그만큼 옮긴 길)"""
@@ -574,7 +583,7 @@ class Return(Pick):
                 board, side = hang.finger_gap(q, wide, self.rack, every, self.others)
                 if board < 0 or side < hang.BESIDE:
                     return None
-        if self.way_back(line[-1], self.wide, self.after) is None:      # 옮긴 자리에서 홈포즈로 돌아가는 길
+        if self.way_back(line[-1], self.wide, self.after, self.back[-1:]) is None:      # 옮긴 자리에서도 같은 데로 갈 수 있어야 한다
             return None
         return line
 

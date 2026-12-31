@@ -30,7 +30,7 @@ SPEED, TURN = 30.0, 10.0      # 직선 이동 (mm/s, deg/s). 실기라 느리게
 JOINT_SPEED = 15.0            # 관절 이동 (deg/s)
 PUSH_LIMIT = 20.0             # 움직이는 중 이만큼(N) 힘이 바뀌면 부딪힌 것으로 보고 멈춘다 (auto_calib과 같은 값)
 OPEN, OPEN_FORCE = 70.0, 100  # 벌릴 폭(mm), 힘(0.1N 단위)
-CLOSE_FORCE = 200             # 잡는 힘(0.1N 단위, 200 = 20N)
+CLOSE_FORCE = 400             # 잡는 힘(0.1N 단위, 400 = 40N). 모든 공구를 40N으로 잡는다
 HELD = (5.0, 60.0)            # 잡은 뒤 손가락 폭이 이 범위여야 공구를 잡은 것
 
 

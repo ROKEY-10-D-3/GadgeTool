@@ -24,13 +24,14 @@ def main():
     from gt_vision.tool_outline import merge
     torch.set_num_threads(1)
     cv2.setNumThreads(1)
-    model = YOLO(os.path.join(os.getenv("GT_MODEL_DIR", "/yolo_train/ruler_test"), "tools10_s.pt"))
+    model = YOLO(os.path.join(os.getenv("GT_MODEL_DIR", "/yolo_train/ruler_test"), "webcam_s14.pt"))  # 웹캠용 최신 모델
+    keep = [i for i, n in model.names.items() if n not in ("nut_plate", "bolt")]  # 너트 플레이트, 볼트는 공구가 아니라 뺀다
     device = 0 if torch.cuda.is_available() else "cpu"
     while len(head := sys.stdin.buffer.read(4)) == 4:
         img = cv2.imdecode(np.frombuffer(sys.stdin.buffer.read(int.from_bytes(head, "big")), np.uint8), 1)
         masks, confs, names = [], [], []
         for size in SIZES:
-            r = model.predict(img, conf=CONF, imgsz=size, retina_masks=True, device=device, verbose=False)[0]
+            r = model.predict(img, classes=keep, conf=CONF, imgsz=size, retina_masks=True, device=device, verbose=False)[0]
             if r.masks is not None:
                 masks += list(r.masks.data.cpu().numpy() > 0)
                 confs += r.boxes.conf.tolist()

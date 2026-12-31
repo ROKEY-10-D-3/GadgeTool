@@ -56,6 +56,15 @@ LEDGE, REGRIP = 1.2, 2.0      # 이보다 넓게 잡히면 고무 턱에 걸친 
 ROD_BLUR = 5.0                # 깊이 사진에서 후크 막대가 번지는 폭과 지도 오차
 LEANS, TIGHT = (30.0, 25.0, 20.0), 1.2       # 휜 후크에서 뺄 때 기울이는 각도와, 점을 건너뛰어도 남겨야 하는 틈
 HANDLE_UP = ("monkey_wrench", "monkey_wrench_blue")  # 손잡이 끝이 후크에 걸리는 공구. 나머지는 후크 반대쪽을 사람에게 준다
+
+
+def handle_up(tool):
+    """손잡이 끝이 후크에 걸리는 공구인지. 새로 등록한 공구는 공구 파일의 give(handle/head)를 따른다"""
+    from gt_voice.tools import registered
+    item = registered().get(tool)
+    if item and item.get("give") in ("handle", "head"):
+        return item["give"] == "handle"
+    return tool in HANDLE_UP
 FLIPPED = 177.5               # 뒤집은 손목의 J4. 180이면 쓰기로 한 관절 범위를 넘는다. 손은 2.5도만 기운다
 LUMP = 8.0                    # 치수 없는 공구를 채우는 공의 반지름
 TOWARD = 20.0                 # 손잡이가 사람 쪽(+y)에서 벗어나도 되는 각도
@@ -173,7 +182,7 @@ def same_wrist(way):
     return 0 if way[0, 4] * way[-1, 4] < 0 else 1 if way[-1, 4] > 0 else -1
 
 
-def spot_tools(folder, board, name, rows=None):
+def spot_tools(folder, board, name, rows=None, eyes=None):
     """걸이판 사진 한 장에서 (name이 걸린 번호, [(다른 공구, 번호)], [(치수 없는 것, 번호, 자리)], 비었는지 모르는 후크).
     hung_where.find와 같은 판정을 쓰되, 상관없는 후크 하나를 모르겠다고 멈추지 않고 사람에게 묻게 돌려준다."""
     from gt_task.board_cycle import detect
@@ -187,7 +196,7 @@ def spot_tools(folder, board, name, rows=None):
     hooks = {n: axes @ (board.hooks[i]["shape"][1] - origin) for n, i in enumerate(board.order, 1)}
     holes = (np.asarray(board.holes).reshape(-1, 3) - origin) @ axes.T
     mine, known, things, used = set(), {}, {}, set()
-    for d in sorted(detect(image) if rows is None else rows, key=lambda d: -d["conf"]):
+    for d in sorted(detect(image, eyes) if rows is None else rows, key=lambda d: -d["conf"]):
         if d["conf"] < SURE:
             continue
         mask = np.zeros(depth.shape, np.uint8)
@@ -565,7 +574,7 @@ class Give(Look):
 
     def bring(self, q):
         """q에서 홈 자리로 가져오는 길. 손잡이가 사람 쪽을 보는 손목 자세 가운데 손끝이 가장 덜 움직이는 것을 쓴다."""
-        side, ways, why = 1 if self.tool_name in HANDLE_UP else -1, [], "홈포즈에서 손잡이가 사람 쪽을 보지 않습니다."
+        side, ways, why = 1 if handle_up(self.tool_name) else -1, [], "홈포즈에서 손잡이가 사람 쪽을 보지 않습니다."
         for end in home_ends():
             if side * self.carried(end)[1, 1] < np.cos(np.radians(TOWARD)):
                 continue

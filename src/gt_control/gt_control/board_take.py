@@ -290,7 +290,7 @@ class Take(Return):
         out = line(lift[-1], pull[1:])
         back = line(out[-1], [pull[-1] + away])
         go, carry, home = between(HOME, q), between(back[-1], middle), between(middle, HOME)
-        close = max(0.0, self.expected - SQUEEZE)
+        close = 0.0 if self.tool.get("feel") else max(0.0, self.expected - SQUEEZE)      # 파란 몽키는 책상에서처럼 끝까지 오므린다
         both = (self.expected, self.wide)
         turning = 1 if self.wrist > 0 else 0
         self.clear_path(go, [self.wide], self.hung, wrist=turning)
@@ -511,6 +511,7 @@ class Take(Return):
                     if not self.ready_for("잡기", move.path[-1]):
                         return False
                     width, got = self.fingers(move.width)
+                    got = got and width > EMPTY              # 끝까지 닫혀 손가락끼리 맞닿아도 '잡음' 신호가 켜진다
                     if not got or not abs(width - self.expected) < SLIP:
                         if not got:
                             self.missed(move.path)

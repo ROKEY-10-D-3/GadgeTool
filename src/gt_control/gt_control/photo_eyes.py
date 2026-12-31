@@ -1,4 +1,4 @@
-"""팀 YOLO 모델(tools10_s.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
+"""팀 YOLO 모델(tools12_s17.pt)에 사진 한 장을 넘겨 공구의 이름과 윤곽을 받는다(docs/tool_model.md).
 
 ultralytics가 있는 yolo-detection 컨테이너 안에서 아래 INSIDE를 켜 두고 표준 입출력으로 주고받는다.
 토픽을 쓰지 않으므로 다른 사람이 켜 둔 인식 프로그램과 섞이지 않고, 윤곽이 늘 넘긴 그 사진의 것이다."""
@@ -13,10 +13,27 @@ import cv2
 import numpy as np
 
 CONTAINER = "yolo-detection"
-MODEL = "/yolo_train/ruler_test/tools10_s.pt"
+MODEL = "/yolo_train/ruler_test/tools12_s17.pt"
 READY, ANSWER = 60.0, 10.0    # 모델을 불러올 때와 사진 한 장을 볼 때 기다리는 시간(초)
 BLACK, BLUE = "monkey_wrench", "monkey_wrench_blue"
-VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. 사진에서 파란 몽키는 0.23~0.26, 검은 몽키의 청록 손잡이는 0.01 아래다
+VIVID_BLUE = 170        # 파란 몽키를 가리는 색의 진하기(HSV의 S)
+VIVID = 160, 0.08       # 이보다 진한 파랑이 윤곽의 이만큼이면 파란 몽키. [0]은 tool_ring만 쓴다
+HUES = {"blue": (85, 115), "green": (40, 85), "yellow": (20, 40), "orange": (8, 20), "red": (170, 8)}   # OpenCV 색상(0~180)
+PART = VIVID[1]         # 등록한 색이 윤곽의 이만큼 넘으면 그 공구로 본다
+# YOLO가 같은 이름으로 보는 공구를 색으로 가른다. {공구: (YOLO 이름, 색, 진하기)}. 새로 등록한 공구는 공구 파일의 look을 더한다
+LOOKS = {BLUE: (BLACK, "blue", VIVID_BLUE)}
+
+
+def looks():
+    """LOOKS에 새로 등록한 공구(look이 있는 것)를 더하고 지운 공구를 뺀다."""
+    from gt_voice.tools import registered, removed
+    gone, new = removed(), registered()
+    out = {name: v for name, v in LOOKS.items() if name not in gone or name in new}
+    for name, item in new.items():
+        look = item.get("look") or {}
+        if look.get("color") in HUES:
+            out[name] = (item["kind"], look["color"], float(look.get("vivid", VIVID_BLUE)))
+    return out
 
 INSIDE = r"""
 import json, os, struct, sys
@@ -24,6 +41,7 @@ out = os.fdopen(os.dup(1), "w"); os.dup2(2, 1)      # 라이브러리가 찍는 
 import numpy as np
 from ultralytics import YOLO
 model = YOLO(sys.argv[1])
+keep = [i for i, n in model.names.items() if n not in ("nut_plate", "bolt")]
 model.predict(np.zeros((720, 1280, 3), np.uint8), imgsz=640, verbose=False)
 print("ready", file=out, flush=True)
 while True:
@@ -34,7 +52,7 @@ while True:
     data = sys.stdin.buffer.read(h * w * 3)
     if len(data) < h * w * 3:
         break
-    r = model.predict(np.frombuffer(data, np.uint8).reshape(h, w, 3), imgsz=640, retina_masks=True, verbose=False)[0]
+    r = model.predict(np.frombuffer(data, np.uint8).reshape(h, w, 3), classes=keep, imgsz=640, retina_masks=True, verbose=False)[0]
     xy = r.masks.xy if r.masks is not None else []
     print(json.dumps([[r.names[int(c)], float(s), p.tolist()] for c, s, p in zip(r.boxes.cls, r.boxes.conf, xy)]), file=out, flush=True)
 """
@@ -42,20 +60,36 @@ while True:
 
 def vivid(bgr):
     h, s, v = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
-    # 사진 11장을 밝기와 색을 바꿔 가며 보니 이 기준에서 파란 몽키와 검은 몽키가 가장 잘 갈렸다
-    return ((h > 85) & (h < 115) & (s > VIVID[0] * 0.75) & (v > 26)).astype(np.uint8)
+    # 검은 몽키의 청록 손잡이도 색상은 같고 진하기만 옅다(중앙값 145, 파란 몽키 211). 12-30~31 사진 47장에서 파란 몽키는 0.14 이상, 검은 몽키는 0.02 이하다
+    return ((h > 85) & (h < 115) & (s > VIVID_BLUE) & (v > 26)).astype(np.uint8)
 
 
-def tell_apart(bgr, rows):
-    """[(이름, 점수, 윤곽)]에서 파란 몽키의 이름을 바꾼다."""
-    if not any(name == BLACK for name, *_ in rows):
+def colored(bgr, color, strong):
+    """색이 color이고 진하기가 strong보다 진한 곳(0/1)"""
+    if color == "blue" and strong == VIVID_BLUE:
+        return vivid(bgr)
+    h, s, v = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
+    low, high = HUES[color]
+    hue = (h >= low) & (h < high) if low < high else (h >= low) | (h < high)     # 빨강은 0을 넘어 돈다
+    return (hue & (s > strong) & (v > 26)).astype(np.uint8)
+
+
+def tell_apart(bgr, rows, by=None):
+    """[(이름, 점수, 윤곽)]에서 색으로 가르는 공구(파란 몽키 ...)의 이름을 바꾼다. by는 looks()와 같은 꼴, 없으면 looks()"""
+    by = looks() if by is None else by
+    if not any(name == group for name, *_ in rows for group, *_ in by.values()):
         return rows
-    blue, out = vivid(bgr), []
+    masks, out = {}, []
     for name, conf, line in rows:
-        if name == BLACK and len(line) >= 3:
-            me = cv2.fillPoly(np.zeros(blue.shape, np.uint8), [np.int32(np.rint(line))], 1) > 0
-            if me.any() and blue[me].mean() > VIVID[1]:
-                name = BLUE
+        for tool, (group, color, strong) in by.items():
+            if name != group or len(line) < 3:
+                continue
+            if (color, strong) not in masks:
+                masks[color, strong] = colored(bgr, color, strong)
+            me = cv2.fillPoly(np.zeros(bgr.shape[:2], np.uint8), [np.int32(np.rint(line))], 1) > 0
+            if me.any() and masks[color, strong][me].mean() > PART:
+                name = tool
+                break
         out.append((name, conf, line))
     return out
 
