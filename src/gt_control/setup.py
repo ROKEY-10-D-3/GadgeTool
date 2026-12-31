@@ -9,7 +9,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        ('share/' + package_name + '/scene', ['../../docs/scene/scene.json', '../../docs/scene/hooks.json', '../../docs/scene/tools.json']),
+        ('share/' + package_name + '/scene', ['../../docs/scene/scene.json', '../../docs/scene/hooks.json', '../../docs/scene/tools.json', '../../docs/scene/holders.json']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -43,6 +43,8 @@ setup(
             'board_sim = gt_control.board_sim:cli',
             'board_run = gt_control.board_run:cli',
             'board_return = gt_control.board_return:cli',
+            'holder_put = gt_control.holder_put:cli',
+            'holder_take = gt_control.holder_take:cli',
             'board_take = gt_control.board_take:cli',
             'board_look = gt_control.board_look:cli',
         ],

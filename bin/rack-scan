@@ -10,7 +10,7 @@ if [ ! -s "$out/tools.json" ] || [ "$folder/views.json" -nt "$out/tools.json" ];
     echo "공구를 찾는 중입니다. CPU로는 10초에서 1분쯤 걸립니다." >&2
     docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e YOLO_CONFIG_DIR=/tmp -e PYTHONPATH=/code \
         -v "$root/src/gt_vision:/code:ro" -v "$model:/model:ro" -v "$folder:/scan:ro" -v "$out:/out" -w /tmp \
-        "${GT_YOLO_IMAGE:-rokey-d3/yolo:cpu-20261223}" python3 -m gt_vision.rack_scan /scan /out /model/tools10_s.pt >&2
+        "${GT_YOLO_IMAGE:-rokey-d3/yolo:cpu-20261223}" python3 -m gt_vision.rack_scan /scan /out /model/tools12_s17.pt >&2
 fi
 source "$root/env.bash"
 if [ -r "$root/.env" ]; then set -a; source "$root/.env"; set +a; fi

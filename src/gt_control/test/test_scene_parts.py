@@ -177,3 +177,11 @@ def test_short_tool_under_hook():
         assert obj["kind"] == "object" and not obj["sure"]
         assert obj["points"] >= 20
         assert obj["id"] not in ids[:-len(tool)]
+
+
+def test_3D_화면의_그리기_명령은_그대로(tmp_path):
+    """선 자료를 넣을 때 g.LINES까지 바뀌어 화면이 그려지지 않았다."""
+    cloud_view.save_ply(tmp_path / "cloud.ply", TABLE[:5].astype(float), np.zeros((5, 3), np.uint8))
+    (tmp_path / "scene.json").write_text(json.dumps(dict(bench=dict(height=12.0), objects=[])))
+    page = open(cloud_view.convert(tmp_path)).read()
+    assert "drawArrays(g.LINES,0," in page and "L=[[" in page

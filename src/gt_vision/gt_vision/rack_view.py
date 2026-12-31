@@ -27,7 +27,8 @@ from gt_vision.rack import EMPTY, FRAMES, OTHER, PRESENT, UNKNOWN, WEAK, Seen, S
 
 log = get_logger("rack_view")
 WINDOW = "rack_view"
-MODEL = "tools10_s.pt"
+MODEL = "tools12_s17.pt"   # 손목 카메라용 최신 모델
+NOT_TOOLS = ("nut_plate", "bolt")  # 최신 모델은 너트 플레이트와 볼트도 알아본다. 공구가 아니라서 뺀다
 KEEP = 10                     # 최근 몇 장으로 판단할지
 STALE = 1.0                   # 영상이 이만큼(초) 끊기면 전에 본 것을 버린다
 SMALLEST = 20                 # 이보다 작게(픽셀) 끌면 자리로 만들지 않는다
@@ -45,7 +46,7 @@ class Finder:
         self.names = [self.model.names[i] for i in range(len(self.model.names))]
 
     def find(self, bgr):
-        r = self.model.predict(bgr, conf=WEAK, imgsz=640, retina_masks=True, device=self.device, verbose=False)[0]
+        r = self.model.predict(bgr, classes=[i for i, n in self.model.names.items() if n not in NOT_TOOLS], conf=WEAK, imgsz=640, retina_masks=True, device=self.device, verbose=False)[0]
         if r.masks is None:
             return []
         masks = [m.cpu().numpy().astype(np.uint8) for m in r.masks.data]

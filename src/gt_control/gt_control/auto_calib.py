@@ -83,15 +83,21 @@ LINKS = [((0, 0, 134.5), (0, 0, 0)), ((0, 6.2, 0), (0, -90, -90)), ((411, 0, 0),
          ((0, -368, 0), (90, 0, 0)), ((0, 0, 0), (-90, 0, 0)), ((0, -121, 0), (90, 0, 0))]
 
 
+def link(xyz, rpy):
+    L = np.eye(4)
+    L[:3, :3], L[:3, 3] = Rotation.from_euler("xyz", rpy, degrees=True).as_matrix(), xyz
+    return L
+
+
+FIXED = [link(*k) for k in LINKS]
+
+
 def forward(q):
     """관절각(도) -> 관절마다의 4x4 여섯 개. 마지막이 플랜지."""
     T, out = np.eye(4), []
-    for (xyz, rpy), a in zip(LINKS, q):
-        L = np.eye(4)
-        L[:3, :3] = Rotation.from_euler("xyz", rpy, degrees=True).as_matrix() @ \
-            Rotation.from_euler("z", a, degrees=True).as_matrix()
-        L[:3, 3] = xyz
-        T = T @ L
+    for L, a in zip(FIXED, np.radians(np.asarray(q, float))):        # 길을 찾을 때 수만 번 부르므로 고정된 부분은 미리 곱해 둔다
+        c, s = np.cos(a), np.sin(a)
+        T = T @ L @ np.array([[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
         out.append(T)
     return out
 
