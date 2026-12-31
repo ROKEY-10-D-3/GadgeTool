@@ -405,6 +405,8 @@ class Places:
         ids = list(dict.fromkeys(ids))
         if tool not in NAMES or len(ids) > 2 or any(i not in self.board.hooks for i in ids):
             raise PlaceError("공구나 후크가 잘못되었습니다. 후크는 두 개까지입니다.")
+        if len(ids) > 1 and (sizes := [v["way"] for k, v in self.board.sizes.items() if k in (tool, tool + "_small")]) and "head" not in sizes:
+            raise PlaceError(f"{named(tool, '은는')} 후크 하나에 거는 공구예요. 후크를 하나만 골라 주세요.")      # 이렇게 적히면 다른 공구까지 못 가져온다
         at = time.time() if at is None else at
         outer, backs = [], set()
         for h in self.state()["hooks"]:

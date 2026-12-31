@@ -44,7 +44,8 @@ TOOLS = [
 KEYS = {t['function']['name']: set(t['function']['parameters']['required']) for t in TOOLS}
 CUT_WORDS = re.compile('자르|자를때|자를준비|잘라|자른|자름|재단|오리|오려|절단|컷팅|커팅|가위질')
 WHICH = re.compile('어떤|어느|무슨')
-NOT = re.compile('말고|지마|지말|않|안줘')
+NOT = re.compile('말고|지마|지말|않|안줘|됐|빼고|대신|필요없|아니')
+REFUSED = re.compile('말고|됐고|빼고|필요없|지마|지말')
 STOP = re.compile('멈춰|멈추|취소|정지|스톱')
 
 
@@ -120,13 +121,15 @@ class Agent:
             calls.append(name)
             trace = ', '.join(calls)
             if name == 'ask_user':
-                if WHICH.search(args['question']) and not cutting and not NOT.search(whole) and (tool := self.only(text)):      # 하나뿐인 공구를 어느 것이냐고 물었다
+                if WHICH.search(args['question']) and not cutting and not NOT.search(whole) and (tool := self.only(text)) and tool == self.only(args['question']):      # 하나뿐인 공구를 어느 것이냐고 물었다
                     say = f'{trace} — {tool} 하나뿐이라 그것을 제안'
                     self.pending = time.monotonic() + WAIT, 'deliver', tool, None, {}, say
                     return Result(ask=f'{LABELS.get(tool, tool)} 가져다 드릴까요?', say=say)
                 return Result(ask=args['question'], say=f"{trace} — {args['question']}")
             if name == 'propose':
                 action, tool, reason = args['action'], args['tool'], args['reason']
+                if action == 'deliver' and REFUSED.search(whole) and tool == self.only(text):      # "망치는 됐고 다른 거 줘"에 망치
+                    return Result(ask='어떤 공구를 드릴까요?', say=f'{trace} — {tool} 싫다고 한 공구라 묻기')
                 material, there = None, dict(seen.tools)
                 if cutting or CUT_WORDS.search(reason):
                     material = material_in(whole, self.db.materials()) or seen.material

@@ -98,23 +98,19 @@ API 키와 비밀번호는 `.env`에 둔다. 모델 파일은 저장소에 올�
 - **헬로 로키:** `~/corecode/VoiceProcessing/hello_rokey_8332_32.tflite`가 있을 때.
 - 둘 다 없으면 화면의 **말하기** 버튼이나 터미널의 Enter를 쓴다.
 
-`GT_EARS_ENV`의 기본은 `~/corecode/RulerHold/ears_env`이고, 없으면 `~/gadgetool_data/ears_env`다. 그래픽카드가 없는 노트북은 아래처럼 준비한다(약 500MB). 말이 끝나고 1~2초 뒤에 반응한다.
-
-```bash
-python3 -m venv ~/gadgetool_data/ears_env && ~/gadgetool_data/ears_env/bin/pip install faster-whisper==1.2.1
-~/gadgetool_data/ears_env/bin/python -c "import os; from faster_whisper import download_model; download_model('base', output_dir=os.path.expanduser('~/gadgetool_data/ears_env/models/base'))"
-```
+인식기는 `bin/voice-setup`이 [목소리와 함께](#스피커-대답) 설치한다. 그래픽카드가 없으면 말이 끝나고 1~2초 뒤에 반응한다. `GT_EARS_ENV`의 기본은 `~/corecode/RulerHold/ears_env`이고, 없으면 `GT_DATA_DIR/ears_env`다. 그래픽카드로 듣는 환경은 [자 고정 문서](ruler_hold.md#따로-준비할-것)를 본다.
 
 헬로 로키만 쓰려면 `GT_EARS_ENV=/nonexistent bin/gt-ui`로 실행한다.
 
 ## 스피커 대답
 
-`bin/talk-robot`, `bin/give-voice`, `bin/gt-ui`는 대답을 스피커로도 말한다. 소리는 이 프로그램을 켠 노트북에서 난다. 노트북 안에서 도는 한국어 목소리 [Supertonic 3](https://github.com/supertone-inc/supertonic)를 쓰므로 키도 인터넷도 필요 없다. 한 번만 준비한다(약 600MB. 모델은 OpenRAIL-M 라이선스).
+`bin/talk-robot`, `bin/give-voice`, `bin/gt-ui`는 대답을 스피커로도 말한다. 소리는 이 프로그램을 켠 노트북에서 난다. 노트북 안에서 도는 한국어 목소리 [Supertonic 3](https://github.com/supertone-inc/supertonic)를 쓰므로 키도 인터넷도 필요 없다. 노트북마다 한 번 설치한다. 위의 음성 노드용 `.venv`를 먼저 만들어야 한다.
 
 ```bash
-python3 -m venv ~/gadgetool_data/tts_env && ~/gadgetool_data/tts_env/bin/pip install supertonic==1.3.1
-bin/give-voice --say --prepare      # 모델을 받고 자주 쓰는 대답을 미리 만든다
+bin/voice-setup      # 목소리와 "가제툴" 인식기, 모델을 받고(약 1.2GB) 자주 쓰는 대답을 미리 만든다
 ```
+
+패키지 버전은 `src/gt_voice/requirements-tts.txt`와 `requirements-ears.txt`에 고정했다. numpy 판이 음성 노드와 달라 가상환경을 따로 쓴다. 목소리 모델은 OpenRAIL-M 라이선스다.
 
 처음 하는 말은 만드는 데 2초쯤 걸리고, 한 번 만든 소리는 `GT_DATA_DIR/voice`에 남아 바로 나온다. 준비하지 않은 노트북은 `libespeak-ng1`의 기계 같은 목소리로 말하고, 그것도 스피커도 없으면 글로만 답한다. 목소리는 `GT_SPEAK_VOICE`(`F1`~`F5`, `M1`~`M5`, 기본 `F1`), 설치한 곳은 `GT_TTS_ENV`로 바꾼다. `.env`의 `GT_SPEAK_KEY`에 음성 모델(`gpt-4o-mini-tts`)을 쓸 수 있는 OpenAI 키를 넣으면 OpenAI 목소리를 먼저 쓴다. 이때는 대답할 글이 OpenAI로 나간다.
 

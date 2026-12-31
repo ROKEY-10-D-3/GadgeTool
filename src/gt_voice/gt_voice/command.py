@@ -73,6 +73,17 @@ def distinct_names(tools, aliases):
     return ', '.join(distinct_name(tool, aliases) for tool in sorted(tools))
 
 
+SHADES = {'monkey_wrench': re.compile('검은|검정|까만|까망|블랙'), 'monkey_wrench_blue': re.compile('파란|파랑|파랭|퍼런|블루')}
+_PICK = re.compile(r'(?:색|색깔)?(?:거|것|걸|놈|몽키|멍키)?(?:로|으로|을|를|요|이요)*(?:좀)*(?:줘|줘요|주세요|줄래|가져와|가져다줘|갖다줘)?')
+
+
+def by_color(text, tools):
+    """"어느 것을 드릴까요?"에 "파란 거"라고 색으로만 고른 것. tools 가운데 하나로 정해지지 않으면 빈 문자열"""
+    whole = re.sub(r'[\W_]', '', text)
+    picked = [t for t in tools if t in SHADES and (m := SHADES[t].match(whole)) and _PICK.fullmatch(whole[m.end():])]
+    return picked[0] if len(picked) == 1 else ''
+
+
 def parse(text, aliases):
     """aliases는 {별명: 공구 이름 집합}. 공구 전달(deliver), 자 고정(hold), 놓기(release)를 해석한다."""
     whole = re.sub(r'[\W_]', '', text)
@@ -98,7 +109,7 @@ def parse(text, aliases):
         rest = re.sub(pattern, take, rest)
 
     # 음성 인식이 "줘"를 "조, 죠, 져, 주워"로 자주 잘못 적는다
-    words = [re.sub(r'(?:[조죠져]|^주워|^주어)(요?)$', r'줘\1', word) for word in rest.split()]
+    words = [re.sub(r'(?:[조죠져]|주워|^주어)(요?)$', r'줘\1', word) for word in rest.split()]
     sides = {side for word in words for side, name in SIDES.items() if name.fullmatch(word)}
     words = [w for w in words if not any(name.fullmatch(w) for name in SIDES.values())]
     if sides:
@@ -129,8 +140,9 @@ def parse(text, aliases):
 
 
 # 비슷하게 들린 것도 받는다. "하이" 없이 "가제툴"만 부르면 말의 맨 앞일 때만 받는다. "우리 가제툴 발표하자"에 로봇이 움직이면 안 된다
-_CALLED = r"(?:[\s,.!?]|[야아](?!니))*"                       # "가제툴아", "가제툴, 아니"
-WAKE = re.compile(r"(?:(?:하이|하위|아이|헤이|hi|hey)[\s,.!]*|^\W*(?:(?:아|어|음|야|자|저기)[\s,.!]+)?)[가까카][제재젯잿젝][\s,.]*[툴톨틀투둘트]" + _CALLED
+_CALLED = r"(?:[\s,.!?]|[야아](?=[\s,.!?]|$))*"              # "가제툴아, 망치". "가제툴, 아니"의 "아"는 남긴다
+NAME = re.compile(r"[가까카과][제재젯잿젝][\s,.]*[툴톨틀투둘트]")
+WAKE = re.compile(r"(?:(?:하이|하위|헤이|hi|hey)[\s,.!]*|^\W*(?:(?:아이|아|어|음|야|자|저기)[\s,.!]*)?)" + NAME.pattern + _CALLED
                   + r"|(?:헬로우?|헤이|hello)[\s,.!]*(?:로키|로끼|rokey)" + _CALLED, re.I)
 HALT = re.compile(r"(?:(?:로봇|빨리|당장|이제|야)*(?:멈춰|멈추세요|멈춰라|정지|스톱|그만|잠깐만?)(?:줘|주세요|요|해|해요|하세요|해줘|해주세요)*)+")
 CANCEL = re.compile(r"(?:작업|이제)*(?:취소|됐어)(?:요|해|할게|할게요|해줘|해주세요)*")

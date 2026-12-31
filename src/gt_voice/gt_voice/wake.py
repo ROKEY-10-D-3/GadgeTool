@@ -89,7 +89,7 @@ class SpeechWake:
 
     def reset(self):
         self._turn = object()           # 그 전의 말은 결과가 와도 버린다
-        self._called = None             # 부르기만 한 이름. 이어서 하던 말이 끝나면 함께 넘긴다
+        self._called, self._left = None, 0  # 부르기만 한 이름(이어서 하던 말이 끝나면 함께 넘긴다), 글로 바꾸는 중인 말의 수
         self._clear()
 
     def _clear(self):
@@ -110,13 +110,19 @@ class SpeechWake:
             turn, audio, text = self._results.get()
             if isinstance(text, Exception):
                 raise text
-            called = turn is self._turn and WAKE.search(text)
+            if turn is not self._turn:
+                continue
+            self._left -= 1
+            if self._called:            # 부른 뒤 이어 한 말이 그새 끝나 있었다
+                return Heard(self._called, audio)
+            called = WAKE.search(text)
             if not called:
                 continue
             name = called.group().strip()
-            if len(re.findall('[가-힣]', text[called.end():])) >= 2:
+            rest = ''.join(re.findall('[가-힣]', text[called.end():]))
+            if len(rest) >= 2 or rest in ('응', '네', '넵', '예', '어', '줘'):
                 return Heard(name, audio)
-            if not self._frames:
+            if not self._frames and not self._left:
                 return Heard(name)
             self._called = name
         return None
@@ -138,11 +144,12 @@ class SpeechWake:
             return None
         audio, enough = np.concatenate([*self._before, *self._frames]), self._loud_sec >= self._min_sec
         self._clear()
-        if self._called:
+        if self._called and not self._left:
             return Heard(self._called, audio if enough else None)
         if enough:
             try:
                 self._jobs.put_nowait((self._turn, audio))
+                self._left += 1
             except queue.Full:          # 주변이 시끄러워 밀렸다
                 pass
         return None
@@ -157,36 +164,33 @@ class SpeechWake:
 
 
 class BothWake:
-    """두 시동어를 함께 듣는다. "가제툴" 인식기가 꺼지면 나머지로 계속한다."""
+    """있는 시동어를 함께 듣는다. 하나가 꺼지면 나머지로 계속하고, 모두 꺼져도 듣기(버튼, 멈춤)는 이어 간다."""
 
-    def __init__(self, speech, model, warn):
-        self._speech, self._model, self._warn = speech, model, warn
-        self.threshold = model.threshold
+    def __init__(self, wakes, warn):
+        self._wakes, self._warn = list(wakes), warn          # 앞의 것이 화면에 보이는 시동어
 
-    @property
-    def phrase(self):
-        return (self._speech or self._model).phrase
+    def _has(self, name):
+        return next((v for w in self._wakes if (v := getattr(w, name)) is not None), None)
 
-    @property
-    def score(self):
-        return self._model.score
+    phrase = property(lambda self: self._has('phrase'))
+    score = property(lambda self: self._has('score'))
+    threshold = property(lambda self: self._has('threshold'))
+
+    def _each(self, work):
+        for wake in list(self._wakes):
+            try:
+                if heard := work(wake):
+                    return heard
+            except Exception as error:
+                self._wakes.remove(wake)
+                self._warn(f'시동어 "{wake.phrase}"를 더 듣지 못함. 남은 시동어: {self.phrase or "없음. 버튼을 쓰세요"} ({error})')
+        return None
 
     def feed(self, frame, loud):
-        heard = self._model.feed(frame, loud)
-        if heard or not self._speech:
-            return heard
-        try:
-            return self._speech.feed(frame, loud)
-        except Exception as error:
-            self._warn(f'"가제툴"을 더 듣지 못함. "{self._model.phrase}"는 계속 들음: {error}')
-            self._speech = None
-            return None
+        return self._each(lambda wake: wake.feed(frame, loud))
 
     def reset(self):
-        self._model.reset()
-        if self._speech:
-            self._speech.reset()
+        self._each(lambda wake: wake.reset())
 
     def close(self):
-        if self._speech:
-            self._speech.close()
+        self._each(lambda wake: wake.close())

@@ -24,7 +24,7 @@ from gt_voice import talk
 from gt_voice.advice import WAIT, YES, Advisor
 from gt_voice.agent import Agent, LIMIT, NETWORK, RETRY, STOP
 from gt_voice.camera import Camera
-from gt_voice.command import WAKE, Result, halts, halts_mixed, parse, stop_action
+from gt_voice.command import SIDES, WAKE, Result, by_color, halts, halts_mixed, parse, stop_action
 from gt_voice.ruler_voice import ANSWER, EARS_ENV, chime, mend
 from gt_voice.tool_db import ToolDB, ToolDBError
 from gt_voice.utterance import DONE, FRAME, NO_SPEECH, SAMPLE_RATE, NoiseFloor, StopEar, Utterance, rms
@@ -179,15 +179,16 @@ class ListenNode(Node):
                 if engine == 'speech':
                     raise
                 self.get_logger().warning(f'"가제툴" 인식기를 켜지 못함: {error}')
+        warn = self.get_logger().warning
         if engine == 'speech':
-            return speech
+            return BothWake([speech], warn)
 
         paths = [os.path.expanduser(path) for path in paths if path]
         for path in [path for path in paths if not os.path.exists(path)]:
             self.get_logger().warning(f'시동어 모델이 없어 제외함: {path}')
             paths.remove(path)
         if not paths:
-            return speech
+            return BothWake([speech], warn) if speech else None
         known = paths == [os.path.expanduser(DEFAULT_WAKE_MODEL)]
         phrase = '헬로 로키' if known else os.path.splitext(os.path.basename(paths[0]))[0]
         try:
@@ -195,10 +196,10 @@ class ListenNode(Node):
         except Exception as error:
             if speech is None:
                 raise
-            self.get_logger().warning(f'"{phrase}" 모델을 켜지 못함: {error}')
-            return speech
+            warn(f'"{phrase}" 모델을 켜지 못함: {error}')
+            return BothWake([speech], warn)
         self.get_logger().info(f'시동어: "{phrase}"')
-        return BothWake(speech, model, self.get_logger().warning) if speech else model
+        return BothWake([speech, model] if speech else [model], warn)
 
     def save(self, msg, compressed):
         self._camera.save(msg, compressed, self.get_clock().now().nanoseconds / 1e9)
@@ -418,6 +419,9 @@ class ListenNode(Node):
             if STOP.search(re.sub(r'[\W_]', '', text)):       # 멈추지 마, 어떻게 멈춰. 부른 뒤의 말을 조용히 버리지 않는다
                 self._notify('ask', '로봇을 멈추려면 "멈춰", 맡긴 일을 그만두려면 "취소"라고 말해 주세요.')
                 return
+            if not re.sub(r'[\W_]', '', text):                # 부르기만 했다
+                self._notify('ask', '네, 말씀하세요.')
+                return
             deadline = time.monotonic() + LIMIT
             future = Future()
             self._work_request = request
@@ -435,13 +439,23 @@ class ListenNode(Node):
         result = parse(text, {})
         if result.action:
             return result, None
+        kept, until, pending = dialog or (None, 0, None)
+        if kept and kept[0] == 'which':                        # "검은 몽키, 파란 몽키 중 어느 것을 드릴까요?"의 대답
+            tool = by_color(text, kept[1]) if time.monotonic() < until else ''
+            if tool:
+                return Result(action=kept[2], tool=tool), None
+            dialog = kept = None
         try:
-            result = parse(text, self._db.tool_aliases())
+            aliases = self._db.tool_aliases()
+            result = parse(text, aliases)
         except ToolDBError:
             return Result(ask='공구 DB에 연결하지 못했습니다. 다시 말해 주세요.'), None
         if result.action:
             return result, None
-        kept, until, pending = dialog or (None, 0, None)
+        if '중 어느 것' in result.ask:
+            sides = [f'_{side}' for side, name in SIDES.items() if any(name.fullmatch(word) for word in text.split())]
+            tools = set().union(*talk.tools_in(text, aliases)[1])
+            return result, (('which', tools, 'deliver' + (sides[0] if len(sides) == 1 else '')), time.monotonic() + WAIT, None)
         left = pending and time.monotonic() < pending[0]
         if re.search(r'[?？]', text) and (re.sub(r'[\W_]', '', text) in YES or talk.agreed(text, '')) and (left or kept and time.monotonic() < until):
             return Result(ask='그렇게 할까요? "응"이나 "아니"로 말해 주세요.'), dialog

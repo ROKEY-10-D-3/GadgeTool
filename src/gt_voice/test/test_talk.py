@@ -256,3 +256,26 @@ def test_말을_글로_바꾸는_동안에도_작업_상태를_받아_멈춤(mon
     assert ListenNode.transcribe(n, np.zeros(FRAME, np.int16)) is None      # 멈추기 전에 한 말은 버린다
     assert early == [True]
     assert [c.args[0].action for c in n._publisher.publish.call_args_list] == ['stop']
+
+
+@pytest.mark.parametrize('first, answer, want', [
+    ('몽키 줘', '파란거', ('deliver', BLUE)), ('몽키 줘', '파란 거 줘', ('deliver', BLUE)), ('몽키 줘', '검은색이요', ('deliver', BLACK)),
+    ('몽키 왼쪽에 줘', '까만 걸로', ('deliver_left', BLACK)), ('몽키 줘', '망치 줘', ('deliver', 'hammer'))])
+def test_어느_것인지_색으로_대답(first, answer, want):
+    n = Obj(_db=Obj(tool_aliases=lambda: ALIASES), _judge_model='')
+    result, dialog = ListenNode.decide(n, first, None, time.monotonic() + 5)
+    assert '중 어느 것' in result.ask
+    assert ListenNode.decide(n, answer, dialog, time.monotonic() + 5)[0][:2] == want
+
+
+def test_색만으로는_바로_가져오지_않음():
+    from gt_voice.command import by_color
+    assert by_color('파란 거', {BLACK, BLUE}) == BLUE
+    assert not by_color('파란 거 말고', {BLACK, BLUE}) and not by_color('파란 거', {'hammer'}) and not by_color('아무거나', {BLACK, BLUE})
+
+
+def test_부르기만_하면_말하라고_함():
+    said = Mock()
+    n = Obj(_notify=said, _dialog=None, _work=None, generation=1)
+    ListenNode.interpret(n, '')
+    assert said.call_args.args == ('ask', '네, 말씀하세요.') and n._work is None

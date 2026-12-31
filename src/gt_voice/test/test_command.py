@@ -19,7 +19,7 @@ ALIASES = {
 
 @pytest.mark.parametrize('text, tool', [
     ('망치 줘', 'hammer'),
-    ('망치 좀 주워', 'hammer'), ('망치 좀 주워 줘', 'hammer'), ('망치 주워요', 'hammer'),
+    ('망치 좀 주워', 'hammer'), ('망치 좀 주워 줘', 'hammer'), ('망치 주워요', 'hammer'), ('망치 좀주워', 'hammer'), ('망치 가져다주워', 'hammer'),
     ('해머 줘.', 'hammer'),
     ('장도리 줘', 'hammer'),
     ('스패너 줘', 'wrench'),

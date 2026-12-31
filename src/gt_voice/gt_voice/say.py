@@ -7,6 +7,7 @@
 GT_SPEAK_KEY에 OpenAI 키를 넣으면 OpenAI 목소리를 먼저 쓴다. 만든 소리는 GT_DATA_DIR/voice에 남겨 같은 말은 바로 나온다.
 GT_SPEAK=0이면 말하지 않는다.
 """
+import atexit
 import ctypes
 import hashlib
 import os
@@ -23,10 +24,11 @@ from collections import namedtuple
 import numpy as np
 from rclpy.logging import get_logger
 
-from gt_voice.command import STOP_IN, WAKE
+from gt_voice.command import NAME, STOP_IN, WAKE
 from gt_voice.tools import NAMES
 
 log = get_logger("say")
+DATA_DIR = os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data"))
 MODEL, VOICE = "gpt-4o-mini-tts", "coral"
 TONE = "한국어로 또렷하고 친절하게, 조금 빠르게 말한다. 작업을 돕는 로봇의 짧은 대답이다."
 RATE = 44100                  # 내보내는 소리: 44.1kHz, 16비트, 한 채널
@@ -34,7 +36,7 @@ BLOCK = RATE // 20            # 0.05초씩 내보내 그만하라면 바로 그�
 LATE = 8.0                    # 이보다 오래 밀린 대답은 이미 지난 이야기라 버린다(초)
 ECHO = 10.0                   # 말이 끝나고 이만큼(초)은 마이크에 내 목소리가 섞였을 수 있다. 녹음과 글로 바꾸는 시간을 더한 값
 REST = 60.0                   # 목소리 하나가 안 되면 이만큼(초)은 다음 목소리를 쓴다
-WAIT = 30.0                   # Supertonic을 켜고 한 문장을 만들 때까지 기다리는 시간(초). 모델을 받을 때는 --prepare로 기다린다
+WAIT = 6.0                    # Supertonic이 한 문장을 만들 때까지 기다리는 시간(초). 넘으면 espeak-ng로 말한다. LATE보다 짧아야 한다
 DONE = ("완료", "취소", "거절", "중단", "잠김")
 Line = namedtuple("Line", "text at turn kind")
 # kind: "결과"는 밀려도 버리지 않는다. "안내"는 움직이는 중에도 말하지만 멈추면 버린다. 나머지는 ""
@@ -44,7 +46,7 @@ MOVING = "지금 움직여요. 팔에서 떨어져 주세요."
 def spoken(text):
     """소리로 읽을 문장만. 프로그램 이름이나 명령어가 든 문장, 마이크가 다시 들으면 안 되는 문장은 뺀다."""
     parts = re.split(r"(?<=[.!?])\s+|\n", text)
-    return " ".join(p.strip() for p in parts if p.strip() and not re.search("[A-Za-z_]{3,}", p) and not WAKE.search(p)
+    return " ".join(p.strip() for p in parts if p.strip() and not re.search("[A-Za-z_]{3,}", p) and not WAKE.search(p) and not NAME.search(p)
                     and not STOP_IN.search(re.sub(r"[\W_]", "", p)))
 
 
@@ -89,17 +91,29 @@ class Supertonic:
 
     def __init__(self, wait=WAIT):
         self.voice, self.wait, self.work = os.getenv("GT_SPEAK_VOICE") or "F1", wait, None
+        self.lock = threading.RLock()
         self.name = f"supertonic-3|{self.voice}"
+        atexit.register(self.close)
+
+    def close(self):
+        if self.work is not None:
+            self.work.kill()
+            self.work.wait()
+            self.work = None
 
     def start(self):
-        python = os.path.join(os.path.expanduser(os.getenv("GT_TTS_ENV", "~/gadgetool_data/tts_env")), "bin/python")
+        with self.lock:
+            if self.work is None or self.work.poll() is not None:
+                self.launch()
+
+    def launch(self):
+        python = os.path.join(os.path.expanduser(os.getenv("GT_TTS_ENV") or os.path.join(DATA_DIR, "tts_env")), "bin/python")
         here = os.path.dirname(os.path.abspath(__file__))
         self.work = subprocess.Popen(["nice", "-n", "5", python, "-B", os.path.join(here, "say_ko.py"), self.voice],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
 
     def make(self, text):
-        if self.work is None or self.work.poll() is not None:
-            self.start()
+        self.start()
         try:
             self.work.stdin.write(" ".join(text.split()).encode() + b"\n")
             until = time.monotonic() + self.wait
@@ -108,9 +122,7 @@ class Supertonic:
                 raise RuntimeError("Supertonic이 소리를 만들지 못했습니다")
             return np.frombuffer(self.read(size, until), np.int16)
         except (OSError, TimeoutError, EOFError):            # 늦게 온 소리가 다음 말에 섞이지 않게 새로 켠다
-            self.work.kill()
-            self.work.wait()
-            self.work = None
+            self.close()
             raise
 
     def read(self, size, until):
@@ -160,7 +172,7 @@ class Speaker:
         self.voices = voices or [*([OpenAIVoice()] if os.getenv("GT_SPEAK_KEY") else []), Supertonic(), Espeak()]      # 앞의 것부터 쓴다
         self.rest = {}                                       # 안 된 목소리를 다시 써 볼 시각
         self.play = play or self.sound
-        self.folder = folder or os.path.join(os.path.expanduser(os.getenv("GT_DATA_DIR", "~/gadgetool_data")), "voice")
+        self.folder = folder or os.path.join(DATA_DIR, "voice")
         self.on = os.getenv("GT_SPEAK", "1") != "0"
         self.lines = queue.Queue()
         self.turn, self.listening, self.talking, self.ended = 0, False, False, float("-inf")
@@ -216,6 +228,12 @@ class Speaker:
         return line.turn != self.turn and line.kind != "결과"
 
     def run(self):
+        for voice in self.voices:
+            if self.on and isinstance(voice, Supertonic):    # 모델을 미리 켜 둬야 첫 대답이 늦지 않다
+                try:
+                    voice.start()
+                except OSError:                              # 설치하지 않은 노트북. 말할 때 알린다
+                    pass
         while True:
             line = self.lines.get()
             try:
@@ -247,7 +265,9 @@ class Speaker:
             try:
                 audio = voice.make(text)
             except Exception as error:
-                why, self.rest[voice] = error, time.monotonic() + REST
+                why = error
+                if voice is not self.voices[-1]:             # 마지막 목소리는 쉬면 아무 말도 못 한다
+                    self.rest[voice] = time.monotonic() + REST
                 log.warning(f"{type(voice).__name__} 목소리를 쓰지 못했습니다: {error}")
                 continue
             if voice.name:

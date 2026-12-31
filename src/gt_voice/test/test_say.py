@@ -40,6 +40,7 @@ def until(check):
 def test_소리로_읽지_않는_문장():
     assert s.spoken("망치는 3, 4번에 걸칠게요. tool_task가 켜져 있으면 확인 후 로봇이 움직입니다.") == "망치는 3, 4번에 걸칠게요."
     assert s.spoken('로봇을 멈추려면 "멈춰", 맡긴 일을 그만두려면 "취소"라고 말해 주세요.') == ""
+    assert s.spoken("예를 들어 가제툴, 망치 줘라고 말하세요.") == ""
     assert s.spoken("DB가 꺼져 있어요.\nEnter를 눌러야 진행해요.") == "DB가 꺼져 있어요."
 
 
@@ -110,8 +111,6 @@ def test_소리를_못_내도_다음_말을_함(out):
     out.speaker.voices = [best, last]
     out.speaker.say("첫 대답이에요.")
     assert until(lambda: last.make.call_count == 1)
-    time.sleep(0.05)
-    out.speaker.rest.pop(last)
     out.speaker.say("둘째 대답이에요.")
     assert until(lambda: out.played == ["둘째 대답"]) and best.make.call_count == 1 and not list(out.folder.iterdir())
 
@@ -174,6 +173,7 @@ def test_멈추면_움직인다는_안내도_버림(out):
 def test_OpenAI_목소리는_따로_키를_넣었을_때만(monkeypatch, tmp_path):
     import openai
     monkeypatch.setattr(openai, "OpenAI", Mock())
+    monkeypatch.setenv("GT_TTS_ENV", str(tmp_path))
     openai.OpenAI.return_value.audio.speech.create.return_value.content = b"\1\0" * 2400
     monkeypatch.delenv("GT_SPEAK_KEY", raising=False)
     assert [type(v) for v in s.Speaker(folder=str(tmp_path)).voices] == [s.Supertonic, s.Espeak]

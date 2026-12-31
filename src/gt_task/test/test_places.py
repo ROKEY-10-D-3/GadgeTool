@@ -384,3 +384,17 @@ def test_후크_자리를_맞바꿀_때_번호와_노드가_따라감():
     assert move["moves"] == [{"src": LEFT, "dest": RIGHT}, {"src": RIGHT, "dest": LEFT}]
     hooks, = [args["rows"] for query, args in queries if "SET h.no = r.no" in query]
     assert {h["id"]: h["no"] for h in hooks} == {STRAIGHT: 1, LEFT: 3, RIGHT: 2}
+
+
+def test_후크_하나에_거는_공구를_두_곳에_적지_않음():
+    from unittest.mock import Mock
+    from gt_task.places import Board, PlaceError, Places
+    graph, board = Mock(), Board()
+    rack = object.__new__(Places)
+    rack.graph, rack.board, rack.state = graph, board, lambda: {"hooks": []}
+    with pytest.raises(PlaceError, match="검은 몽키는 후크 하나"):
+        rack.hung("monkey_wrench", board.order[2:4], "사람")
+    assert not graph.run.called
+    rack.hung("hammer", board.order[2:4], "사람")
+    rack.hung("monkey_wrench", board.order[2:3], "사람")
+    assert graph.run.call_count == 2

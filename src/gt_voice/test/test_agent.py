@@ -407,6 +407,11 @@ def test_하나뿐인_공구는_어느_것인지_묻지_않음():
     agent = Agent(db(), client(call('ask_user', question='어떤 망치를 주워 드릴까요?')))
     assert agent.hear('망치 좀 주서 봐').ask == '망치 가져다 드릴까요?'
     assert agent.hear('응')[:2] == ('deliver', 'hammer')
-    for text in ('망치 말고 좀 딴 걸로', '뭐 좀 줘 봐'):
+    for text in ('망치 말고 좀 딴 걸로', '뭐 좀 줘 봐', '망치는 됐고 다른 공구 줘', '망치 쓰던 데 쓸 거 좀 줘 봐'):
         agent = Agent(db(), client(call('ask_user', question='어떤 공구가 필요하세요?')))
         assert agent.hear(text).ask == '어떤 공구가 필요하세요?'
+
+
+def test_됐다고_한_공구는_다시_권하지_않음():
+    agent = Agent(db(), client(proposal()))
+    assert agent.hear('망치는 됐고 다른 공구 줘').ask == '어떤 공구를 드릴까요?' and agent.pending is None
