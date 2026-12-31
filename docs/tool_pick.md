@@ -37,7 +37,7 @@ robot-run ros2 run gt_control tool_pick run     # 3번 집기. 횟수는 run 5�
 
 ```bash
 ros2 run gt_control tool_pick check --pliers            # 로봇은 움직이지 않는다. 잡을 곳만 본다
-robot-run ros2 run gt_control tool_pick run 1 --pliers --force 30  # 실제 로봇이 움직인다
+robot-run ros2 run gt_control tool_pick run 1 --pliers  # 실제 로봇이 움직인다
 ```
 
 롱노즈를 스프링으로 벌어진 채 눕혀 놓는다. 옆에 렌치 같은 다른 공구가 있어도 **손잡이가 벌어진 모양만** 고른다. 다른 공구와 닿아 있거나, 니퍼처럼 벌어진 공구가 하나 더 있으면 집지 않는다. 윤곽은 색으로 따고, 깊이로는 솟아 있는지와 높이만 본다. 깊이로는 5~8mm로 낮고 가장자리가 번져 보인다(2026-12-29 실제 카메라). YOLO를 쓰지 않아 무슨 공구인지는 모른다. 볼 때는 올라가지 않고 홈포즈에서 본다.
