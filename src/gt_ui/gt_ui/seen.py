@@ -6,6 +6,7 @@ from gt_ui.voice import TOOLS
 
 FRESH, GONE = 1.0, 3.0                  # 받은 지 이만큼 지나면 흐리게, 지우기(초). static/seen.js와 같은 값
 SURE = 0.5                              # 점수가 이보다 낮으면 이름 뒤에 ?를 붙인다. static/seen.js와 같은 값
+SAME = 0.6                              # 상자가 이만큼 겹치면 같은 물건을 두 번 본 것으로 본다
 MOST, CORNERS = 20, 60                  # 화면에 그릴 공구 수와 윤곽 점의 수
 LONGEST, WIDEST = 200_000, 10_000       # 이보다 긴 글이나 큰 화면은 잘못 온 것으로 본다
 
@@ -49,6 +50,22 @@ def tool(item, size):
             "outline": maybe(outline, item.get("outline")), "xyz": maybe(lambda v: numbers(v, 3), item.get("xyz"))}
 
 
+def overlap(a, b):
+    """두 상자가 겹친 넓이 / 합친 넓이"""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    both = max(w, 0) * max(h, 0)
+    return both / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - both)
+
+
+def once(tools):
+    """점수 높은 순서로 받아, 확실한 공구와 겹친 불확실한 이름("검은 몽키?")을 뺀다. 이름표가 겹쳐 진짜 이름을 가린다."""
+    kept = []
+    for t in tools:
+        if t["conf"] >= SURE or all(overlap(t["box"], k["box"]) < SAME for k in kept):
+            kept.append(t)
+    return kept
+
+
 def clean(text):
     """({size, tools}, 버린 공구 수). 전체를 읽을 수 없으면 ValueError"""
     if len(text) > LONGEST:
@@ -68,7 +85,7 @@ def clean(text):
             good.append(tool(item, size))
         except (ValueError, OverflowError):
             bad += 1
-    good = sorted(good, key=lambda t: -t["conf"])[:MOST]
+    good = once(sorted(good, key=lambda t: -t["conf"]))[:MOST]
     return {"size": size, "tools": sorted(good, key=lambda t: (t["name"], t["box"]))}, bad      # 순서가 바뀌며 깜빡이지 않게
 
 

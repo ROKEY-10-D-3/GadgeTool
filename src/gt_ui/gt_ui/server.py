@@ -260,7 +260,7 @@ class Desk:
     def user(self, after, event=0):
         return {**self.common(), "turns": [t for t in list(self.turns) if t["id"] > after],
                 "events": [e for e in list(self.events) if e["id"] > event], "shelf": self.shelf.now, "tools": dict(TOOLS), "able": self.shelf.able(), "health": self.health(),
-                "task_for": self.link.step_age(), "failed": self.failed}
+                "task_for": self.link.step_age(), "shelf_for": round(time.monotonic() - self.shelf.read_at), "failed": self.failed}
 
     def health(self):
         shelf, late = self.shelf.now, time.monotonic() - self.shelf.read_at > 12

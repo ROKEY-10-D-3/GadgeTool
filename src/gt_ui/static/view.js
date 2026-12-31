@@ -1,4 +1,4 @@
-// 카메라와 3D를 바꿔 보는 화면. 3D는 볼 때만 서버에서 받는다.
+// 카메라와 3D를 바꿔 보는 화면. 3D는 볼 때만 서버에서 받는다. beside면 로봇 카메라를 그대로 두고 3D를 처음부터 연다(개발 화면).
 import { $ } from "./common.js";
 
 const POINT = `#version 300 es
@@ -286,7 +286,7 @@ function scene(canvas) {
 }
 
 const KEPT = "gt-balls", HINT = "점을 누르면 이름과 크기, 구분한 까닭이 나옵니다";
-export function three() {
+export function three(beside = false) {
   const box = $("view");
   let on = false, made, socket, level, now, timer;
   const maps = [...box.querySelectorAll("[data-map]")];
@@ -398,7 +398,7 @@ export function three() {
       if (made) { show(); swell(); dress(); } else $("source").textContent = "이 브라우저는 3D를 그리지 못합니다";
     }
     on = want && !!made;
-    box.classList.toggle("three", want);
+    box.classList.toggle(beside ? "solid" : "three", want);
     box.classList.toggle("racked", board);
     $("see-camera").setAttribute("aria-pressed", !want && !board);
     $("see-board")?.setAttribute("aria-pressed", board);
@@ -410,4 +410,5 @@ export function three() {
   if ($("see-board")) $("see-board").onclick = () => choose(false, true);      // 관리자 화면에는 없다
   for (const button of document.querySelectorAll("[data-look]")) button.onclick = () => made?.turn(button.dataset.look);
   document.addEventListener("visibilitychange", () => (document.hidden ? close() : open()));
+  if (beside) choose(true);
 }

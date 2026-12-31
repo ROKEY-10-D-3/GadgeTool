@@ -62,6 +62,15 @@ def test_limits():
     assert len(data["tools"]) == seen.MOST and min(t["conf"] for t in data["tools"]) == 0.8
 
 
+def test_drops_a_doubtful_name_on_a_sure_tool():
+    def names(*tools):
+        return [(t["name"], t["conf"]) for t in seen.clean(message(HAMMER, *tools))[0]["tools"]]
+    doubt = {"name": "monkey_wrench", "conf": 0.29, "box": [15, 20, 110, 215]}
+    assert names(doubt) == [("hammer", 0.91)]
+    assert len(names({**doubt, "conf": 0.8})) == 2                         # 둘 다 확실하면 사람이 보고 판단하게 둔다
+    assert len(names({**doubt, "box": [90, 20, 190, 215]})) == 2           # 옆에 놓인 다른 공구
+
+
 def test_gets_old_by_receive_time():
     link = Link()
     assert link.seen_tools() is None
@@ -78,7 +87,7 @@ def test_gets_old_by_receive_time():
 
 
 def test_labels_in_space():
-    data, _ = seen.clean(message({**HAMMER, "xyz": [400, -50, 20]}, {**HAMMER, "name": "saw", "conf": 0.4, "xyz": [1, 2, 3]},
+    data, _ = seen.clean(message({**HAMMER, "xyz": [400, -50, 20]}, {**HAMMER, "name": "saw", "conf": 0.4, "box": [300, 20, 400, 220], "xyz": [1, 2, 3]},
                                  {**HAMMER, "name": "file"}))
     assert seen.labels({**data, "age": 0.1}) == [{"text": "망치", "at": [0.4, -0.05, 0.02], "kind": "seen"},
                                                 {"text": "톱?", "at": [0.001, 0.002, 0.003], "kind": "seen"}]

@@ -1,4 +1,4 @@
-/* 할 수 있는 말. 첫 화면(연결 상태 칸 안)과 음성·3D 화면(떠 있는 창)이 같은 목록을 쓴다. 눌러도 바로 보내지 않고 글 칸(#text)에만 쓴다. */
+/* 할 수 있는 말. 첫 화면과 음성·3D 화면이 같은 창을 띄운다. 눌러도 바로 보내지 않고 글 칸(#text)에만 쓴다. */
 const box = document.createElement("div");
 box.id = "examples"; box.className = "examples"; box.setAttribute("aria-label", "할 수 있는 말");
 box.innerHTML = `
@@ -27,25 +27,13 @@ box.innerHTML = `
     <li><button data-put="이대로 저장해">이대로 저장해</button><span>지금 배치를 저장해요. 후크를 옮겼으면 걸이대 확인 뒤에 말하세요</span></li>
   </ul>
   <p>걸고 건네는 공구: 망치, 렌치, 검은 몽키, 파란 몽키<br>꽂고 건네는 공구: 드라이버, 쇠줄<br>"아니, 5번에 걸어"는 공구를 집기 전까지만 돼요.<br>비슷하게 말해도 돼요. 뜻을 풀어 먼저 물어보면 "응"이라고 답하세요.</p>`;
-const opener = document.getElementById("see-examples"), health = document.getElementById("health");
-if (health) {                                   // 첫 화면: 연결 상태와 자리를 바꿔 가며 보인다
-  box.setAttribute("role", "group"); box.hidden = true;
-  opener.before(box);
-  opener.setAttribute("aria-expanded", "false");
-  opener.onclick = () => {
-    box.hidden = !box.hidden; health.hidden = !box.hidden;
-    opener.textContent = box.hidden ? "할 수 있는 말" : "연결 상태 보기";
-    opener.setAttribute("aria-expanded", String(!box.hidden));
-  };
-} else {
-  box.setAttribute("role", "dialog"); box.popover = "auto";
-  document.body.append(box);
-  opener.popoverTargetElement = box;
-}
+box.setAttribute("role", "dialog"); box.popover = "auto";
+document.body.append(box);
+document.getElementById("see-examples").popoverTargetElement = box;
 for (const button of box.querySelectorAll("[data-put]")) button.onclick = () => {
   const text = document.getElementById("text");
   text.value = button.dataset.put;
   document.getElementById("write").classList.add("ready");
-  if (!health) box.hidePopover();
+  box.hidePopover();
   text.focus();
 };

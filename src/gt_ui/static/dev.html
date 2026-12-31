@@ -17,38 +17,24 @@
   </nav>
 </header>
 <main>
-  <section class="side">
-    <div id="now" role="status">
-      <small>로봇이 지금 하는 일 <span id="step"></span></small>
-      <p id="task">확인 중</p>
-      <p id="failed" hidden></p>
-    </div>
-    <section class="links">
-      <h2>연결 상태 <small id="count"></small></h2>
-      <ul id="health"></ul>
-      <button id="see-examples">할 수 있는 말</button>
-    </section>
+  <section id="now" role="status">
+    <div><small>로봇이 지금 하는 일</small><p id="task">확인 중</p></div>
+    <span id="step"></span>
+    <p id="failed" hidden></p>
   </section>
-  <section class="work">
-    <div id="view" class="views screens">
-      <div class="see" role="group" aria-label="보는 방법">
-        <button id="see-camera" aria-pressed="true">카메라</button>
-        <button id="see-space" aria-pressed="false">3D</button>
+  <section id="view" class="work">
+    <section class="big">
+      <div class="top">
+        <h2 id="big-name">작업장 3D</h2>
+        <div class="see" role="group" aria-label="크게 볼 것">
+          <button id="see-space" aria-pressed="true">3D</button>
+          <button id="see-camera" aria-pressed="false" title="3D를 끄고 웹캠을 엽니다. 다른 프로그램이 웹캠을 쓸 때는 3D로 두세요">웹캠</button>
+        </div>
       </div>
-      <section class="cam">
-        <h2>웹캠 <button id="webcam-off" aria-pressed="false" title="다른 프로그램이 웹캠을 써야 할 때 끕니다">끄기</button></h2>
-        <figure class="shot">
-          <img id="webcam" alt="작업대를 보는 고정 웹캠 화면" draggable="false" hidden>
-          <figcaption id="webcam-empty">웹캠 화면을 기다리고 있어요</figcaption>
-        </figure>
-      </section>
-      <section class="cam">
-        <h2>로봇 카메라</h2>
-        <figure class="shot">
-          <img id="image" alt="로봇 손목 카메라 화면" draggable="false" hidden>
-          <figcaption id="empty">카메라가 꺼져 있어요</figcaption>
-        </figure>
-      </section>
+      <figure class="shot fixed">
+        <img id="webcam" alt="작업대를 보는 고정 웹캠 화면" draggable="false" hidden>
+        <figcaption id="webcam-empty">웹캠 화면을 기다리고 있어요</figcaption>
+      </figure>
       <div class="stage">
         <canvas id="space" tabindex="0" aria-label="작업장 3D. 끌면 돌아가고 휠이나 두 손가락으로 확대합니다"></canvas>
       </div>
@@ -69,23 +55,21 @@
         <span id="detail" aria-live="polite" hidden></span>
         <span id="source"></span>
       </div>
-    </div>
-    <div class="views graphs">
-      <section>
-        <h2>외력 <small>N, 로봇 기준</small></h2>
-        <p id="push-note"></p>
-        <ul id="push-now" class="legend"></ul>
-        <div id="push" role="img" aria-label="최근 30초 동안 손끝에 걸린 힘"></div>
-      </section>
-      <section>
-        <h2>마이크 소리</h2>
-        <p id="mic-note"></p>
-        <div id="mic" role="img" aria-label="최근 30초 동안 마이크 소리와 말소리로 듣는 기준"></div>
-      </section>
-    </div>
+    </section>
+    <section class="cam">
+      <h2>로봇 카메라</h2>
+      <figure class="shot">
+        <img id="image" alt="로봇 손목 카메라 화면" draggable="false" hidden>
+        <figcaption id="empty">카메라가 꺼져 있어요</figcaption>
+      </figure>
+    </section>
+    <section class="records">
+      <h2>공구 기록 <small id="read-at"></small> <a href="/db">자세히</a></h2>
+      <ul id="records"></ul>
+    </section>
   </section>
   <section class="talk">
-    <h2>기록</h2>
+    <h2>대화와 기록 <button id="see-examples">할 수 있는 말</button></h2>
     <ol id="log" aria-live="polite" tabindex="0"></ol>
     <div class="quick" role="group" aria-label="마이크">
       <button id="speak" title="시동어 없이 바로 듣습니다">바로 말하기</button>
@@ -103,6 +87,29 @@
     </form>
     <button id="stop" class="stop">멈춤</button>
   </section>
+  <section id="details" hidden>
+    <section class="links">
+      <h2>연결 상태</h2>
+      <ul id="health"></ul>
+    </section>
+    <section>
+      <h2>외력 <small>N, 로봇 기준</small></h2>
+      <p id="push-note"></p>
+      <ul id="push-now" class="legend"></ul>
+      <div id="push" role="img" aria-label="최근 30초 동안 손끝에 걸린 힘"></div>
+    </section>
+    <section>
+      <h2>마이크 소리</h2>
+      <p id="mic-note"></p>
+      <div id="mic" role="img" aria-label="최근 30초 동안 마이크 소리와 말소리로 듣는 기준"></div>
+    </section>
+  </section>
+  <button id="more" aria-expanded="false" aria-controls="details">
+    <span id="count">연결 확인 중</span>
+    <span id="push-short">외력 -</span>
+    <span id="mic-short">마이크 <i id="loud"><b></b></i> <em></em></span>
+    <span id="more-word">자세히 보기</span>
+  </button>
 </main>
 <div id="notice" class="notice" role="status" hidden></div>
 <script type="module" src="/static/dev.js"></script>

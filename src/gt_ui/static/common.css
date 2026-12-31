@@ -64,14 +64,14 @@ img, svg, canvas, button, .view { -webkit-user-select: none; user-select: none; 
 .tag.seen { background: var(--ink); color: #fff; } .tag.old { opacity: .5; }
 
 /* 인식한 공구. 카메라 화면이 놓인 자리에 맞춰 seen.js가 크기를 정한다 */
-.seen:not(.tag) { position: absolute; overflow: hidden; pointer-events: none; }
+.seen:not(.tag) { container-type: size; position: absolute; overflow: hidden; pointer-events: none; }
 .three .seen:not(.tag) { display: none; }
 .seen.old { opacity: .45; }
 .seen svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .seen polygon { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .seen .edge { stroke: var(--ink); stroke-width: 6; } .seen .line { stroke: #fff; stroke-width: 2.5; }
 .seen .weak { stroke-dasharray: 9 7; }
-.seen span { position: absolute; left: 0; top: 0; padding: 1px 8px; border-radius: 5px; background: var(--ink); color: #fff; font-size: 15px; font-weight: 700; white-space: nowrap; }
+.seen span { position: absolute; left: 0; top: 0; padding: 1px 8px; border-radius: 5px; background: var(--ink); color: #fff; font-size: clamp(11px, 2.4cqw, 15px); font-weight: 700; white-space: nowrap; }
 .seen small { position: absolute; left: 10px; bottom: 8px; padding: 1px 8px; border-radius: 5px; background: var(--plate); color: var(--ink); font-size: 13px; font-weight: 700; }
 
 /* 할 수 있는 말(examples.js) */
