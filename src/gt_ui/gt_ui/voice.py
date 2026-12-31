@@ -128,7 +128,7 @@ class Voice:
         self.state, self.note = "off", why
 
     def event(self, kind, value=None):
-        """ListenNode가 알려 주는 일. 뜻은 gt_voice/voice_ui.py와 같다. 여기서 처리한 말이면 True를 돌려줘 다시 해석하지 않게 한다."""
+        """ListenNode가 알려 주는 일. 여기서 처리한 말이면 True를 돌려줘 다시 해석하지 않게 한다."""
         if self.speaker:
             self.speaker.hear(kind)
         if kind in ("waiting", "listening", "transcribing"):

@@ -22,8 +22,6 @@ setup(
     license='TODO: License declaration',
     entry_points={
         'console_scripts': [
-            'fake_vision = gt_bringup.fakes:vision',
-            'fake_control = gt_bringup.fakes:control',
             'camera_share = gt_bringup.camera_share:main',
             'cloud_share = gt_bringup.cloud_share:main',
             'lan_bridge = gt_bringup.lan_bridge:main',

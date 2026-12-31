@@ -15,7 +15,7 @@ import numpy as np
 
 from gt_vision.model import MODEL, NOT_TOOLS
 
-SURE, WEAK = 0.5, 0.2         # rack.py와 같은 기준
+SURE, WEAK = 0.5, 0.2         # 이 점수면 믿음, 이보다 낮으면 버림
 NEAR, FAR = 280.0, 1300.0     # 믿을 수 있는 깊이(mm)
 OUT = (-15.0, 110.0)          # 걸이판 면에서 이 사이에 있어야 걸린 것이다
 REACH = 25.0                  # 막대에서 이 안에 공구가 있으면 그 후크에 걸린 것이다

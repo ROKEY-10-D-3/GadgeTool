@@ -46,19 +46,15 @@ flowchart LR
 - [VoiceCommand](../src/gt_interfaces/msg/VoiceCommand.msg)는 명령마다 한 번 보내고, 뒤늦게 켠 노드에는 다시 보내지 않는다. [명령과 작업 상태](commands.md), [노트북 간 통신](network.md) 참고.
 - 파지 인터페이스는 m, rad, 두산 API는 mm, deg를 쓴다. 위치의 기준 좌표계는 `header.frame_id`로 표시한다. 로봇 기준 좌표계의 이름은 아직 정하지 않았다.
 
-### 가짜 노드로 시험하는 인터페이스
+### 아직 안 쓰는 인터페이스
 
-[GetToolPosition](../src/gt_interfaces/srv/GetToolPosition.srv)(`get_tool_position`)과 [DeliverTool](../src/gt_interfaces/action/DeliverTool.action)(`deliver_tool`)은 가짜 노드로 시험한다. `tool_task`는 이 action으로 취소하지 않는다.
+[GetToolPosition](../src/gt_interfaces/srv/GetToolPosition.srv)(`get_tool_position`)과 [DeliverTool](../src/gt_interfaces/action/DeliverTool.action)(`deliver_tool`)은 가짜 노드로만 시험했다. `tool_task`는 이 action으로 취소하지 않는다.
 
 - 설계상 촬영 뒤 집으러 가기 전까지 팔을 움직이지 않는다. 카메라 좌표의 파지 자세에서 z축은 책상 쪽, x축은 손가락이 오므라드는 쪽이다.
 - 가짜 제어 노드는 한 번에 한 요청만 받고, 쥐었는지(`holding`)와 취소 때 내려놓는 동작을 흉내 낸다.
 - 가짜 노드는 로봇과 카메라를 쓰지 않는다. **`tool_task`의 실제 동작을 막아 주지는 않는다.**
 
-```bash
-ros2 run gt_bringup fake_vision
-ros2 run gt_bringup fake_control
-ros2 param set /fake_control fail grasp    # 집기 실패 흉내. 되돌리려면 fail ""
-```
+가짜 노드는 안 써서 2026-12-31에 지웠다. 코드는 커밋 `6d8e3fa`에 있다.
 
 ### 장비가 없을 때
 
