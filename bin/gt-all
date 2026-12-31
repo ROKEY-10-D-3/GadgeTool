@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 웹으로 로봇을 시킬 때 필요한 것을 노트북에서 한 번에 켠다. Ctrl+C로 한 번에 끈다. 켠 뒤 웹에서 말하면 로봇이 움직인다.
-#   gt-all          로봇 PC의 give_task, lan_bridge, camera_share, cloud_share와 이 노트북의 웹 화면
-#   gt-all --mic    마이크도 켠다
+#   gt-all          로봇 PC의 give_task, lan_bridge, camera_share, cloud_share와 이 노트북의 웹 화면, 마이크
+#   gt-all --no-mic 마이크는 끄고 켠다. 글로만 시킨다
 #   gt-all stop     켜져 있는 것을 모두 끈다(내 계정 것만)
 host="${GT_ROBOT_SSH:-192.168.1.32}"
 env='cd ~/GadgeTool && export GT_DSR_WS=/opt/cobot2_ws && source env.bash; set -a; source .env; set +a'
@@ -11,10 +11,10 @@ url=http://localhost:8100/
 web='gt_ui[.]server .*--robot[ =]remote'
 pids=()
 
-mic=--no-mic; only_stop=
+mic=; only_stop=
 case "$1" in
-    "") ;;
-    --mic) mic= ;;
+    ""|--mic) ;;
+    --no-mic) mic=--no-mic ;;
     stop) only_stop=1 ;;
     *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
